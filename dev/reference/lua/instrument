@@ -1,0 +1,27 @@
+#!/bin/sh
+# Adds the calls of lexcheck.h to Lua's lexer and parser. Each change
+# fails loudly when the code it looks for isn't there.
+#
+# Usage: instrument <dir with llex.c and lparser.c>
+
+set -eu
+cd "$1"
+
+perl -0pi -e '
+    s/(#include "llex.h"\n)/$1#include "lexcheck.h"\n/ or die "include";
+    s/static int llex \(LexState \*ls, SemInfo \*seminfo\) \{/static int llex_real (LexState *ls, SemInfo *seminfo) {/
+        or die "llex";
+    s/(  for \(;;\) \{\n)(    switch \(ls->current\) \{\n      case .\\n.: case .\\r.: \{  \/\* line breaks \*\/)/$1    lexcheck_mark(ls);\n$2/
+        or die "mark";
+    s/(void luaX_next \(LexState \*ls\) \{\n)/static int llex (LexState *ls, SemInfo *seminfo) {\n  int t = llex_real(ls, seminfo);\n  lexcheck_token(ls, t);\n  return t;\n}\n\n\n$1  lexcheck_next(ls);\n/
+        or die "luaX_next";
+    s/while \(ls->current != del\) \{/while (lexcheck_str(ls), ls->current != del) {/ or die "read_string";
+    s/(case .\\\\.: \{  \/\* escape sequences \*\/)/$1\n        lexcheck_esc(ls);/ or die "escape";
+' llex.c
+
+perl -0pi -e '
+    s/(#include "lparser.h"\n)/$1#include "lexcheck.h"\n/ or die "include";
+    s/(static void globalstatfunc \(LexState \*ls, int line\) \{\n)/$1  lexcheck_global(ls);\n/
+        or die "globalstatfunc";
+    s/if \(testnext\(ls, .<.\)\) \{/if (lexcheck_attrib(ls), testnext(ls, \x27<\x27)) {/ or die "attribute";
+' lparser.c

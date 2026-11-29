@@ -1,0 +1,36 @@
+#!/bin/sh
+# Copies the corpus into the work directory, where the dev image can read
+# it, writes random files next to it with gen.lua, and lists them all in
+# files.txt.
+#
+# Usage: prepare <work>. CASES sets the number of random files (default
+# 20000), half of them texts and half programs, and SEED the random seed
+# (default 7).
+
+set -eu
+work=$1
+here=$(cd "$(dirname "$0")" && pwd)
+corpus=$work/corpus
+
+# The image has the files already, so this only saves the copy on reruns.
+if [ ! -d "$corpus" ]; then
+    rm -rf "$corpus.tmp"
+    # Not -a, which would keep the label that SELinux gives the image's files,
+    # so the dev image couldn't read the copy.
+    cp -R --preserve=mode,timestamps /opt/corpus "$corpus.tmp"
+    mv "$corpus.tmp" "$corpus"
+fi
+
+cases=${CASES:-20000}
+seed=${SEED:-7}
+rm -rf "$work/random"
+mkdir "$work/random"
+lua "$here/gen.lua" "$work/random" "$cases" "$seed"
+
+# The language name keeps .rockspec and .luacheckrc files from depending
+# on tergi's file name rules.
+{
+    find "$corpus" -type f | LC_ALL=C sort
+    find "$work/random" -type f | LC_ALL=C sort
+} | sed 's/^/Lua\t/' > "$work/files.txt"
+echo "$(wc -l < "$work/files.txt") files, $cases of them random with seed $seed"

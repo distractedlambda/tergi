@@ -49,6 +49,10 @@ that each check runs in a minute or two once its image is built.
 - `javascript`: acorn on the files of a few popular npm packages.
 - `llvm`: LLLexer from LLVM 23.1.6 on the `.ll` files in LLVM's
   tests.
+- `lua`: the lexer and parser of Lua 5.5.1, built with hooks that
+  report where its tokens are, on random texts, random programs,
+  Lua's tests and the Lua files of Neovim, LuaRocks, Penlight, Kong
+  and KOReader.
 - `python`: the tokenizer and parser of Python 3.15.2 on CPython's
   source and a few large packages.
 - `racket`: Racket 9.3's reader and @-reader on random atoms, random

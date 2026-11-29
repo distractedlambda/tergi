@@ -1,0 +1,59 @@
+# Lua 5.5.1, whose lexer src/highlight/lua.rs is checked against. The
+# lexer and parser are built into lua-compare with the hooks of
+# lexcheck.h, which report where tokens and escapes are and how the
+# parser reads `global` and attributes. The corpus is Lua's own tests and
+# the Lua files of a few large projects.
+FROM docker.io/library/debian:trixie-slim
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
+    && rm -rf /var/lib/apt/lists/*
+
+# The sum comes from https://www.lua.org/ftp/. The plain interpreter runs
+# gen.lua.
+RUN set -eu; \
+    curl -fsSL -o /tmp/lua.tar.gz https://www.lua.org/ftp/lua-5.5.1.tar.gz; \
+    echo "1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce  /tmp/lua.tar.gz" \
+        | sha256sum -c -; \
+    mkdir /opt/lua; \
+    tar xzf /tmp/lua.tar.gz -C /opt/lua --strip-components=1; \
+    rm /tmp/lua.tar.gz; \
+    make -C /opt/lua linux; \
+    cp /opt/lua/src/lua /usr/local/bin/lua
+
+# Only the Lua files of each archive are kept: those ending in .lua, and
+# LuaRocks' .rockspec and Luacheck's .luacheckrc files.
+RUN set -eu; \
+    mkdir /opt/corpus; \
+    cd /opt/corpus; \
+    get() { \
+        curl -fsSL -o /tmp/corpus.tar.gz "$2"; \
+        echo "$1  /tmp/corpus.tar.gz" | sha256sum -c -; \
+        tar xzf /tmp/corpus.tar.gz; \
+        rm /tmp/corpus.tar.gz; \
+    }; \
+    get da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31 \
+        https://www.lua.org/tests/lua-5.5.1-tests.tar.gz; \
+    get 8629fdc5eb951daf89a76f68cad12f2f1e03fab0d539150ba3fe6d177d254b7f \
+        https://github.com/neovim/neovim/archive/refs/tags/v0.12.6.tar.gz; \
+    get 71adfead6966e2912034b8fb8103dd343c3adc6c91a276f1d209eebbaefe3a15 \
+        https://github.com/luarocks/luarocks/archive/refs/tags/v3.13.0.tar.gz; \
+    get b7a2c3e65799a649d29e9927a337f99cca2a5fc46367a0ce101435be74e53b39 \
+        https://github.com/lunarmodules/Penlight/archive/refs/tags/1.15.0.tar.gz; \
+    get 1742800bfa84100a0b4b06277564b2cb85005a668ce60cc3245c66094ace57df \
+        https://github.com/Kong/kong/archive/refs/tags/3.9.5.tar.gz; \
+    get 4021c5c818480a822d2754b3c860263d18a3be1de46956d9d125fe5ee783bf49 \
+        https://github.com/koreader/koreader/archive/refs/tags/v2026.07.1.tar.gz; \
+    find . ! -type d ! \( -type f \( -name '*.lua' -o -name '*.rockspec' -o -name .luacheckrc \) \) -delete; \
+    find . -type d -empty -delete
+
+COPY instrument lexcheck.h compare.c /src/
+RUN set -eu; \
+    cp -R /opt/lua/src /tmp/build; \
+    /src/instrument /tmp/build; \
+    cp /src/lexcheck.h /src/compare.c /tmp/build; \
+    cd /tmp/build; \
+    gcc -O2 -std=gnu99 -DLUA_USE_LINUX -I. -o /usr/local/bin/lua-compare \
+        compare.c $(ls *.c | grep -v -x -e lua.c -e luac.c -e compare.c) -lm; \
+    rm -rf /tmp/build

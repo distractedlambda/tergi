@@ -1,0 +1,4 @@
+#!/bin/sh
+# Compares tergi's tokens with Lua's lexer and parser. The work is done by
+# compare.c, which the Containerfile builds. Usage: compare <work>
+exec lua-compare "$1"

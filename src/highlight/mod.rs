@@ -19,6 +19,7 @@ mod gitignore;
 mod javascript;
 mod json;
 mod llvm;
+mod lua;
 mod markdown;
 mod python;
 mod racket;
@@ -121,6 +122,7 @@ pub enum Language {
     JavaScript,
     Json,
     LlvmIr,
+    Lua,
     Markdown,
     Python,
     Racket,
@@ -150,6 +152,10 @@ impl Language {
         }
         if matches!(name, ".clang-format" | ".clang-tidy") {
             return Some(Language::Yaml);
+        }
+        // Luacheck's configuration is Lua.
+        if name == ".luacheckrc" {
+            return Some(Language::Lua);
         }
         if matches!(name, "composer.lock" | "flake.lock" | "Pipfile.lock") {
             return Some(Language::Json);
@@ -196,6 +202,8 @@ impl Language {
                 Some(Language::Json)
             }
             "ll" => Some(Language::LlvmIr),
+            // LuaRocks describes packages in Lua.
+            "lua" | "rockspec" => Some(Language::Lua),
             "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" => Some(Language::Markdown),
             "py" | "pyi" | "pyw" => Some(Language::Python),
             "rkt" | "rktl" | "rktd" => Some(Language::Racket),
@@ -264,6 +272,17 @@ impl Language {
             }
             _ => {}
         }
+        // Names such as `lua5.4`, `lua54` and `luajit-2.1`.
+        if let Some(version) = program
+            .strip_prefix("luajit")
+            .map(|v| v.strip_prefix('-').unwrap_or(v))
+            .or_else(|| program.strip_prefix("lua"))
+        {
+            return version
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.')
+                .then_some(Language::Lua);
+        }
         // Names such as `python3.12`, `pypy3` and the free-threaded
         // `python3.13t`.
         let version = program
@@ -289,6 +308,7 @@ impl Language {
             }
             Language::Json => json::lex(text, &mut out),
             Language::LlvmIr => llvm::lex(text, &mut out),
+            Language::Lua => lua::lex(text, &mut out),
             Language::Markdown => markdown::lex(text, &mut out),
             Language::Python => python::lex(text, &mut out),
             Language::Racket | Language::Rhombus | Language::Scribble => {
@@ -505,6 +525,7 @@ mod tests {
         "a.ts",
         "a.json",
         "a.ll",
+        "a.lua",
         "a.md",
         "a.py",
         "a.rkt",
@@ -641,6 +662,29 @@ mod tests {
         pieces.extend([
             "%x", "@\"a", "!0", "!dbg", "entry:", "\"a\":", "line: ", "i32", "cc10", "-0x1.p2",
             "+nan(0x", "#0", "\\0A",
+        ]);
+        // Pieces of Lua, such as long brackets, escapes that go on to the
+        // next line, attributes and `global`.
+        pieces.extend([
+            "--[[",
+            "--[==[",
+            "]]",
+            "]==]",
+            "[=[",
+            "]=]",
+            "--",
+            "\\z",
+            "\\\n",
+            "\\u{7F}",
+            "\\255",
+            "local ",
+            "<const>",
+            "global ",
+            "global function",
+            "...",
+            "::a::",
+            "0x1p-2",
+            "1ULL",
         ]);
         // Pieces of Python, such as f-strings and soft keywords.
         pieces.extend([
@@ -877,6 +921,9 @@ mod tests {
         assert_eq!(Language::for_path("src/a.zig"), Some(Language::Zig));
         assert_eq!(Language::for_path("build.zig.zon"), Some(Language::Zig));
         assert_eq!(Language::for_path("test/a.ll"), Some(Language::LlvmIr));
+        assert_eq!(Language::for_path("lua/init.lua"), Some(Language::Lua));
+        assert_eq!(Language::for_path("a-1.0-1.rockspec"), Some(Language::Lua));
+        assert_eq!(Language::for_path(".luacheckrc"), Some(Language::Lua));
         assert_eq!(Language::for_path("a/b.py"), Some(Language::Python));
         assert_eq!(Language::for_path("a.pyi"), Some(Language::Python));
         assert_eq!(Language::for_path("x/a.sh"), Some(Language::Shell));
@@ -965,6 +1012,12 @@ mod tests {
             ("#! /usr/local/bin/racket -u", Some(Language::Racket)),
             ("#!/usr/bin/racketcs", Some(Language::Racket)),
             ("#!/usr/bin/env gracket", Some(Language::Racket)),
+            ("#!/usr/bin/env lua", Some(Language::Lua)),
+            ("#!/usr/bin/lua5.4", Some(Language::Lua)),
+            ("#!/usr/local/bin/lua54", Some(Language::Lua)),
+            ("#!/usr/bin/env luajit", Some(Language::Lua)),
+            ("#!/usr/bin/luajit-2.1", Some(Language::Lua)),
+            ("#!/usr/bin/luarocks", None),
             ("#!/usr/bin/python-config", None),
             ("#!/usr/bin/env -S uv run", None),
             ("#!/usr/bin/env perl", None),
@@ -1204,7 +1257,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 21] = [
+    const LANGUAGES: [Language; 22] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1215,6 +1268,7 @@ mod reference {
         Language::JavaScript,
         Language::Json,
         Language::LlvmIr,
+        Language::Lua,
         Language::Markdown,
         Language::Python,
         Language::Racket,

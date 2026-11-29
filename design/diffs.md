@@ -450,7 +450,7 @@ Each language has its own lexer, written with Logos and kept in
 JSON, `python.rs` for Python, `rust.rs` for Rust, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
-`llvm.rs` for LLVM IR,
+`llvm.rs` for LLVM IR, `lua.rs` for Lua,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
 `Keyword` or `Escape`. Plain text has no token. An identifier that gets
@@ -1202,6 +1202,70 @@ quoted label can go on over lines too.
 `=`, `*` and `|` get the operator color. Other symbols get the
 punctuation color.
 
+### Lua
+
+`lua.rs` follows the lexer of Lua 5.5, `src/llex.c`. Files ending in
+`.lua` are Lua, and so are LuaRocks' `.rockspec` files, Luacheck's
+`.luacheckrc`, scripts that start with a `#!` line that runs `lua` or
+`luajit`, and Markdown code blocks marked `lua`. Like `luaL_loadfile`,
+the lexer skips a byte order mark, and reads a first line that starts
+with `#`, as in `#!/usr/bin/env lua`, as a comment.
+
+Comments start with `--` and end with their line, unless a long
+bracket such as `[[` or `[==[` comes right after the `--`. Then the
+comment goes on to the closing bracket of the same level, such as
+`]==]`, on whatever line that is. Long strings use the same brackets.
+They have no escapes, so they get the string color all the way
+through. A long string or comment without its closing bracket goes on
+to the end of the file.
+
+Short strings get the string color, and escapes get the escape color.
+These are `\n` and the other letters, `\x` with two hex digits, up to
+three decimal digits for a byte, `\u{...}` up to `7FFFFFFF`, an escaped
+line break, and `\z`, which skips the spaces and line breaks after it.
+The escape takes in what it skips, so a string can go on over lines
+through `\z` or an escaped line break. A backslash before anything
+else is plain string, and so are a decimal escape above 255 and a `\u`
+escape above `7FFFFFFF`. Lua rejects those. Otherwise a string without
+its closing quote ends with its line.
+
+Lua reads a number loosely and checks it afterwards. It takes digits,
+hexadecimal letters, periods, and a sign right after the exponent's
+letter, which is `p` after `0x` and `e` otherwise. So `0x1e+2` is
+`0x1e`, `+` and `2`, and `1..2` is one number that Lua rejects. Lua
+stops with an error when a letter comes right after a number. The
+lexer takes the rest of the name as part of the number instead, so
+LuaJIT's `1ULL`, `0x10LL` and `12i` are numbers.
+
+Keywords get the keyword color. `true`, `false`, `nil` and `...`, the
+arguments of a function that takes any number of them, get the
+constant color. Brackets, `;`, `:`, `::`, `,` and `.` get the
+punctuation color, and other symbols the operator color. Names are
+identifiers. Lua only takes ASCII letters in them, but LuaJIT and Lua
+built with `LUA_UCID` take other characters too, and so does the
+lexer, so `éfor` is one name rather than a byte and `for`.
+
+Two things depend on more than the token itself. Lua 5.5 has a
+`global` declaration, but it only reserves the word when it's built
+without `LUA_COMPAT_GLOBAL`, which is on by default, so that older code
+that uses `global` as a name still works. Instead, the parser reads a
+`global` where a statement starts as a declaration when a name, `<`,
+`*` or `function` comes after it, and as a name everywhere else, as in
+`global.x` or `f(global)`. The lexer does the same. Lua has nothing
+that ends a statement, so one can start after any token that can end
+an expression, such as a name, a string or a `)`, and after the
+keywords that start a block, such as `do` and `then`. A `global` after
+an operator, a `(`, a `,`, a `.` or a keyword that needs an expression
+or a name after it, such as `return`, `if` or `local`, is a name. So is
+the name that `global global` declares.
+
+Attributes such as `<const>` and `<close>` go before the names of a
+`local` or `global` declaration, as in `local <const> x, y`, or after
+one of them, as in `local f <close> = io.open(p)`. The lexer follows
+the names of each declaration, and gives the `<`, the name and the `>`
+of each attribute the attribute color. Elsewhere, `<` and `>` are
+comparisons.
+
 ### Python
 
 `python.rs` follows CPython's tokenizer, `Parser/lexer/lexer.c`. Files
@@ -1545,7 +1609,7 @@ The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
 The C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, shell, fish, Zig, LLVM IR,
-Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
+Lua, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
@@ -1695,6 +1759,25 @@ leave that column blank.
   from Zig 0.17.1 over the 887 `.zig` and `.zon` files in its own `lib`
   directory, and checks the color of each byte and where each
   identifier starts and ends. The lexer agrees with it on all of them.
+- `src/highlight/lua.rs` has examples for each kind of Lua token, such
+  as long brackets of different levels, escapes that go on over lines,
+  and numbers that only Lua's checks reject, and of where `global` is
+  a keyword and where `<` starts an attribute. `dev/reference/lua`
+  builds the lexer and parser of Lua 5.5.1 with hooks that report
+  where each token, comment and escape is, which `global`s the parser
+  reads as declarations, and which tokens it reads as attributes. It
+  runs them over 2,994 Lua files from Lua's tests, Neovim, LuaRocks,
+  Penlight, Kong and KOReader, and over 10,000 random texts and 10,000
+  random programs, and checks the color of each byte and where each
+  identifier starts and ends. The lexer agrees with Lua on all of
+  them. Lua stops at its first error, so the check leaves out what
+  comes after one. In the corpus, its lexer stops in three files, at
+  LuaJIT's `ULL` suffix, and its parser in 51, mostly at loops that
+  assign to their variable, which Lua 5.5 forbids. Where the parser
+  stopped, either color passes for `global` and for the tokens of an
+  attribute. The random programs follow Lua's grammar, so that the
+  parser reads them to the end; they check about 75,000 `global` keywords
+  and 190,000 tokens of attributes.
 - `src/highlight/llvm.rs` has examples for each kind of LLVM IR token,
   such as names, labels, fields, strings and floats in hexadecimal.
   `dev/reference/llvm` builds a program that runs `LLLexer` from LLVM
@@ -1936,9 +2019,10 @@ leave that column blank.
   hidden branches are.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, shell scripts,
-  fish scripts, Dockerfiles, Zig, LLVM IR, Racket, Rhombus, Scribble,
+  fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Racket, Rhombus, Scribble,
   TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, and
-  so `.jsx` and `.tsx` files, and zsh.
+  so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
+  types and strings that Lua doesn't.
 - The JavaScript lexer can guess wrong about a `/`. In a statement
   such as `a ? b : {} / 2`, it reads the `{}` as a block and the `/`
   as the start of a regular expression.
