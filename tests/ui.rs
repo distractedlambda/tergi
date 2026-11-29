@@ -3207,3 +3207,60 @@ fn pushes_a_tag_where_git_push_would() {
     push_tag(&mut ui, "v2");
     assert_eq!((tags(0).as_str(), tags(1).as_str()), ("v2\n", "v1\n"));
 }
+
+#[test]
+fn pushes_a_branch_without_an_upstream_where_git_push_would() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let remotes = tempfile::tempdir().expect("tempdir");
+    // "lima" comes before "origin" in `git remote`.
+    let mut paths = Vec::new();
+    for name in ["lima", "origin"] {
+        let p = remotes.path().join(name);
+        let p = p.to_str().expect("UTF-8 temporary path").to_string();
+        s.sh(&["init", "-q", "--bare", &p]);
+        s.sh(&["remote", "add", name, &p]);
+        paths.push(p);
+    }
+    let heads = |i: usize| {
+        s.sh(&[
+            "--git-dir",
+            &paths[i],
+            "branch",
+            "--format=%(refname:short)",
+        ])
+    };
+    s.sh(&["branch", "other"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+
+    ui.git('P');
+    ui.key(KeyCode::Char('P'));
+    ui.settle();
+    assert_eq!((heads(0).as_str(), heads(1).as_str()), ("", "main\n"));
+    assert_eq!(
+        s.sh(&["rev-parse", "--abbrev-ref", "main@{u}"]),
+        "origin/main\n"
+    );
+
+    s.sh(&["config", "remote.pushDefault", "lima"]);
+    s.sh(&["checkout", "-q", "other"]);
+    ui.wait("other to be checked out", |u| {
+        u.app
+            .refs
+            .current_branch()
+            .is_some_and(|b| b.name == "other")
+    });
+    ui.git('P');
+    ui.key(KeyCode::Char('P'));
+    ui.settle();
+    assert_eq!(
+        (heads(0).as_str(), heads(1).as_str()),
+        ("other\n", "main\n")
+    );
+    assert_eq!(
+        s.sh(&["rev-parse", "--abbrev-ref", "other@{u}"]),
+        "lima/other\n"
+    );
+}

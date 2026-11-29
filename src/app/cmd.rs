@@ -1733,16 +1733,8 @@ impl App {
                     self.set_status(format!("Can't push: {branch} doesn't exist any more"), Level::Error);
                     return;
                 };
-                let remote = if self.refs.remotes.iter().any(|r| r == "origin") {
-                    Some(BString::from("origin"))
-                } else {
-                    self.refs.remotes.first().cloned()
-                };
                 let has_upstream = branch.upstream.is_some() && !branch.upstream_gone;
-                let Some(remote) = remote else {
-                    self.set_status("Can't push: this repository has no remotes", Level::Error);
-                    return;
-                };
+                let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
                 self.spawn_op("Push", After::Nothing, move |r, progress| async move {
                     // Without a refspec, git pushes whatever is checked out
                     // when it runs. We leave the refspec out so that settings
@@ -1754,7 +1746,14 @@ impl App {
                     if force {
                         args.push(os_str(b"--force-with-lease"));
                     }
+                    // With no upstream to push to, name the remote that git
+                    // would have chosen, and make it the upstream.
+                    let remote;
                     if !has_upstream {
+                        let Some(r) = ops::push_remote(&r.git, &remotes).await else {
+                            return Err(anyhow::anyhow!("This repository has no remotes, so nothing was pushed."));
+                        };
+                        remote = r;
                         args.extend([os_str(b"-u"), os_str(b"--end-of-options"), os_str(&remote), os_str(&branch.name)]);
                     }
                     r.git

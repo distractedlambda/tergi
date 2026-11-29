@@ -190,13 +190,11 @@ the push menu names it. So the `Push` command
 carries the branch name, and the task checks that the branch is still
 checked out before it runs git. If it isn't, nothing is pushed.
 
-A branch without an upstream gets `-u --end-of-options <remote>
-<branch>`, where the remote is `origin` if there is one, or else the
-first remote.
-
-Pushing a tag has to name a remote, because git reads the first word
-after `push` as one. `ops::push_remote` picks the remote a plain
-`git push` would use: the checked-out branch's `pushRemote`, then
+Two pushes have to name a remote: a branch without an upstream gets
+`-u --end-of-options <remote> <branch>`, and a tag gets its remote
+before the refspec, because git reads the first word after `push` as
+one. For both, `ops::push_remote` picks the remote a plain `git push`
+would use: the checked-out branch's `pushRemote`, then
 `remote.pushDefault`, then the branch's remote, then `origin`, and the
 first configured remote only when none of those is set. `git remote`
 lists remotes in alphabetical order, so just taking the first one would
@@ -259,8 +257,10 @@ works. The app suspends while it runs (see `background-work.md`).
 
 ## Tests
 
-- `pushes_a_tag_where_git_push_would` in `tests/ui.rs` checks that a
-  tag goes to `origin` rather than a remote listed before it, and to
+- `pushes_a_tag_where_git_push_would` and
+  `pushes_a_branch_without_an_upstream_where_git_push_would` in
+  `tests/ui.rs` check that a tag, or a branch without an upstream, goes
+  to `origin` rather than a remote listed before it, and to
   `remote.pushDefault` when that is set.
 - `force_push_only_pushes_the_branch_the_menu_named` in `tests/ui.rs`
   checks that a force push chosen from the menu for one branch doesn't
