@@ -1358,7 +1358,7 @@ impl App {
                         Cmd::DeleteTag(t.name.clone()),
                     )
                     .hint(),
-                    act(None, "Push tag", Cmd::PushTag(t.name.clone())),
+                    act(Some(Key::ch('P')), "Push tag", Cmd::PushTag(t.name.clone())),
                     act(
                         Some(Key::ch('n')),
                         "New branch from here…",

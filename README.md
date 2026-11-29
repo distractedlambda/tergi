@@ -191,7 +191,8 @@ again.
 In the sidebar, Space folds a section, and `.` Space checks out the
 selected branch. `.H` hides the selected branch or remote branch from the
 history, or shows it again. `.F` on a remote fetches just that remote,
-from a dialog that only asks whether to prune.
+from a dialog that only asks whether to prune. On a tag, `.P` pushes it
+to the remote that `git push` would push to, and `.d` deletes it.
 
 ### On several commits in the history
 

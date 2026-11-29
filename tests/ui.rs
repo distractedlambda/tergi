@@ -3156,7 +3156,7 @@ fn dragging_a_border_resizes_the_panes() {
     assert!(moved.abs() <= 1, "{}", ui.screen());
 }
 
-/// Select the tag `name` in the sidebar and push it from the palette.
+/// Select the tag `name` in the sidebar and press `.P` on it.
 fn push_tag(ui: &mut Ui, name: &str) {
     ui.app.sidebar_visible = Some(true);
     ui.run_cmd(Cmd::Focus(Focus::Sidebar));
@@ -3169,7 +3169,7 @@ fn push_tag(ui: &mut Ui, name: &str) {
         .position(|r| matches!(r, SideRow::Tag(i) if ui.app.refs.tags[*i].name == name))
         .expect("a row for the tag");
     ui.app.sidebar_select(i);
-    ui.palette("Push tag");
+    ui.dot('P');
     ui.settle();
 }
 
