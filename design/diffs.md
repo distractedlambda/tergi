@@ -446,7 +446,7 @@ in the background, in a worker that `Highlighter::new` returns.
 
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
-`cmake.rs` for CMake, `javascript.rs` for JavaScript and HipHop.js, `json.rs` for
+`cmake.rs` for CMake, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
 JSON, `python.rs` for Python, `rust.rs` for Rust, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
@@ -1029,6 +1029,60 @@ The `/` rules of JavaScript apply too. A `{` after a HipHop word such
 as `fork` or `abort` starts a block, and so does a `{` after the `)`
 of a delay or of `emit S(...)`.
 
+### TypeScript
+
+TypeScript is JavaScript with types, and its tokens are JavaScript's.
+Files ending in `.ts`, `.mts` and `.cts` are TypeScript, which takes in
+declaration files such as `index.d.ts`. So are scripts that start with
+a `#!` line that runs `ts-node`, `tsx` or `deno`, and fenced code
+blocks in Markdown marked `ts` or `typescript`. `javascript.rs` lexes
+them with TypeScript's rules turned on. `.tsx` files hold JSX, which
+the lexer doesn't read, so they get no colors.
+
+TypeScript's own words, such as `type`, `interface`, `readonly` and
+`as`, aren't reserved. Code can use them as names, as in `node.type`
+or `const type = 1`, and a lot of it does. The parser decides from
+where a word is, and the lexer follows its rules as far as it can
+without a parser:
+
+- `type`, `interface`, `namespace`, `module` and `global` start
+  declarations. They're keywords only where a declaration can start,
+  and only before what they declare, on the same line, as in
+  `type A = B`. A declaration can start where a statement can, after
+  `export`, `default` and `declare`, and at the start of a block. It
+  can also start on the line after an operand, after a `>` and after
+  `void`, where JavaScript inserts a `;`. So in
+  `for (const type of xs)` and `(type as T)`, `type` is a name.
+  `import type` and `export type` are keywords before `{`, `*` or a
+  name, except in `import type from "a"`, which imports the default
+  export as `type`.
+- Modifiers such as `private`, `readonly`, `declare` and `abstract`
+  are keywords before a property name or a type on the same line, as
+  in `private readonly x` or `readonly string[]`. Before a `:`, `?`
+  or `=`, or a `(` right after them, as in `{ readonly: true }` or
+  `get readonly()`, they're names.
+- `as`, `satisfies` and the `is` of `x is string` are keywords after
+  an operand on the same line and before a type. The type can start on
+  the next line, or with the `|` of a union. In a mapped type,
+  `[K in keyof T as U]`, `as` can also start a line. In `import` and
+  `export`, the word after `as` is always a name, even a reserved one,
+  as in `export { a as default }`.
+- `keyof`, `infer`, `asserts`, `implements` and `unique symbol` are
+  keywords before a name, and `keyof` also before a type in brackets.
+
+The names of TypeScript's types, such as `string` and `number`, are
+identifiers, as `u8` and `str` are in Rust. They get a color from
+their names.
+
+A few tokens change what a `/` or `{` after them means. A `!` right
+after an operand asserts that it isn't null, as in `x!.y` or `x! / 2`,
+so it ends the operand. In JavaScript, a `!` can't come there. A `{`
+after a `>` opens a block, because the `>` closes type arguments, as in
+`function f(): Promise<T> { ... }`. No expression compares something
+with an object literal. A `void` before something that can't follow
+the operator, such as `{` or `;`, is a type and ends an operand, so
+the `{` in `function f(): void {` opens a block.
+
 ### JSON
 
 `json.rs` follows RFC 8259. Files ending in `.json`, `.jsonc`,
@@ -1490,7 +1544,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, JavaScript, HipHop.js, Python, Rust, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, shell, fish, Zig, LLVM IR,
 Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -1799,6 +1853,16 @@ leave that column blank.
   blocks and in `${`, and where a statement ends. When we added
   HipHop.js, the lexer ended every statement in the 281 `.hh.js` and
   `.hh.mjs` files of HipHop's repository before the end of the file.
+  The same file also tests TypeScript's words, where they're keywords
+  and where they're names, and the tokens that change what a `/` or
+  `{` after them means. `dev/reference/typescript` parses the 5,746
+  `.ts`, `.mts` and `.cts` files in some npm packages, such as effect,
+  rxjs, zod, type-fest and `@types/node`, with the TypeScript compiler
+  6.0.3. It checks comments, strings, templates, regular expressions
+  and numbers as the JavaScript check does. It also checks that each of
+  TypeScript's own words is a keyword exactly where the parser reads it
+  as one. The lexer agrees on all of the files, and on all of the
+  127,160 words.
 - `src/highlight/json.rs` has examples for each kind of JSON token,
   such as keys, escapes, comments and words that only start like
   values. Its property test builds random valid documents, with
@@ -1871,10 +1935,10 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, JavaScript, HipHop.js, JSON, Python, Rust, shell scripts,
+- Only C, C++, CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Racket, Rhombus, Scribble,
-  TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, TypeScript
-  and zsh.
+  TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, and
+  so `.jsx` and `.tsx` files, and zsh.
 - The JavaScript lexer can guess wrong about a `/`. In a statement
   such as `a ? b : {} / 2`, it reads the `{}` as a block and the `/`
   as the start of a regular expression.
@@ -1884,6 +1948,12 @@ leave that column blank.
   color until the next `;`.
 - The JavaScript lexer reads `<!--` and `-->`, which start comments
   in old scripts, as operators.
+- In TypeScript, the lexer doesn't know which braces hold the members
+  of an interface or a type literal, so a reserved word that names a
+  member there, as in `interface A { delete(): void }`, gets the
+  keyword color. It does the same in JavaScript class bodies. The `{`
+  of an old type assertion, `<T>{ ... }`, opens a block rather than an
+  object literal.
 - The frontmatter of a cargo script, which is still unstable in Rust,
   is lexed as Rust code.
 - In Markdown, named entities such as `&foo;` get the escape color

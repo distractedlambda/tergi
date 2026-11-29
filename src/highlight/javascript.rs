@@ -15,6 +15,11 @@
 //! to JavaScript. They come after the word `hiphop`, as in
 //! `hiphop module() { in A; out O; every (A.now) { emit O(); } }`, and
 //! HipHop's words are only keywords inside them (see `Statement`).
+//!
+//! And it reads TypeScript, whose tokens are JavaScript's. Its own words,
+//! such as `type`, `readonly` and `as`, are keywords only where the
+//! TypeScript parser would read them as keywords (see `State::ts_word`),
+//! and a few tokens change what a `/` or `{` after them means.
 
 use logos::{Lexer, Logos};
 
@@ -378,9 +383,71 @@ const KEYWORDS: &[&str] = &[
     "yield",
 ];
 
+/// The reserved words that join two expressions. Being reserved, they
+/// can't name what a TypeScript declaration declares, so `type in x`
+/// tests whether `type` is in `x`.
+const OPERATOR_WORDS: &[&str] = &["in", "instanceof"];
+
+/// The text after the spaces and tabs at the start of `text`, or nothing
+/// if a line ends first. TypeScript's own words are only keywords when
+/// what they go with comes on the same line, as with `type` in
+/// `type A = B`, so that older code that uses them as names still parses
+/// the way it does in JavaScript.
+fn same_line(text: &str) -> &str {
+    let rest = text.trim_start_matches([' ', '\t', '\u{B}', '\u{C}', '\u{A0}', '\u{FEFF}']);
+    if rest.starts_with(is_line_end) {
+        ""
+    } else {
+        rest
+    }
+}
+
+/// `text` without the white space and comments at its start.
+fn skip_trivia(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if let Some(rest) = text.strip_prefix("//") {
+            text = rest.find(is_line_end).map_or("", |i| &rest[i..]);
+        } else if let Some(rest) = text.strip_prefix("/*") {
+            text = rest.find("*/").map_or("", |i| &rest[i + 2..]);
+        } else {
+            return text;
+        }
+    }
+}
+
+/// Whether `text` starts with something that can start a TypeScript
+/// type, as after `as` in `x as T`. A union or intersection can start
+/// with its operator, as in `x as\n  | A\n  | B`.
+fn starts_type(text: &str) -> bool {
+    text.starts_with(|c: char| {
+        c.is_alphabetic() || c.is_ascii_digit() || "_$({['\"`<-|&".contains(c)
+    })
+}
+
 /// The literals, and the global constants that Sublime Text colors as
 /// constants too.
 const CONSTANTS: &[&str] = &["true", "false", "null", "undefined", "NaN", "Infinity"];
+
+/// Whether `text`, what follows a `void` on its line, can't follow the
+/// `void` operator, so that the `void` is a type, as in `(): void {` or
+/// `() => void;`.
+fn ends_type(text: &str) -> bool {
+    text.is_empty() || text.starts_with(|c: char| ";),|&>={]}".contains(c))
+}
+
+/// What the token before a word says about TypeScript's words.
+#[derive(Debug, Clone, Copy)]
+struct WordFlags {
+    /// A declaration can start here (see `State::decl`).
+    decl: bool,
+    /// The token before was a `>` (see `State::angle`), which can end
+    /// an operand in TypeScript, as in `x as Array<T> as U`.
+    angle: bool,
+    /// The token before was the `}` of a block, which can be the body of
+    /// a class expression, as in `class extends A {} as B`.
+    closed: bool,
+}
 
 /// What comes next in the name after the `@` of a decorator.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -394,6 +461,21 @@ struct State<'a, 'o> {
     out: &'o mut Tokens,
     /// Whether to read HipHop statements.
     hiphop: bool,
+    /// Whether to read TypeScript.
+    ts: bool,
+    /// Whether a line ends between the token before and the current one.
+    line_break: bool,
+    /// Whether the token before was a `>`, `>>` or `>>>`, which in
+    /// TypeScript can close type arguments, as in
+    /// `class A extends B<C> { ... }`. A `{` after one opens a block, since
+    /// no expression compares something with an object literal.
+    angle: bool,
+    /// Whether a declaration can start here even though `prev` doesn't
+    /// say so: after `export`, `default` or `declare`, or after the `{`
+    /// of a block.
+    decl: bool,
+    /// Whether the next word is the `const` of `as const`.
+    as_const: bool,
     prev: Prev,
     stack: Vec<Frame>,
     /// The keyword of a condition whose `(` comes next.
@@ -569,7 +651,102 @@ impl State<'_, '_> {
         }
     }
 
-    fn word(&mut self, word: &str, next: &str, cues: Cues) -> Kind {
+    /// Sort out a word that only TypeScript has as a keyword. It's `None`
+    /// for one that's a name here, or that JavaScript's rules color.
+    /// Without a parser, we look at what comes before and after it:
+    ///
+    /// - `type`, `interface`, `namespace`, `module` and `global` start
+    ///   declarations, so they're keywords where one can start (`decl`),
+    ///   and only before what they declare, as in `type A = B`. In
+    ///   `const type = 1` or `(type as T)`, `type` is a name.
+    /// - Modifiers such as `readonly` and `private` are keywords before
+    ///   a property name or a type, as in `private readonly x` or
+    ///   `readonly string[]`, and names before anything else, as in
+    ///   `{ readonly: true }`.
+    /// - `as`, `satisfies` and the `is` of `x is string` come after an
+    ///   operand on its line, and before a type.
+    ///
+    /// What follows the other words has to be on their line, as the
+    /// TypeScript parser wants (see `same_line`).
+    fn ts_word(&mut self, word: &str, prev: Prev, next: &str, flags: WordFlags) -> Option<Kind> {
+        let after = same_line(next);
+        let word_next = after.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$');
+        let name = word_next && !OPERATOR_WORDS.contains(&next_word(after));
+        // A `(` right after the word calls it, or starts the parameters
+        // of a method, as in `get is()` and `keyof(): T`. One after a
+        // space starts a type, as in `readonly (A | B)[]`.
+        let paren = after.starts_with('(') && !next.starts_with('(');
+        // A new statement can also start on the line after an operand,
+        // where JavaScript would insert a `;`.
+        let operand = prev == Prev::Operand || flags.angle;
+        let decl = flags.decl || prev == Prev::Statement || (operand && self.line_break);
+        let keyword = match word {
+            // The type can go on to the next line, after a comment. In
+            // `import { a as b }` and the like, `as` renames, and the
+            // name after it can be a reserved word.
+            "as" | "satisfies" | "is" => {
+                let after = skip_trivia(next);
+                (operand || (flags.closed && word != "is"))
+                    && (self.module || starts_type(after))
+                    && !next.starts_with('(')
+                    // `as` can only start a line where it renames keys in
+                    // a mapped type, as in `[K in keyof T\n as U<K>]`.
+                    && (!self.line_break
+                        || (word == "as" && self.stack.last() == Some(&Frame::Bracket)))
+            }
+            // Modifiers can come before any property name, as in
+            // `private #x`, `readonly in?: T` and `public "a"`.
+            // `readonly` can also come before a type, as in
+            // `readonly string[]` or `readonly { a: T }[]`.
+            "abstract" | "accessor" | "declare" | "override" | "private" | "protected"
+            | "public" | "readonly" => {
+                word_next
+                    || (word == "readonly" && (paren || after.starts_with('{')))
+                    || after.starts_with(|c: char| "#[*'\"".contains(c) || c.is_ascii_digit())
+            }
+            // As in `import type { A }` and `export type * from "b"`.
+            // `import type from "a"` imports the default export as `type`.
+            "type" if self.module => {
+                (name && next_word(after) != "from") || after.starts_with(['{', '*'])
+            }
+            "type" | "interface" | "namespace" => decl && name,
+            // As in `declare module "a" { ... }`.
+            "module" => decl && (name || after.starts_with(['\'', '"'])),
+            // As in `declare global { ... }`.
+            "global" => decl && after.starts_with('{'),
+            // These go in types, and never in the names that `import`
+            // and `export` list, as in `import { infer as i }`.
+            "asserts" | "implements" | "infer" if !self.module => name,
+            "keyof" if !self.module => name || paren || after.starts_with(['[', '{']),
+            "unique" if !self.module => next_word(after) == "symbol",
+            _ => false,
+        };
+        if !keyword {
+            return None;
+        }
+        match word {
+            // A declaration can come after `declare`, as in
+            // `declare const x: T`.
+            "declare" => self.decl = true,
+            // `export type A<K extends keyof T> = ...` declares a type,
+            // where `keyof` is a keyword and `as` and `from` aren't.
+            "type" if decl && name => self.module = false,
+            // `const` in `as const` ends an operand.
+            "as" if next_word(next) == "const" => self.as_const = true,
+            // `interface A` and the like start declarations, so the
+            // `export` before them doesn't make `as` a keyword.
+            "abstract" | "interface" | "namespace" | "module" => self.module = false,
+            _ => {}
+        }
+        self.prev = match word {
+            "global" => Prev::Statement,
+            "as" if self.module => Prev::Dot,
+            _ => Prev::Expression,
+        };
+        Some(Kind::Keyword)
+    }
+
+    fn word(&mut self, word: &str, next: &str, cues: Cues, flags: WordFlags) -> Kind {
         let prev = self.prev;
         self.prev = Prev::Operand;
         let cond = self.cond.take();
@@ -585,6 +762,11 @@ impl State<'_, '_> {
             prev == Prev::Dot || (prev == Prev::Key && next.trim_start().starts_with([':', '(']));
         if property || word.starts_with('#') {
             return Kind::Identifier;
+        }
+        if self.ts
+            && let Some(kind) = self.ts_word(word, prev, next, flags)
+        {
+            return kind;
         }
         if self.hiphop_code() {
             if cues.name {
@@ -620,8 +802,16 @@ impl State<'_, '_> {
         if !keyword {
             return Kind::Identifier;
         }
+        let as_const = std::mem::take(&mut self.as_const);
         self.prev = match word {
             "this" | "super" => Prev::Operand,
+            "const" if as_const => Prev::Operand,
+            // In `import { a as b }` and the like, the word after `as`
+            // is a name, even a reserved one, as in `as default`.
+            "as" => Prev::Dot,
+            // `void` before something that can't follow the operator is
+            // a type, as in `(): void {`, which ends an operand.
+            "void" if self.ts && ends_type(same_line(next)) => Prev::Operand,
             "else" | "do" | "try" | "finally" => Prev::Statement,
             _ => Prev::Expression,
         };
@@ -629,14 +819,23 @@ impl State<'_, '_> {
             "if" | "while" | "with" => self.cond = Some(Cond::Plain),
             "for" => self.cond = Some(Cond::For),
             "await" if cond == Some(Cond::For) => self.cond = cond,
-            "import" | "export" => self.module = true,
+            "import" => self.module = true,
+            "export" => {
+                self.module = true;
+                self.decl = true;
+            }
+            "default" => self.decl = true,
+            // These start a declaration, which has no `as` or `from`
+            // in it, so `from` in `export const from = 1` is a name.
+            "const" | "let" | "var" | "function" | "class" | "enum" => self.module = false,
             _ => {}
         }
         Kind::Keyword
     }
 }
 
-/// Lex JavaScript, or HipHop.js if `lang` is `Language::HipHop`.
+/// Lex JavaScript, or HipHop.js or TypeScript if `lang` is
+/// `Language::HipHop` or `Language::TypeScript`.
 pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
     let mut lex = Token::lexer(text);
     // A `#!` line at the very start is a comment, for scripts run as
@@ -650,6 +849,11 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
         text,
         out,
         hiphop: lang == Language::HipHop,
+        ts: lang == Language::TypeScript,
+        line_break: false,
+        angle: false,
+        decl: false,
+        as_const: false,
         prev: Prev::Statement,
         stack: Vec::new(),
         cond: None,
@@ -659,15 +863,29 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
         cues: Cues::default(),
         from: false,
     };
-    while let Some(token) = lex.next() {
+    // Where the last token that isn't a comment ended, after any text
+    // that reading it took in, such as the rest of a template.
+    let mut last_end = 0;
+    let mut comment = false;
+    loop {
+        if !comment {
+            last_end = lex.span().end;
+        }
+        let Some(token) = lex.next() else {
+            break;
+        };
         let span = lex.span();
         let slice = lex.slice();
-        if token == Ok(Token::Comment) {
+        comment = token == Ok(Token::Comment);
+        if comment {
             state.out.push(span, Kind::Comment);
             continue;
         }
+        state.line_break = text[last_end..span.start].contains(is_line_end);
         let decorator = state.decorator.take();
         let cues = std::mem::take(&mut state.cues);
+        let angle = std::mem::take(&mut state.angle);
+        let decl = std::mem::take(&mut state.decl);
         if token != Ok(Token::Word) && token != Ok(Token::Open) {
             state.cond = None;
         }
@@ -698,7 +916,14 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
                 state.prev = Prev::Expression;
                 continue;
             }
-            Ok(Token::Word) => state.word(slice, &text[span.end..], cues),
+            Ok(Token::Word) => {
+                let flags = WordFlags {
+                    decl,
+                    angle,
+                    closed: cues.closed.is_some(),
+                };
+                state.word(slice, &text[span.end..], cues, flags)
+            }
             Ok(Token::Str) => {
                 state.string(span.start, span.end);
                 state.prev = Prev::Operand;
@@ -728,12 +953,21 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
                 state.prev = Prev::Operand;
                 continue;
             }
+            // The `!` that asserts that an operand isn't null or
+            // undefined, as in `x!.y` or `x! / 2`, in TypeScript. In
+            // JavaScript, a `!` can't come after an operand on its line.
+            Ok(Token::Operator)
+                if slice == "!" && state.ts && state.prev == Prev::Operand && !state.line_break =>
+            {
+                Kind::Operator
+            }
             Ok(Token::Operator) => {
                 state.prev = if slice == "=>" {
                     Prev::Statement
                 } else {
                     Prev::Expression
                 };
+                state.angle = state.ts && slice.bytes().all(|b| b == b'>');
                 if slice == "=" {
                     state.module = false;
                 }
@@ -762,6 +996,8 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
                         state.from = false;
                         Frame::Brace(if let Some(js) = cues.js {
                             js
+                        } else if angle {
+                            Brace::Block
                         } else if state.object_starts() {
                             Brace::Object
                         } else if state.hiphop_code() {
@@ -776,6 +1012,10 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
                     Frame::Brace(Brace::HipHop) => Prev::Statement,
                     _ => Prev::Expression,
                 };
+                state.decl = matches!(
+                    frame,
+                    Frame::Brace(Brace::Block | Brace::HipHop | Brace::Async)
+                );
                 state.stack.push(frame);
                 Kind::Punctuation
             }
@@ -873,6 +1113,23 @@ mod tests {
     fn hiphop_identifiers(text: &str) -> Vec<&str> {
         let mut out = Tokens::default();
         lex(text, Language::HipHop, &mut out);
+        out.identifiers(text)
+    }
+
+    /// The tokens of `kind` in TypeScript.
+    fn ts(text: &str, kind: Kind) -> Vec<&str> {
+        let mut out = Tokens::default();
+        lex(text, Language::TypeScript, &mut out);
+        out.colored(text)
+            .into_iter()
+            .filter(|&(_, k)| k == kind)
+            .map(|(t, _)| t)
+            .collect()
+    }
+
+    fn ts_identifiers(text: &str) -> Vec<&str> {
+        let mut out = Tokens::default();
+        lex(text, Language::TypeScript, &mut out);
         out.identifiers(text)
     }
 
@@ -1181,6 +1438,243 @@ mod tests {
             ),
             ["A", "B", "#x", "get", "y", "#x", "Math", "max", "z", "w"]
         );
+    }
+
+    #[test]
+    fn typescript_declarations() {
+        let text = "interface A<T> extends B { readonly x?: T; f(): void }
+            type C = keyof A<string> | unique symbol;
+            declare module \"m\" { export type { D } from \"d\"; }
+            declare global { namespace N { let x: infer U; } }
+            abstract class E<T> implements A<T> {
+                private constructor(public readonly y: number) { super(); }
+                protected abstract g(): this is E<T>;
+                declare #z: string;
+            }";
+        assert_eq!(
+            ts(text, Kind::Keyword),
+            [
+                "interface",
+                "extends",
+                "readonly",
+                "void",
+                "type",
+                "keyof",
+                "unique",
+                "declare",
+                "module",
+                "export",
+                "type",
+                "from",
+                "declare",
+                "global",
+                "namespace",
+                "let",
+                "infer",
+                "abstract",
+                "class",
+                "implements",
+                "private",
+                "public",
+                "readonly",
+                "super",
+                "protected",
+                "abstract",
+                "this",
+                "is",
+                "declare"
+            ]
+        );
+        assert_eq!(
+            ts_identifiers(text),
+            [
+                "A",
+                "T",
+                "B",
+                "x",
+                "T",
+                "f",
+                "C",
+                "A",
+                "string",
+                "symbol",
+                "D",
+                "N",
+                "x",
+                "U",
+                "E",
+                "T",
+                "A",
+                "T",
+                "constructor",
+                "y",
+                "number",
+                "g",
+                "E",
+                "T",
+                "#z",
+                "string"
+            ]
+        );
+        // JavaScript has none of TypeScript's words.
+        assert_eq!(
+            kinds_of("type C = keyof A; declare module \"m\" {}", Kind::Keyword),
+            [] as [&str; 0]
+        );
+    }
+
+    /// TypeScript's own words are names unless what they go with comes
+    /// after them on the same line.
+    #[test]
+    fn typescript_words_as_names() {
+        assert_eq!(
+            ts(
+                "node.type; let type = 1; f(type); type in x; ({ readonly: true, type });
+                module.exports = declare(global); keyof; x
+                as(y); type
+                A = 1; declare
+                const z = 1; private\nx; import type from 'a'; is(x)",
+                Kind::Keyword
+            ),
+            ["let", "in", "const", "import", "from"]
+        );
+        assert_eq!(
+            ts(
+                "import type { A } from 'a'; import { type B, type } from 'b'; \
+                 export type * from 'c'; x as const; f() satisfies T; (x): x is T => 1; \
+                 let y: readonly (A | B)[]; let z: keyof (A | B)",
+                Kind::Keyword
+            ),
+            [
+                "import",
+                "type",
+                "from",
+                "import",
+                "type",
+                "from",
+                "export",
+                "type",
+                "from",
+                "as",
+                "const",
+                "satisfies",
+                "is",
+                "let",
+                "readonly",
+                "let",
+                "keyof"
+            ]
+        );
+        // Methods and properties can have their names.
+        assert_eq!(
+            ts(
+                "class A { get is() {} keyof(): T; readonly is?: T; as = 1; f(x) { x.as(); } }",
+                Kind::Keyword
+            ),
+            ["class", "readonly"]
+        );
+        // So can declarations that `export` comes before.
+        assert_eq!(
+            ts("export const as = 1, from = 2", Kind::Keyword),
+            ["export", "const"]
+        );
+        assert_eq!(
+            kinds_of("export let from; export { a as b }", Kind::Keyword),
+            ["export", "let", "export", "as"]
+        );
+        // The word after `as` in an `import` or `export` is a name, even a
+        // reserved one.
+        assert_eq!(
+            ts_identifiers("export { a as instanceof, b as default, c as type }"),
+            ["a", "instanceof", "b", "default", "c", "type"]
+        );
+    }
+
+    /// `type`, `interface`, `namespace`, `module` and `global` are
+    /// keywords only where a declaration can start.
+    #[test]
+    fn typescript_declarations_start_statements() {
+        assert_eq!(
+            ts(
+                "for (const type of xs) f(type as T); const namespace = 1; if (global) {}",
+                Kind::Keyword
+            ),
+            ["for", "const", "of", "as", "const", "if"]
+        );
+        // A declaration can start on the line after an operand, a `>` or
+        // a `void`, where JavaScript inserts a `;`, after `export`,
+        // `declare` and `default`, and at the start of a block.
+        assert_eq!(
+            ts(
+                "type A = B<C>\ntype D = () => void\ninterface E {}\nx\ntype F = 1
+                export default interface G {} declare namespace H { type I = 1 }",
+                Kind::Keyword
+            ),
+            [
+                "type",
+                "type",
+                "void",
+                "interface",
+                "type",
+                "export",
+                "default",
+                "interface",
+                "declare",
+                "namespace",
+                "type"
+            ]
+        );
+    }
+
+    /// `as`, `satisfies` and `is` come after an operand on its line, and
+    /// before a type.
+    #[test]
+    fn typescript_as() {
+        assert_eq!(
+            ts(
+                "x as\n  | A\n  | B; y as // c\n  T; z = {} as const satisfies T; \
+                 a = class extends B {} as C; d = e as <F>() => F",
+                Kind::Keyword
+            ),
+            [
+                "as",
+                "as",
+                "as",
+                "const",
+                "satisfies",
+                "class",
+                "extends",
+                "as",
+                "as"
+            ]
+        );
+        // `as` can start a line in a mapped type, but nowhere else.
+        assert_eq!(
+            ts(
+                "type A = { [K in keyof T\n  as U<K>]: 1 }; f(x\n  as(y))",
+                Kind::Keyword
+            ),
+            ["type", "in", "keyof", "as"]
+        );
+    }
+
+    /// TypeScript's tokens that change what a `/` or `{` after them means.
+    #[test]
+    fn typescript_slashes_and_braces() {
+        let regex = |text| ts(text, Kind::String).iter().any(|s| s.starts_with('/'));
+        // `!` after an operand asserts that it's not null.
+        assert!(!regex("x! / 2 /"));
+        assert!(!regex("a[0]! / 2 /"));
+        assert!(regex("x\n!/a/.test(y)"));
+        assert!(regex("!/a/.test(y)"));
+        // A `{` after the `>` of type arguments opens a block, so a `/`
+        // after its `}` starts a regular expression.
+        assert!(regex("function f(): Promise<void> {}\n/a/.test(y)"));
+        assert!(regex("class A extends B<C<D>> {}\n/a/.test(y)"));
+        // So does one after `void` as a type.
+        assert!(regex("function f(): void {}\n/a/.test(y)"));
+        assert!(regex("void /a/.test(y)"));
+        assert!(!regex("x = {} / 2 /"));
     }
 
     #[test]

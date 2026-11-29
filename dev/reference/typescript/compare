@@ -1,0 +1,230 @@
+#!/usr/bin/env node
+// Checks tergi's TypeScript tokens against the TypeScript parser.
+// Usage: compare <work>
+//
+// The parser reads each file, and we walk its tokens to note which bytes
+// are in a comment, a string, a template literal, a regular expression or
+// a number. Each byte has to fall in the same one of these in tergi's
+// tokens. Whitespace isn't checked, since it looks the same in any color.
+//
+// We also check TypeScript's own words, such as `type`, `readonly` and
+// `as`. Each one has to be a keyword in tergi's tokens where the parser
+// reads it as a keyword, and a name where the parser reads it as a name.
+// Other keywords aren't checked, because tergi colors some words that
+// the parser reads as names, such as `undefined`, and the other way
+// around, such as `get`.
+
+const fs = require("fs");
+const path = require("path");
+const ts = require("/opt/reference/node_modules/typescript");
+
+const work = path.resolve(process.argv[2]);
+const files = fs.readFileSync(path.join(work, "files.txt"), "utf8").split("\n").filter(Boolean);
+const EXAMPLES = +(process.env.EXAMPLES || 8);
+
+// The words that only TypeScript has as keywords, which tergi colors as
+// keywords only in some places.
+const WORDS = new Set([
+  "abstract", "accessor", "as", "asserts", "declare", "global", "implements", "infer",
+  "interface", "is", "keyof", "module", "namespace", "override", "private", "protected",
+  "public", "readonly", "satisfies", "type", "unique",
+]);
+
+// How tergi's kinds map onto the groups we compare. Escapes are inside
+// strings and regular expressions, so they count as strings.
+const GROUP = { Comment: "C", String: "S", Escape: "S", Number: "N" };
+const OTHER = "O".charCodeAt(0);
+
+// The byte offset of each UTF-16 offset in src.
+function byteOffsets(src) {
+  const byte = new Int32Array(src.length + 1);
+  let b = 0;
+  for (let i = 0; i < src.length; i++) {
+    byte[i] = b;
+    const c = src.charCodeAt(i);
+    if (c < 0x80) b += 1;
+    else if (c < 0x800) b += 2;
+    else if (c >= 0xd800 && c < 0xdc00) {
+      b += 4;
+      byte[++i] = b;
+    } else b += 3;
+  }
+  byte[src.length] = b;
+  return byte;
+}
+
+// Mark the comments in a stretch of text between two tokens, which holds
+// only whitespace and comments.
+function markComments(src, from, to, mark) {
+  let i = from;
+  while (i < to) {
+    if (src.startsWith("//", i)) {
+      let e = i;
+      while (e < to && !"\n\r  ".includes(src[e])) e++;
+      mark(i, e, "C");
+      i = e;
+    } else if (src.startsWith("/*", i)) {
+      const e = src.indexOf("*/", i + 2);
+      const end = e < 0 ? to : e + 2;
+      mark(i, end, "C");
+      i = end;
+    } else i++;
+  }
+}
+
+// The group of each byte as the parser sees it, and the words of WORDS
+// with whether it reads each one as a keyword, or the errors if it
+// rejects the file.
+function reference(file, src, size) {
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true);
+  if (sf.parseDiagnostics.length > 0) return { error: sf.parseDiagnostics[0].messageText };
+  const byte = byteOffsets(src);
+  const groups = new Uint8Array(size).fill(OTHER);
+  const mark = (s, e, g) => groups.fill(g.charCodeAt(0), byte[s], byte[e]);
+  const words = [];
+  const shebang = ts.getShebang(src);
+  if (shebang) mark(0, shebang.length, "C");
+  const K = ts.SyntaxKind;
+  // getChildren gives JSDoc comments as nodes, but they're comments like
+  // any other in the text between tokens.
+  const jsDoc = (node) => node.kind >= K.FirstJSDocNode && node.kind <= K.LastJSDocNode;
+  const visit = (node) => {
+    const children = node.getChildren(sf).filter((c) => !jsDoc(c));
+    if (children.length > 0 || node.kind === K.SyntaxList) {
+      children.forEach(visit);
+      return;
+    }
+    const start = node.getStart(sf);
+    markComments(src, node.pos, start, mark);
+    const end = node.end;
+    switch (node.kind) {
+      case K.StringLiteral:
+      case K.NoSubstitutionTemplateLiteral:
+      case K.RegularExpressionLiteral:
+        mark(start, end, "S");
+        break;
+      // tergi colors the `${` and `}` around code in a template as
+      // punctuation, as acorn's tokens have them.
+      case K.TemplateHead:
+        mark(start, end - 2, "S");
+        break;
+      case K.TemplateMiddle:
+        mark(start + 1, end - 2, "S");
+        break;
+      case K.TemplateTail:
+        mark(start + 1, end, "S");
+        break;
+      case K.NumericLiteral:
+      case K.BigIntLiteral:
+        mark(start, end, "N");
+        break;
+    }
+    const text = src.slice(start, end);
+    if (WORDS.has(text)) {
+      // The parser reads `global` in `declare global { ... }` as the
+      // name of the module, but it's a word of the language there.
+      const global =
+        node.kind === K.Identifier &&
+        node.parent.kind === K.ModuleDeclaration &&
+        node.parent.flags & ts.NodeFlags.GlobalAugmentation;
+      words.push({ start: byte[start], keyword: node.kind !== K.Identifier || !!global });
+    }
+  };
+  visit(sf);
+  return { groups, words };
+}
+
+function tergi(tok, size) {
+  const groups = new Uint8Array(size).fill(OTHER);
+  const kinds = new Map();
+  for (const line of tok.split("\n")) {
+    if (!line) continue;
+    const [s, e, kind] = line.split(" ");
+    if (GROUP[kind]) groups.fill(GROUP[kind].charCodeAt(0), +s, +e);
+    kinds.set(+s, kind);
+  }
+  return { groups, kinds };
+}
+
+const isSpace = (c) => c === 0x20 || (c >= 0x09 && c <= 0x0d);
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// One line of context around a byte, with ⟦ where the difference starts.
+function context(data, at) {
+  const start = data.lastIndexOf(0x0a, at - 1) + 1;
+  let end = data.indexOf(0x0a, at);
+  if (end < 0) end = data.length;
+  const before = data.subarray(start, at).toString("utf8");
+  const after = data.subarray(at, end).toString("utf8");
+  const line = data.subarray(0, at).filter((c) => c === 0x0a).length + 1;
+  return `${line}: ${before.slice(-60)}⟦${after.slice(0, 40)}`;
+}
+
+const differences = new Map();
+const note = (key, example) => {
+  if (!differences.has(key)) differences.set(key, []);
+  differences.get(key).push(example);
+};
+let compared = 0, differing = 0, notUtf8 = 0, rejected = 0, words = 0;
+files.forEach((file, n) => {
+  const data = fs.readFileSync(file);
+  const rel = path.relative(work, file);
+  const tokFile = path.join(work, "tokens", `${n}.tok`);
+  // tergi only lexes UTF-8, and the parser would see replacement
+  // characters in place of the bad bytes, so there's nothing to compare.
+  try {
+    utf8.decode(data);
+  } catch {
+    notUtf8++;
+    return;
+  }
+  const ref = reference(file, data.toString("utf8"), data.length);
+  if (ref.error) {
+    rejected++;
+    console.log(`${rel}: the parser rejects it: ${ts.flattenDiagnosticMessageText(ref.error, " ")}`);
+    return;
+  }
+  if (!fs.existsSync(tokFile)) {
+    console.log(`${rel}: tergi wrote no tokens for it`);
+    differing++;
+    return;
+  }
+  const mine = tergi(fs.readFileSync(tokFile, "utf8"), data.length);
+  compared++;
+  let differs = false;
+  for (let i = 0; i < data.length; i++) {
+    if (ref.groups[i] !== mine.groups[i] && !isSpace(data[i])) {
+      differs = true;
+      const g = (x) => String.fromCharCode(x);
+      note(`parser=${g(ref.groups[i])} tergi=${g(mine.groups[i])}`, `${rel}:${context(data, i)}`);
+      break;
+    }
+  }
+  // A word inside a string or comment that the first check already
+  // found would only repeat it.
+  if (!differs) {
+    for (const w of ref.words) {
+      words++;
+      const keyword = mine.kinds.get(w.start) === "Keyword";
+      if (keyword !== w.keyword) {
+        differs = true;
+        note(
+          w.keyword ? "a keyword to the parser, but not to tergi" : "a name to the parser, but a keyword to tergi",
+          `${rel}:${context(data, w.start)}`,
+        );
+      }
+    }
+  }
+  if (differs) differing++;
+});
+
+console.log("C: comment, S: string, template or regular expression, N: number, O: other");
+for (const [key, list] of [...differences].sort((a, b) => b[1].length - a[1].length)) {
+  console.log(`${list.length} times: ${key}`);
+  for (const ex of list.slice(0, EXAMPLES)) console.log(`    ${ex}`);
+}
+console.log(
+  `${files.length} files: ${compared} compared, ${differing} differ, ` +
+    `${rejected} rejected by the parser, ${notUtf8} not UTF-8; ${words} of TypeScript's words checked`,
+);
+process.exit(differing || rejected ? 1 : 0);

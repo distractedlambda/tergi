@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+// Lists the TypeScript files that the lexer is checked on. Usage: prepare <work>
+//
+// They are the files in the npm packages that the image installed from
+// package-lock.json: the sources that effect, rxjs, zod and immer ship,
+// and the declaration files of those and of type-fest, @types/node,
+// TypeScript's own libraries and a few others. The dev image can't see
+// inside this image, so we copy them to the work directory first.
+
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+
+const work = path.resolve(process.argv[2]);
+const lock = "/opt/reference/package-lock.json";
+const copied = path.join(work, "package-lock.json");
+const modules = path.join(work, "node_modules");
+
+// A copy of the lock file says which packages the work directory holds,
+// so we copy them again only when the image has different ones.
+const same = (a, b) => fs.existsSync(b) && fs.readFileSync(a).equals(fs.readFileSync(b));
+if (!same(lock, copied)) {
+  fs.rmSync(modules, { recursive: true, force: true });
+  fs.rmSync(copied, { force: true });
+  // cp -a would keep the SELinux label of the image's files, which is
+  // private to this container, so the dev image couldn't read the copy.
+  execFileSync("cp", ["-R", "--preserve=mode,timestamps", "/opt/reference/node_modules", modules]);
+  fs.copyFileSync(lock, copied);
+}
+
+// Files over 1 MiB, such as lib.dom.d.ts, take long and add nothing new.
+// Symbolic links, such as the ones in .bin, would only count files twice.
+// .tsx files hold JSX, which the lexer doesn't read.
+const files = [];
+const walk = (dir) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p);
+    else if (e.isFile() && /\.[cm]?ts$/.test(e.name) && fs.statSync(p).size <= 1 << 20)
+      files.push(p);
+  }
+};
+walk(modules);
+files.sort();
+fs.writeFileSync(path.join(work, "files.txt"), files.map((f) => f + "\n").join(""));
+console.log(`${files.length} files`);

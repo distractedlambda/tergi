@@ -61,6 +61,10 @@ that each check runs in a minute or two once its image is built.
   source and bash-completion.
 - `shrubbery`: the shrubbery lexer that DrRacket uses, on random texts
   and the Rhombus files in the Rhombus repository.
+- `typescript`: the parser of the TypeScript compiler 6.0.3 on the
+  TypeScript files of a few npm packages, such as effect, rxjs, zod
+  and type-fest. It also checks where TypeScript's own words, such as
+  `type` and `readonly`, are keywords.
 - `yaml`: saphyr-parser on the YAML test suite and the YAML files of a
   few large projects. Its property test in `src/highlight/yaml.rs`
   covers random documents.

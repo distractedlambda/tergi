@@ -129,6 +129,8 @@ pub enum Language {
     Scribble,
     Shell,
     Toml,
+    /// TypeScript, which is JavaScript with types.
+    TypeScript,
     Yaml,
     Zig,
 }
@@ -202,6 +204,9 @@ impl Language {
             "scrbl" => Some(Language::Scribble),
             "sh" | "bash" => Some(Language::Shell),
             "toml" => Some(Language::Toml),
+            // Declaration files such as `index.d.ts` hold TypeScript too.
+            // `.tsx` files hold JSX, which the lexer doesn't read.
+            "ts" | "mts" | "cts" => Some(Language::TypeScript),
             "yaml" | "yml" => Some(Language::Yaml),
             // `.zon` files, such as `build.zig.zon`, hold Zig values.
             "zig" | "zon" => Some(Language::Zig),
@@ -243,6 +248,9 @@ impl Language {
             }
             "fish" => return Some(Language::Fish),
             "node" | "nodejs" => return Some(Language::JavaScript),
+            // Deno runs JavaScript too, which the TypeScript lexer reads
+            // as well.
+            "ts-node" | "ts-node-esm" | "tsx" | "deno" => return Some(Language::TypeScript),
             // A `#lang` line after the `#!` line can still pick Rhombus or
             // Scribble, as the Racket lexer reads it.
             "racket" | "racketcs" | "racketbc" | "gracket" | "gracket-text" => {
@@ -276,7 +284,9 @@ impl Language {
             Language::Dockerfile => dockerfile::lex(text, &mut out),
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
-            Language::HipHop | Language::JavaScript => javascript::lex(text, self, &mut out),
+            Language::HipHop | Language::JavaScript | Language::TypeScript => {
+                javascript::lex(text, self, &mut out);
+            }
             Language::Json => json::lex(text, &mut out),
             Language::LlvmIr => llvm::lex(text, &mut out),
             Language::Markdown => markdown::lex(text, &mut out),
@@ -492,6 +502,7 @@ mod tests {
         ".gitignore",
         "a.js",
         "a.hh.js",
+        "a.ts",
         "a.json",
         "a.ll",
         "a.md",
@@ -582,6 +593,24 @@ mod tests {
         pieces.extend([
             "`a${", "}b`", "/a/g", "[/]", "x /", "?.", "=>", "if (", ")", "@x", "#!", "#p",
             "\\u{41}", "of", "import", "from", "'a'",
+        ]);
+        // Pieces of TypeScript, such as its own words, type arguments
+        // and the `!` after an operand.
+        pieces.extend([
+            "type ",
+            "interface ",
+            "readonly ",
+            "private ",
+            "declare ",
+            "module ",
+            "global {",
+            " as ",
+            " is ",
+            "keyof ",
+            "<T>",
+            "> {",
+            "x!",
+            "! /",
         ]);
         // Pieces of HipHop.js, such as statements, their JavaScript
         // blocks and `${`.
@@ -832,6 +861,14 @@ mod tests {
         assert_eq!(Language::for_path("abro.hh.js"), Some(Language::HipHop));
         assert_eq!(Language::for_path("x/prog.hh.mjs"), Some(Language::HipHop));
         assert_eq!(Language::for_path("hh.js"), Some(Language::JavaScript));
+        assert_eq!(Language::for_path("a.ts"), Some(Language::TypeScript));
+        assert_eq!(
+            Language::for_path("x/index.d.ts"),
+            Some(Language::TypeScript)
+        );
+        assert_eq!(Language::for_path("a.mts"), Some(Language::TypeScript));
+        assert_eq!(Language::for_path("a.cts"), Some(Language::TypeScript));
+        assert_eq!(Language::for_path("a.tsx"), None);
         assert_eq!(Language::for_path("a.hh"), Some(Language::Cpp));
         assert_eq!(Language::for_path(".clang-format"), Some(Language::Yaml));
         assert_eq!(Language::for_path("a/b.json"), Some(Language::Json));
@@ -917,6 +954,13 @@ mod tests {
                 Some(Language::JavaScript),
             ),
             ("#!/usr/bin/nodejs", Some(Language::JavaScript)),
+            ("#!/usr/bin/env ts-node", Some(Language::TypeScript)),
+            ("#!/usr/bin/env -S npx tsx", None),
+            ("#!/usr/bin/env tsx", Some(Language::TypeScript)),
+            (
+                "#!/usr/bin/env -S deno run --allow-net",
+                Some(Language::TypeScript),
+            ),
             ("#!/usr/bin/env racket", Some(Language::Racket)),
             ("#! /usr/local/bin/racket -u", Some(Language::Racket)),
             ("#!/usr/bin/racketcs", Some(Language::Racket)),
@@ -1160,7 +1204,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 20] = [
+    const LANGUAGES: [Language; 21] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1179,6 +1223,7 @@ mod reference {
         Language::Scribble,
         Language::Shell,
         Language::Toml,
+        Language::TypeScript,
         Language::Yaml,
         Language::Zig,
     ];

@@ -46,6 +46,7 @@ fn for_info(info: &str) -> Option<Language> {
     match word.as_str() {
         "javascript" => Some(Language::JavaScript),
         "hiphop" => Some(Language::HipHop),
+        "typescript" => Some(Language::TypeScript),
         "llvm" => Some(Language::LlvmIr),
         "python" | "python3" => Some(Language::Python),
         "rust" => Some(Language::Rust),
@@ -1908,6 +1909,10 @@ Setext
             let text = format!("```{lang}\nreturn /a/\n```");
             assert_eq!(kinds_of(&text, Keyword), ["return"]);
             assert_eq!(kinds_of(&text, String), ["/a/"]);
+        }
+        for lang in ["ts", "typescript"] {
+            let text = format!("```{lang}\ntype A = B\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["type"]);
         }
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         for lang in ["py", "python", "python3"] {
