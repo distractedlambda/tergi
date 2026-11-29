@@ -21,7 +21,9 @@ const same = (a, b) => fs.existsSync(b) && fs.readFileSync(a).equals(fs.readFile
 if (!same(lock, copied)) {
   fs.rmSync(modules, { recursive: true, force: true });
   fs.rmSync(copied, { force: true });
-  execFileSync("cp", ["-a", "/opt/reference/node_modules", modules]);
+  // cp -a would keep the SELinux label of the image's files, which is
+  // private to this container, so the dev image couldn't read the copy.
+  execFileSync("cp", ["-R", "--preserve=mode,timestamps", "/opt/reference/node_modules", modules]);
   fs.copyFileSync(lock, copied);
 }
 
