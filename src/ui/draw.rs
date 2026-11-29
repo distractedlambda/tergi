@@ -2066,7 +2066,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         t.panel
                     };
                     fill(buf, ir, bg);
-                    let mark = if d.checked(i) { "[x] " } else { "[ ] " };
+                    let mark = if d.checked(i) { "☑ " } else { "☐ " };
                     let x = ir.x + 1;
                     let max = ir.width.saturating_sub(2);
                     let end = put(buf, x, iy, mark, max, Style::default().bg(bg).fg(t.accent));
