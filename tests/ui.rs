@@ -15,7 +15,7 @@ use ratatui::style::Color;
 use bstr::BString;
 use common::Scratch;
 use common::ui::Ui;
-use tergi::app::cmd::{Cmd, Context, Overlay, SideRow, Unit};
+use tergi::app::cmd::{Cmd, Context, Overlay, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
 use tergi::app::input::{SCROLL_LOCK, Target};
 use tergi::app::planner::PlanAction;
@@ -3154,4 +3154,56 @@ fn dragging_a_border_resizes_the_panes() {
     ui.mouse(MouseEventKind::Up(MouseButton::Left), start - 10, 5);
     let moved = ui.app.areas.history_frame.right() as i32 - (start as i32 - 10);
     assert!(moved.abs() <= 1, "{}", ui.screen());
+}
+
+/// Select the tag `name` in the sidebar and push it from the palette.
+fn push_tag(ui: &mut Ui, name: &str) {
+    ui.app.sidebar_visible = Some(true);
+    ui.run_cmd(Cmd::Focus(Focus::Sidebar));
+    ui.draw();
+    let i = ui
+        .app
+        .sidebar
+        .rows
+        .iter()
+        .position(|r| matches!(r, SideRow::Tag(i) if ui.app.refs.tags[*i].name == name))
+        .expect("a row for the tag");
+    ui.app.sidebar_select(i);
+    ui.palette("Push tag");
+    ui.settle();
+}
+
+#[test]
+fn pushes_a_tag_where_git_push_would() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let remotes = tempfile::tempdir().expect("tempdir");
+    // "lima" comes before "origin" in `git remote`.
+    let mut paths = Vec::new();
+    for name in ["lima", "origin"] {
+        let p = remotes.path().join(name);
+        let p = p.to_str().expect("UTF-8 temporary path").to_string();
+        s.sh(&["init", "-q", "--bare", &p]);
+        s.sh(&["remote", "add", name, &p]);
+        paths.push(p);
+    }
+    let tags = |i: usize| s.sh(&["--git-dir", &paths[i], "tag"]);
+    s.sh(&["tag", "v1"]);
+    s.sh(&["tag", "v2"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.run_cmd(Cmd::ToggleSideSection(SideKey::Header("tags".into())));
+
+    push_tag(&mut ui, "v1");
+    assert!(
+        ui.screen().contains("Pushed v1 to origin"),
+        "{}",
+        ui.screen()
+    );
+    assert_eq!((tags(0).as_str(), tags(1).as_str()), ("", "v1\n"));
+
+    s.sh(&["config", "remote.pushDefault", "lima"]);
+    push_tag(&mut ui, "v2");
+    assert_eq!((tags(0).as_str(), tags(1).as_str()), ("v2\n", "v1\n"));
 }

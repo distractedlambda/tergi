@@ -194,6 +194,14 @@ A branch without an upstream gets `-u --end-of-options <remote>
 <branch>`, where the remote is `origin` if there is one, or else the
 first remote.
 
+Pushing a tag has to name a remote, because git reads the first word
+after `push` as one. `ops::push_remote` picks the remote a plain
+`git push` would use: the checked-out branch's `pushRemote`, then
+`remote.pushDefault`, then the branch's remote, then `origin`, and the
+first configured remote only when none of those is set. `git remote`
+lists remotes in alphabetical order, so just taking the first one would
+push to some other remote whose name sorts before `origin`.
+
 ## Fast-forward
 
 The menu for a commit ahead of the current branch can fast-forward the
@@ -251,6 +259,9 @@ works. The app suspends while it runs (see `background-work.md`).
 
 ## Tests
 
+- `pushes_a_tag_where_git_push_would` in `tests/ui.rs` checks that a
+  tag goes to `origin` rather than a remote listed before it, and to
+  `remote.pushDefault` when that is set.
 - `force_push_only_pushes_the_branch_the_menu_named` in `tests/ui.rs`
   checks that a force push chosen from the menu for one branch doesn't
   push another one that was checked out in the meantime.

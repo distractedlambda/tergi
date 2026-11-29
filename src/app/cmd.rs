@@ -2046,12 +2046,15 @@ impl App {
             Cmd::RebaseOnto(b) => self.rebase_op("Rebase", move |r| async move { rebase::rebase_onto(&r.git, &b).await }),
             Cmd::DeleteTag(t) => self.spawn_op("Delete tag", After::Nothing, move |r, _| async move { ops::delete_tag(&r.git, &t).await.map(|()| format!("Deleted tag {t}")) }),
             Cmd::PushTag(t) => {
-                let remote = self.refs.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+                let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
                 self.spawn_op("Push tag", After::Nothing, move |r, p| async move {
+                    let Some(remote) = ops::push_remote(&r.git, &remotes).await else {
+                        return Err(anyhow::anyhow!("This repository has no remotes, so {t} wasn't pushed."));
+                    };
                     let refspec = [b"refs/tags/", t.as_bytes()].concat();
                     r.git
                         .run_streaming(&[os_str(b"push"), os_str(b"--progress"), os_str(b"--end-of-options"), os_str(&remote), os_str(&refspec)], &crate::git::cli::RunOpts::default(), |l| p(l.to_string())).await
-                        .map(|_| format!("Pushed {t}"))
+                        .map(|_| format!("Pushed {t} to {remote}"))
                 });
             }
             Cmd::StashApply(id, pop) => self.spawn_op(if pop { "Pop stash" } else { "Apply stash" }, After::Nothing, move |r, _| async move {

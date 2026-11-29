@@ -165,6 +165,48 @@ pub async fn head_branch(git: &Git) -> Option<BString> {
     Some(out.stdout.trim_ascii_end().into())
 }
 
+/// The remote that a plain `git push` would push to, for a push that has
+/// to name one, such as pushing a tag. Like git, this takes the checked
+/// out branch's `pushRemote`, then `remote.pushDefault`, then the
+/// branch's own remote, then `origin`. When none of those names a
+/// configured remote, it takes the first of `remotes`, the configured
+/// ones.
+pub async fn push_remote(git: &Git, remotes: &[BString]) -> Option<BString> {
+    let get = async |key: &[u8]| {
+        let out = git
+            .read(&[os_str(b"config"), os_str(b"--get"), os_str(key)])
+            .await
+            .ok()?;
+        let value = out.stdout.trim_ascii_end();
+        // A branch's remote is "." when it tracks a local branch.
+        (!value.is_empty() && value != b".").then(|| BString::from(value))
+    };
+    let branch = head_branch(git).await;
+    let key = |name: &[u8]| -> Option<Vec<u8>> {
+        branch
+            .as_ref()
+            .map(|b| [b"branch.".as_slice(), b, b".", name].concat())
+    };
+    if let Some(k) = key(b"pushRemote")
+        && let Some(r) = get(&k).await
+    {
+        return Some(r);
+    }
+    if let Some(r) = get(b"remote.pushDefault").await {
+        return Some(r);
+    }
+    if let Some(k) = key(b"remote")
+        && let Some(r) = get(&k).await
+    {
+        return Some(r);
+    }
+    remotes
+        .iter()
+        .find(|r| *r == "origin")
+        .or(remotes.first())
+        .cloned()
+}
+
 /// Throw away unstaged changes to tracked files.
 pub async fn discard_paths(git: &Git, paths: &[impl AsRef<[u8]>]) -> Result<()> {
     run_on_paths(git, &["restore", "--worktree"], paths).await
