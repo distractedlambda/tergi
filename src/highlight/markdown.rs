@@ -1914,6 +1914,7 @@ Setext
             let text = format!("```{lang}\ntype A = B\n```");
             assert_eq!(kinds_of(&text, Keyword), ["type"]);
         }
+        assert_eq!(kinds_of("```java\nvar x = y;\n```", Keyword), ["var"]);
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),

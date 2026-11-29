@@ -46,6 +46,10 @@ that each check runs in a minute or two once its image is built.
   Node.js images.
 - `fish`: the parser and highlighter of fish 4.9.3 on random texts and
   the `.fish` files in fish's source.
+- `java`: javac's tokenizer and parser from JDK 27.0.1 on the source
+  of JDK 27 and its tests of the compiler. It also checks where
+  contextual keywords, such as `var`, `record` and `yield`, are
+  keywords.
 - `javascript`: acorn on the files of a few popular npm packages.
 - `llvm`: LLLexer from LLVM 23.1.6 on the `.ll` files in LLVM's
   tests.

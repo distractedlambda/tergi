@@ -1,0 +1,37 @@
+# javac from Temurin's JDK 27.0.1, whose tokenizer and parser
+# src/highlight/java.rs is checked against, and the Java files that it's
+# checked on: the source of JDK 27 and its tests of the Java compiler.
+# The JDK image has no curl, so a Debian image downloads them.
+FROM docker.io/library/debian:trixie-slim AS corpus
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Only the Java files of src and test/langtools, which are about 23,000
+# of the 52,000 in the tarball. The rest are mostly tests of the
+# libraries, written in the same style as src.
+RUN set -eu; \
+    curl -fsSL -o /tmp/jdk.tar.gz \
+        https://github.com/openjdk/jdk/archive/refs/tags/jdk-27-ga.tar.gz; \
+    echo "6dd74bba6a2e7b7314bec9f208169069374f865a19fb64891929ebfbfdff01c5  /tmp/jdk.tar.gz" \
+        | sha256sum -c -; \
+    mkdir /opt/corpus; \
+    tar xzf /tmp/jdk.tar.gz -C /opt/corpus --strip-components=1 --wildcards \
+        'jdk-jdk-27-ga/src/*.java' 'jdk-jdk-27-ga/test/langtools/*.java'; \
+    rm /tmp/jdk.tar.gz
+
+FROM docker.io/library/eclipse-temurin:27.0.1.0-jdk
+
+COPY --from=corpus /opt/corpus /opt/corpus
+
+# Compare.java reads javac's tokens and trees, which aren't exported.
+COPY Compare.java /src/Compare.java
+RUN mkdir /opt/compare \
+    && javac -d /opt/compare -Xlint:-options \
+       --add-exports jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED \
+       --add-exports jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED \
+       --add-exports jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED \
+       --add-exports jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED \
+       --add-exports jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED \
+       /src/Compare.java

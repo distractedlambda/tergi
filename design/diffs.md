@@ -446,7 +446,7 @@ in the background, in a worker that `Highlighter::new` returns.
 
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
-`cmake.rs` for CMake, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
+`cmake.rs` for CMake, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
 JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
@@ -526,7 +526,7 @@ spans are cut at the end of the diff's line.
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
-line that runs Python, a shell in the sh family, Node or Racket.
+line that runs Python, a shell in the sh family, Node, Java or Racket.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
@@ -1082,6 +1082,79 @@ after a `>` opens a block, because the `>` closes type arguments, as in
 with an object literal. A `void` before something that can't follow
 the operator, such as `{` or `;`, is a type and ends an operand, so
 the `{` in `function f(): void {` opens a block.
+
+### Java
+
+`java.rs` follows javac's tokenizer, `JavaTokenizer.java`, and the
+parts of its parser, `JavacParser.java`, that decide where a
+contextual keyword is a keyword. Files ending in `.java` are Java, and
+so are Markdown code blocks marked `java`. The `java` launcher runs a
+source file that starts with a `#!` line, so a script whose `#!` line
+runs `java` is Java too, and that line gets the comment color.
+
+Comments start with `//`, or go from `/*` to `*/`, and don't nest. A
+string or a character literal ends with its line, even after a
+backslash. A text block starts with `"""`, whitespace and a line
+break, and ends at the next `"""` that no backslash escapes. When
+something else follows the opening `"""` on its line, javac reports an
+error there, and only the `"""` and the spaces after it get the string
+color. Escapes such as `\n`, `\s`, `\0` and `\377` get the escape
+color, and so do Unicode escapes such as `\u00e9`. In a text block, a
+backslash at the end of a line joins the lines, and it gets the escape
+color too. A backslash before anything else is plain string.
+
+Numbers follow javac's `scanNumber`, which reads as far as a number
+could go on and leaves the errors for later. So `0b12` and `1e` are
+each one number. A suffix such as `f` ends a number, so `1.foo` is the
+number `1.f` and the name `oo`. Names are made of the characters that
+`Character.isJavaIdentifierPart` takes, such as letters, digits, `$`
+and `_`.
+
+The reserved words get the keyword color. They take in `_`, the
+primitive types such as `int`, and `goto` and `const`, which mean
+nothing. `true`, `false` and `null` get the constant color. Unlike in
+JavaScript, a reserved word after a `.` is still a keyword, as in
+`String.class` or `Outer.this`. Brackets, `.`, `,`, `;`, `:`, `::` and
+`...` get the punctuation color. Other symbols, such as `->`, `?` and
+`>>>=`, get the operator color. The `@` of an annotation and its name,
+as in `@java.lang.Override`, get the attribute color, and a keyword
+ends the name. In `@interface`, which declares an annotation type,
+both parts get the keyword color.
+
+Java's contextual keywords, such as `var`, `record` and `yield`, are
+names to the tokenizer. The parser decides from the tokens around them
+whether they are keywords. Code uses some of them as names a lot, as in
+`Thread.yield()` or `List<Record> records`, so the lexer collects the
+tokens first, and then looks at the tokens around each word the way
+javac does. A contextual word after a `.` is always a name. Otherwise:
+
+- `var`, `record` and `permits` are keywords before a name, as in
+  `var x = 1`, `record Point(int x, int y)` and `permits A, B`. None of
+  them can name a type, so a name never follows them otherwise.
+- `sealed` and `non-sealed` are keywords before another modifier,
+  `class`, `interface`, `enum` or an annotation. javac reads
+  `non-sealed` as `non`, `-` and `sealed`, and only as a keyword when
+  nothing is between them, so `non - sealed` subtracts.
+- `yield` is a keyword at the start of a statement, before something
+  that can start an expression, as javac's `blockStatement` decides.
+  So `yield x;` and `yield (x);` have keywords, and `yield = 1;`,
+  `yield++;` and `yield(a, b);` don't. A statement starts after `;`,
+  `{`, `}`, `else` and `do`, after the `)` around the condition of
+  `if`, `while` or `for`, and after the `:` of a `case`, of `default`
+  or of a label.
+- `when` is a keyword in a `case` label, after the name that a pattern
+  binds or the `)` of a record pattern, as in
+  `case Point(var x, var y) when x > y ->`. Before the `->` or `:`, as
+  in `case Foo when ->`, it's the name that the pattern binds.
+- `module` is a keyword before the name and the `{` of a module
+  declaration, which is only at the top level, and so is an `open`
+  before it. Inside the module's braces, `requires`, `exports`,
+  `opens`, `uses` and `provides` are keywords at the start of a
+  directive. So are `transitive` after `requires`, unless `;` or `.`
+  follows it, `to` after the package's name in `exports` and `opens`,
+  and `with` after the service's name in `provides`. In
+  `import module java.base;`, `module` is a keyword before the
+  module's name.
 
 ### JSON
 
@@ -1727,7 +1800,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
 Lua, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -2043,6 +2116,19 @@ leave that column blank.
   past the end of a line, it agreed with fish on 20,000 random texts
   with seed 7. A run of 200,000 with seed 11 found 4 texts that
   `todo/bugs.md` lists.
+- `src/highlight/java.rs` has examples for each kind of Java token,
+  such as text blocks, escapes, numbers with suffixes and annotations,
+  and for each contextual keyword where it's a keyword and where it's a
+  name. `dev/reference/java` parses the 21,248 Java files in the
+  `src` and `test/langtools` directories of JDK 27's source with javac
+  from JDK 27.0.1, and reads them with javac's tokenizer. It checks
+  the color of each byte and where each identifier starts and ends,
+  and that each of the 15,605 contextual words is a keyword exactly
+  where the parser reads it as one. javac rejects 213 of the files,
+  which test its errors. The lexer agrees on all of the others, except
+  9 tests of Unicode escapes outside of strings and one that uses `var`
+  as the type of a record pattern, which javac only rejects after
+  parsing.
 - `src/highlight/javascript.rs` has examples for each kind of
   JavaScript token, and a list of places where a `/` divides or starts
   a regular expression. `dev/reference/javascript` parses the 6,513
@@ -2154,7 +2240,7 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
+- Only C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Racket, Rhombus, Scribble,
   TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
@@ -2184,6 +2270,13 @@ leave that column blank.
   a line to the line that starts with `>>>>>>> `, as if it were a
   comment. We lex both sides of a conflict as code, so that a
   conflicted file keeps its colors.
+- Java's Unicode escapes, such as `\u0041`, can stand for a character
+  anywhere in the code, and javac reads them before anything else. The
+  lexer only reads them in strings and character literals, as escapes.
+  So a name with one in it, as in `caf\u00e9`, gets cut into pieces,
+  and a `\u000a` doesn't end a `//` comment. In a string, `\u0022`
+  stands for a quote and ends the string, but the lexer reads it as an
+  escape.
 - The frontmatter of a cargo script, which is still unstable in Rust,
   is lexed as Rust code.
 - In Markdown, named entities such as `&foo;` get the escape color

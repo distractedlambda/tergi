@@ -16,6 +16,7 @@ mod cmake;
 mod dockerfile;
 mod fish;
 mod gitignore;
+mod java;
 mod javascript;
 mod json;
 mod llvm;
@@ -120,6 +121,7 @@ pub enum Language {
     /// HipHop.js, which is JavaScript with synchronous reactive
     /// statements.
     HipHop,
+    Java,
     JavaScript,
     Json,
     LlvmIr,
@@ -199,6 +201,7 @@ impl Language {
             }
             // `.gitignore`, and templates such as `Rust.gitignore`.
             "gitignore" => Some(Language::Gitignore),
+            "java" => Some(Language::Java),
             "js" | "mjs" | "cjs" => Some(Language::JavaScript),
             "json" | "jsonc" | "jsonl" | "ndjson" | "geojson" | "ipynb" | "webmanifest" => {
                 Some(Language::Json)
@@ -258,6 +261,8 @@ impl Language {
                 return Some(Language::Shell);
             }
             "fish" => return Some(Language::Fish),
+            // The `java` launcher runs a source file with a `#!` line.
+            "java" => return Some(Language::Java),
             "node" | "nodejs" => return Some(Language::JavaScript),
             "swift" => return Some(Language::Swift),
             // Deno runs JavaScript too, which the TypeScript lexer reads
@@ -307,6 +312,7 @@ impl Language {
             Language::Dockerfile => dockerfile::lex(text, &mut out),
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
+            Language::Java => java::lex(text, &mut out),
             Language::HipHop | Language::JavaScript | Language::TypeScript => {
                 javascript::lex(text, self, &mut out);
             }
@@ -525,6 +531,7 @@ mod tests {
         "Dockerfile",
         "a.fish",
         ".gitignore",
+        "a.java",
         "a.js",
         "a.hh.js",
         "a.ts",
@@ -638,6 +645,27 @@ mod tests {
             "> {",
             "x!",
             "! /",
+        ]);
+        // Pieces of Java, such as text blocks, annotations and
+        // contextual keywords.
+        pieces.extend([
+            "\"\"\"",
+            "\"\"\"\n",
+            "@A ",
+            "@interface ",
+            "var ",
+            "record ",
+            "yield ",
+            "sealed ",
+            "non-sealed ",
+            "permits ",
+            "case ",
+            " when ",
+            "->",
+            "module a {",
+            "requires ",
+            "\\u0041",
+            "0x1.8p3",
         ]);
         // Pieces of HipHop.js, such as statements, their JavaScript
         // blocks and `${`.
@@ -933,6 +961,11 @@ mod tests {
         assert_eq!(Language::for_path("abro.hh.js"), Some(Language::HipHop));
         assert_eq!(Language::for_path("x/prog.hh.mjs"), Some(Language::HipHop));
         assert_eq!(Language::for_path("hh.js"), Some(Language::JavaScript));
+        assert_eq!(Language::for_path("a/B.java"), Some(Language::Java));
+        assert_eq!(
+            Language::for_path("src/module-info.java"),
+            Some(Language::Java)
+        );
         assert_eq!(Language::for_path("a.ts"), Some(Language::TypeScript));
         assert_eq!(
             Language::for_path("x/index.d.ts"),
@@ -1031,6 +1064,8 @@ mod tests {
                 Some(Language::JavaScript),
             ),
             ("#!/usr/bin/nodejs", Some(Language::JavaScript)),
+            ("#!/usr/bin/java --source 25", Some(Language::Java)),
+            ("#!/usr/bin/env -S java --source 25", Some(Language::Java)),
             ("#!/usr/bin/env ts-node", Some(Language::TypeScript)),
             ("#!/usr/bin/env -S npx tsx", None),
             ("#!/usr/bin/env tsx", Some(Language::TypeScript)),
@@ -1289,7 +1324,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 23] = [
+    const LANGUAGES: [Language; 24] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1297,6 +1332,7 @@ mod reference {
         Language::Fish,
         Language::Gitignore,
         Language::HipHop,
+        Language::Java,
         Language::JavaScript,
         Language::Json,
         Language::LlvmIr,
