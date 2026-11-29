@@ -2002,10 +2002,10 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 );
             }
             Overlay::Fetch(d) => {
-                const PRUNE: &str = "Prune remote branches that are gone (--prune)";
+                const PRUNE: &str = "--prune";
                 let heading = match &d.single {
                     Some(r) => format!("Fetch from {}", r.to_str_lossy()),
-                    None => "Fetch from these remotes (space checks and unchecks)".to_string(),
+                    None => "Remotes:".to_string(),
                 };
                 let names: Vec<String> = d
                     .remotes
@@ -2076,7 +2076,10 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         iy,
                         label,
                         max.saturating_sub(end - x),
-                        Style::default().bg(bg).fg(t.fg),
+                        // The prune box is a flag, not a remote.
+                        Style::default()
+                            .bg(bg)
+                            .fg(if i == n { t.warn } else { t.fg }),
                     );
                     if top {
                         hits.push((ir, Target::Checkbox(i)));
