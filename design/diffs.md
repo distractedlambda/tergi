@@ -448,7 +448,8 @@ Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
 `cmake.rs` for CMake, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
 JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
-Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
+Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
+Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
 `llvm.rs` for LLVM IR, `lua.rs` for Lua, `verilog.rs` for Verilog and SystemVerilog,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
@@ -526,7 +527,8 @@ spans are cut at the end of the diff's line.
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
-line that runs Python, a shell in the sh family, Node, Java or Racket.
+line that runs Python, a shell in the sh family, Node, Java, Racket or
+Emacs.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
@@ -666,6 +668,80 @@ token. We copy that, so that the colors are the same as DrRacket's.
 DrRacket's full shrubbery lexer adds `lex-open-close.rkt` on top. That
 layer reports the invisible parentheses that indentation makes, and it
 doesn't change any colors, so we leave it out.
+
+### Emacs Lisp
+
+`elisp.rs` follows `read0` in Emacs's `src/lread.c`, the reader that
+`load` and `read` use, as of Emacs 31.1. Files ending in `.el` are
+Emacs Lisp, and so are `.emacs`, `.gnus`, and the `Cask` and `Eask`
+files that build packages. So are scripts that start with a line such
+as `#!/usr/bin/env -S emacs --script`, and Markdown code blocks marked
+`elisp` or `emacs-lisp`.
+
+The reader is simple, and it has no state that lasts from one datum to
+the next. Only strings go on to the next line, so the lexer needs no
+stack. A `;` comment ends at a linefeed. A `#!` skips the rest of its
+line wherever it is, not only at the top of a script. Compiled files
+use `#@NUMBER` to skip that many bytes, and `#@00` to skip the rest of
+the file. The lexer colors what they skip as a comment, though they
+hardly ever come up outside `.elc` files. The reader skips every
+control character as whitespace, and the no-break space too. Emacs
+drops a byte order mark at the start when it decodes a file, so the
+lexer skips that as well.
+
+Symbols are identifiers, even `defun` and `let`, since they're data
+until something evaluates them. The exceptions are `nil` and `t`, which
+get the constant color, and keywords such as `:type`, which get the
+keyword color. The reader takes these from the symbol's name after it
+drops the backslashes that quote its characters, so `ni\l` is `nil` and
+`\:a` is a keyword. An uninterned symbol such as `#:nil` is neither,
+and stays an identifier.
+
+The reader reads a symbol up to whitespace or one of ``"';#()[]`,`` and
+reads it as a number if `string_to_number` takes all of it. That takes
+an optional sign, digits, a `.`, more digits and an exponent, and
+needs digits before or after the `.`. So `1.` is an integer, `.5` and
+`1.e5` are floats, `1.0e+INF` and `0.0e+NaN` are floats, and `1+`,
+`.e5` and `1e` are symbols. A backslash anywhere makes the atom a
+symbol. `#x1F`, `#o17`, `#b101` and `#24r1k` are integers, and the
+reader takes any letters and digits after the radix, so `#xg` is a
+number that it rejects. A `.` that the next character makes a dot gets
+the punctuation color, but before `)` or `]` it's the symbol `.`.
+
+A character starts with `?` at the start of a datum, so `a?b` is one
+symbol. `?a`, `?\n`, `?\C-x`, `?\^?`, `?\M-\C-a`, `?\N{U+41}` and the
+other characters get the constant color, as Racket's do. An escape
+reads modifiers such as `C-`, `^` and `M-`, each followed by a
+character or another escape. `\x` takes any number of hex digits, and
+`\u` and `\U` take four and eight. In a string, `\s` is a space even
+before a `-`, and a backslash before a space or a linefeed stands for
+nothing. A backslash before any other character stands for that
+character, so it gets the escape color too, as in the `\(` that doc
+strings use to keep a parenthesis out of the first column. Racket
+leaves those plain because its reader rejects them, but Emacs's reads
+every one.
+
+The reader rejects `?ab`, since a character must end where a symbol
+would, but the lexer still reads `?a` and then a symbol `b`. Errors
+like that, and syntax after `#` that the reader doesn't know, only
+change the colors of that token.
+
+Brackets, the openers `#s(`, `#[`, `#(`, `#^[` and `#^^[`, a bool
+vector's `#&5` and the dot get the punctuation color. Quotes, `#'`,
+`,`, `,@`, and the labels `#1=` and `#1#` get the operator color.
+`#$`, the name of the file being loaded, gets the constant color.
+
+`dev/reference/elisp` checks the lexer against the reader of Emacs
+31.1. It reads the Lisp files in Emacs's source and tests, random
+texts, and lines of random atoms. Each symbol that
+`read-positioning-symbols` finds must start a token of the right kind,
+and the tokens must read as what their kinds say. The escapes in each
+string must read as the string does, and everything outside the tokens
+must be whitespace. When we wrote the lexer, it agreed with the reader
+on all 2,352 files that the check reads, 1,686 random texts and 12,804
+lines of atoms. The check skips 13 files that aren't UTF-8, and
+`edebug-test-code.el`, where `read-positioning-symbols` fails on
+`'(#1=a . #1#)` though `read` doesn't.
 
 ### C and C++
 
@@ -1881,7 +1957,7 @@ The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
 The C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
-Lua, Verilog, SystemVerilog, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
+Lua, Verilog, SystemVerilog, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
@@ -2099,6 +2175,13 @@ leave that column blank.
   boolean and keyword must get its color, symbols and text must get
   none, and comments must cover nothing that the reader read. An atom
   must get the number color exactly when Racket reads it as a number.
+- `src/highlight/elisp.rs` has examples for each kind of Emacs Lisp
+  token, such as escapes with modifiers, characters, atoms that are
+  numbers and atoms that aren't, keywords, uninterned symbols, dots,
+  and the syntax after `#`.
+- `dev/reference/elisp` checks the lexer against the reader of Emacs
+  31.1 (see "Emacs Lisp" above). When we wrote the lexer, it agreed
+  with the reader on everything that the check reads.
   When we wrote the lexer, this agreed on about 240,000 random atoms
   and 320,000 random texts. The only differences are here strings,
   where Racket counts the linefeed after the terminator and the lexer

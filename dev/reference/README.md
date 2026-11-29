@@ -44,6 +44,8 @@ that each check runs in a minute or two once its image is built.
   `shell` package, on random texts and the Dockerfiles in BuildKit's
   source and in a few projects, such as the official Python, PHP and
   Node.js images.
+- `elisp`: the reader of Emacs 31.1 on random texts, random atoms, and
+  the Lisp files in Emacs's source and tests.
 - `fish`: the parser and highlighter of fish 4.9.3 on random texts and
   the `.fish` files in fish's source.
 - `java`: javac's tokenizer and parser from JDK 27.0.1 on the source

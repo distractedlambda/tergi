@@ -58,6 +58,7 @@ fn for_info(info: &str) -> Option<Language> {
         "markdown" => Some(Language::Markdown),
         "shell" => Some(Language::Shell),
         "docker" => Some(Language::Dockerfile),
+        "elisp" | "emacs-lisp" => Some(Language::EmacsLisp),
         // Otherwise, a file extension such as `rs` or `toml`.
         _ => Language::for_path(&format!("a.{word}")),
     }
@@ -1926,6 +1927,10 @@ Setext
             kinds_of("```verilog\nlogic x;\n```", Keyword),
             [] as [&str; 0]
         );
+        for lang in ["el", "elisp", "emacs-lisp"] {
+            let text = format!("```{lang}\n(f :k)\n```");
+            assert_eq!(kinds_of(&text, Keyword), [":k"]);
+        }
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),

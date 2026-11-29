@@ -14,6 +14,7 @@
 mod c;
 mod cmake;
 mod dockerfile;
+mod elisp;
 mod fish;
 mod gitignore;
 mod java;
@@ -117,6 +118,7 @@ pub enum Language {
     Cmake,
     Cpp,
     Dockerfile,
+    EmacsLisp,
     Fish,
     Gitignore,
     /// HipHop.js, which is JavaScript with synchronous reactive
@@ -165,6 +167,11 @@ impl Language {
         if name == ".luacheckrc" {
             return Some(Language::Lua);
         }
+        // Emacs's init files, and the files that Cask and Eask read to
+        // build packages.
+        if matches!(name, ".emacs" | "_emacs" | ".gnus" | "Cask" | "Eask") {
+            return Some(Language::EmacsLisp);
+        }
         if matches!(name, "composer.lock" | "flake.lock" | "Pipfile.lock") {
             return Some(Language::Json);
         }
@@ -194,6 +201,7 @@ impl Language {
         }
         match name.rsplit_once('.')?.1 {
             "c" => Some(Language::C),
+            "el" => Some(Language::EmacsLisp),
             "fish" => Some(Language::Fish),
             "cmake" => Some(Language::Cmake),
             // Headers ending in `.h` can be C or C++. We read them as C++,
@@ -271,6 +279,8 @@ impl Language {
             "fish" => return Some(Language::Fish),
             // The `java` launcher runs a source file with a `#!` line.
             "java" => return Some(Language::Java),
+            // Such as `#!/usr/bin/env -S emacs --script`.
+            "emacs" => return Some(Language::EmacsLisp),
             "node" | "nodejs" => return Some(Language::JavaScript),
             "swift" => return Some(Language::Swift),
             // Deno runs JavaScript too, which the TypeScript lexer reads
@@ -318,6 +328,7 @@ impl Language {
             Language::C | Language::Cpp => c::lex(text, self, &mut out),
             Language::Cmake => cmake::lex(text, &mut out),
             Language::Dockerfile => dockerfile::lex(text, &mut out),
+            Language::EmacsLisp => elisp::lex(text, &mut out),
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
             Language::Java => java::lex(text, &mut out),
@@ -542,6 +553,7 @@ mod tests {
         "CMakeLists.txt",
         "a.cpp",
         "Dockerfile",
+        "a.el",
         "a.fish",
         ".gitignore",
         "a.java",
@@ -904,6 +916,12 @@ mod tests {
             "bit",
             "endmodule",
         ]);
+        // Pieces of Emacs Lisp, such as characters, escapes and the
+        // syntax after `#`.
+        pieces.extend([
+            "?a", "?\\", "\\C-", "\\N{", "\\M-", "#@", "#@00", "#@3 ", "#x", "#24r", "#1=", "#1#",
+            "#s(", "#^[", "#&", "#:", "#_", ",@", ". ", ":k", "nil", "1.e+INF",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -981,6 +999,14 @@ mod tests {
         assert_eq!(Language::for_path("doc.scrbl"), Some(Language::Scribble));
         assert_eq!(Language::for_path("main.rhm"), Some(Language::Rhombus));
         assert_eq!(Language::for_path("lib/a.c"), Some(Language::C));
+        assert_eq!(Language::for_path("lisp/a.el"), Some(Language::EmacsLisp));
+        assert_eq!(
+            Language::for_path("x/.dir-locals.el"),
+            Some(Language::EmacsLisp)
+        );
+        assert_eq!(Language::for_path("~/.emacs"), Some(Language::EmacsLisp));
+        assert_eq!(Language::for_path("Cask"), Some(Language::EmacsLisp));
+        assert_eq!(Language::for_path("a.elc"), None);
         assert_eq!(Language::for_path("a.h"), Some(Language::Cpp));
         assert_eq!(Language::for_path("a.cpp"), Some(Language::Cpp));
         assert_eq!(Language::for_path("Cargo.toml"), Some(Language::Toml));
@@ -1119,6 +1145,11 @@ mod tests {
             ("#!/usr/bin/env -S java --source 25", Some(Language::Java)),
             ("#!/usr/bin/env ts-node", Some(Language::TypeScript)),
             ("#!/usr/bin/env -S npx tsx", None),
+            (
+                "#!/usr/bin/env -S emacs --script",
+                Some(Language::EmacsLisp),
+            ),
+            ("#!/usr/bin/emacs -x", Some(Language::EmacsLisp)),
             ("#!/usr/bin/env tsx", Some(Language::TypeScript)),
             (
                 "#!/usr/bin/env -S deno run --allow-net",
@@ -1391,11 +1422,12 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 26] = [
+    const LANGUAGES: [Language; 27] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
         Language::Dockerfile,
+        Language::EmacsLisp,
         Language::Fish,
         Language::Gitignore,
         Language::HipHop,

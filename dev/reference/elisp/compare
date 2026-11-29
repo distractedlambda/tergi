@@ -1,0 +1,7 @@
+#!/bin/sh
+# Compares tergi's tokens with what Emacs's reader reads. The work is done
+# by compare.el. Usage: compare <work>
+
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+exec emacs --batch -Q -l "$here/compare.el" "$1"

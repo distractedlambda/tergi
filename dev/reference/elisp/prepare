@@ -1,0 +1,20 @@
+#!/bin/sh
+# Copies the Lisp files from Emacs 31.1's source, and its tests, into the
+# work directory, where the dev image can read them. Then generate.el
+# writes the random texts and lists all the files. Usage: prepare <work>
+
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+work=$1
+corpus=$work/emacs-31.1
+
+# The image has the files already, so this only saves the copy on reruns.
+if [ ! -d "$corpus" ]; then
+    rm -rf "$corpus.tmp"
+    mkdir -p "$corpus.tmp"
+    cd /opt/emacs-31.1
+    find lisp test -type f -name '*.el' -exec cp --parents -t "$corpus.tmp" {} +
+    mv "$corpus.tmp" "$corpus"
+fi
+
+exec emacs --batch -Q -l "$here/generate.el" "$work"

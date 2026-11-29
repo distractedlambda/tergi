@@ -1,0 +1,30 @@
+# Emacs 31.1, whose reader src/highlight/elisp.rs is checked against.
+# The Lisp files in its source, including its tests, are the corpus.
+#
+# Distributions package other versions of Emacs, so the image builds the
+# release from source. The release has its .elc files already, so only
+# the C part needs compiling. Emacs runs the scripts here too, which it
+# loads from the project.
+FROM docker.io/library/debian:trixie-slim
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils gcc libc6-dev make pkg-config libncurses-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# The sum is of the archive that emacs-31.1.tar.xz.sig signs.
+RUN set -eu; \
+    curl -fsSL -o /tmp/emacs.tar.xz https://ftpmirror.gnu.org/gnu/emacs/emacs-31.1.tar.xz; \
+    echo "1da5790d9580c81932b5bf700633114468da7b3412d69faa767daebf974f4586  /tmp/emacs.tar.xz" \
+        | sha256sum -c -; \
+    tar xf /tmp/emacs.tar.xz -C /tmp; \
+    rm /tmp/emacs.tar.xz; \
+    cd /tmp/emacs-31.1; \
+    ./configure --without-all --without-x --without-native-compilation --without-gnutls; \
+    make -j"$(nproc)"; \
+    make install; \
+    mkdir /opt/emacs-31.1; \
+    mv lisp test /opt/emacs-31.1/; \
+    cd /; \
+    rm -rf /tmp/emacs-31.1
