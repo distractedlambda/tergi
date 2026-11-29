@@ -176,22 +176,26 @@ impl App {
             let cur = self.detail.cursor as isize;
             let (lo, hi) = self.detail.level_range();
             let extend = k.modifiers.contains(KeyModifiers::SHIFT);
+            let depth = self.detail.depth();
+            // A line selection stays inside its hunk. Without one, moving
+            // by lines goes on into the next hunk, in any file.
+            let in_hunk = self.detail.anchor.is_some() || extend;
+            let d = &self.detail;
             let target = match mv {
-                Move::By(1) if self.detail.depth() == Depth::Hunks => {
-                    return self.step_hunk(true);
+                Move::By(n @ (1 | -1))
+                    if depth == Depth::Hunks || (depth == Depth::Lines && !in_hunk) =>
+                {
+                    return self.step_level(n > 0, depth);
                 }
-                Move::By(-1) if self.detail.depth() == Depth::Hunks => {
-                    return self.step_hunk(false);
-                }
-                Move::Top => self.detail.level_target(lo as isize, true),
-                Move::Bottom => self.detail.level_target(hi as isize, false),
-                Move::By(1000) => self.detail.level_target(cur + p, true),
-                Move::By(-1000) => self.detail.level_target(cur - p, false),
-                Move::By(500) => self.detail.level_target(cur + p / 2, true),
-                Move::By(-500) => self.detail.level_target(cur - p / 2, false),
-                Move::By(d) => self.detail.level_target(cur + d, d > 0),
+                Move::Top => d.level_target(lo as isize, true, true),
+                Move::Bottom => d.level_target(hi as isize, false, true),
+                Move::By(1000) => d.level_target(cur + p, true, in_hunk),
+                Move::By(-1000) => d.level_target(cur - p, false, in_hunk),
+                Move::By(500) => d.level_target(cur + p / 2, true, in_hunk),
+                Move::By(-500) => d.level_target(cur - p / 2, false, in_hunk),
+                Move::By(n) => d.level_target(cur + n, n > 0, in_hunk),
             };
-            self.detail_move_to(target, extend && self.detail.depth() == Depth::Lines);
+            self.detail_move_to(target, extend && depth == Depth::Lines);
             return true;
         }
         if let Some(mv) = mv {
@@ -307,14 +311,15 @@ impl App {
         }
     }
 
-    /// Move to the next or previous hunk, in any file. Folded files on the
-    /// way are unfolded, so that their hunks can be reached.
-    fn step_hunk(&mut self, forward: bool) -> bool {
+    /// Move to the next or previous stop at `depth`, a hunk or a line, in
+    /// any file. Folded files on the way are unfolded, so that their hunks
+    /// and lines can be reached.
+    fn step_level(&mut self, forward: bool, depth: Depth) -> bool {
         self.detail.anchor = None;
         loop {
             let d = &self.detail;
             let at = |i: usize| match d.rows[i] {
-                Row::Hunk { .. } | Row::Notice { .. } => Some(Ok(i)),
+                _ if d.depth_of(i) == Some(depth) => Some(Ok(i)),
                 Row::File { sec, file } => self
                     .section_files(sec)
                     .get(file)
@@ -363,7 +368,7 @@ impl App {
                 if self.detail.collapsed_sections.remove(&s) {
                     self.rebuild_doc();
                 }
-                self.step_hunk(true);
+                self.step_level(true, Depth::Hunks);
             }
             Some(Row::File { sec, file }) => {
                 if let Some(path) = self

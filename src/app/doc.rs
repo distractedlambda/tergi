@@ -1070,10 +1070,16 @@ impl Detail {
     /// Where a move at the cursor's level ends up. `to` is the row the move
     /// aims at. The result is the nearest stop at the same level, looking
     /// past `to` in the direction of the move first, then back the other
-    /// way. Returns the cursor if there's no other stop.
-    pub fn level_target(&self, to: isize, forward: bool) -> usize {
+    /// way. Returns the cursor if there's no other stop. With `in_hunk`
+    /// false, a move at the line level may leave the cursor's hunk for the
+    /// lines of another one.
+    pub fn level_target(&self, to: isize, forward: bool, in_hunk: bool) -> usize {
         let depth = self.depth();
-        let (lo, hi) = self.level_range();
+        let (lo, hi) = if in_hunk {
+            self.level_range()
+        } else {
+            (0, self.rows.len().saturating_sub(1))
+        };
         let to = to.clamp(lo as isize, hi as isize) as usize;
         let stop = |i: &usize| self.depth_of(*i) == Some(depth);
         let ahead = if forward {

@@ -110,9 +110,10 @@ for any command by name.
 The detail pane has three levels. At first, `j` and `k` move between
 files, and the commit's details at the top. `l` or Enter goes into the
 selected file's hunks, where `j` and `k` move from hunk to hunk, on into
-the next file. Another `l` or Enter goes into the hunk's lines. `h` or
-Esc goes back out one level, and `h` from the files goes back to the
-history.
+the next file. Another `l` or Enter goes into the hunk's lines, where
+`j` and `k` go on into the next hunk too, unless you are selecting
+lines. `h` or Esc goes back out one level, and `h` from the files goes
+back to the history.
 
 | Key | What it does |
 | --- | --- |

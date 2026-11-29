@@ -230,8 +230,9 @@ above:
   `esc_backs_out_one_level_at_a_time`,
   `comma_opens_the_git_menu_everywhere` and
   `menus_from_the_keyboard_open_in_the_middle`.
-- `the_detail_pane_moves_by_file_then_hunk_then_line` and
-  `moving_by_hunks_opens_folded_files`, for the levels.
+- `the_detail_pane_moves_by_file_then_hunk_then_line`,
+  `moving_by_hunks_opens_folded_files` and
+  `moving_by_lines_opens_folded_files`, for the levels.
 - `right_click_selects_without_activating` and
   `right_click_in_the_planner_opens_one_menu`.
 - `the_theme_menu_previews_themes` and

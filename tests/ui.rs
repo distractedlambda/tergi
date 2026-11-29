@@ -2687,8 +2687,7 @@ fn the_detail_pane_moves_by_file_then_hunk_then_line() {
     ui.key(KeyCode::Char('j'));
     assert_eq!(cursor_row(&ui), hunk(1, 0));
 
-    // Enter goes into the lines, starting at the first change. j and k
-    // stay inside the hunk.
+    // Enter goes into the lines, starting at the first change.
     ui.key(KeyCode::Enter);
     let line = |ui: &Ui| match cursor_row(ui) {
         Row::Line {
@@ -2702,20 +2701,56 @@ fn the_detail_pane_moves_by_file_then_hunk_then_line() {
         f.hunks[h].lines[l].kind,
         tergi::git::diff::LineKind::Context
     );
+
+    // g and G stay inside the hunk.
+    ui.key(KeyCode::Char('G'));
+    assert_eq!(line(&ui).1, 0);
+    ui.key(KeyCode::Char('g'));
+    assert_eq!(line(&ui), (1, 0, 0));
+
+    // k and j go on into the previous or next hunk, in any file.
+    ui.key(KeyCode::Char('k'));
+    let (file, h, l) = line(&ui);
+    assert_eq!((file, h), (0, 1));
+    assert_eq!(
+        l + 1,
+        ui.app.section_files(Section::Commit)[0].hunks[1]
+            .lines
+            .len()
+    );
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(line(&ui), (1, 0, 0));
+
+    // A selection stays inside its hunk, both while Shift extends it and
+    // after.
+    ui.key_with(KeyCode::Down, KeyModifiers::SHIFT);
+    assert!(ui.app.detail.anchor.is_some());
     for _ in 0..20 {
         ui.key(KeyCode::Char('j'));
         assert_eq!(line(&ui).1, 0);
     }
+    ui.key(KeyCode::Esc);
     ui.key(KeyCode::Char('g'));
-    assert_eq!(line(&ui), (1, 0, 0));
     for _ in 0..20 {
-        ui.key(KeyCode::Char('k'));
-        assert_eq!(line(&ui).1, 0);
+        ui.key_with(KeyCode::Up, KeyModifiers::SHIFT);
+        assert_eq!(line(&ui), (1, 0, 0));
     }
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.detail.anchor, None);
+
+    // Without one, j goes on to the last line of the diff and stops there.
+    let mut hunks = Vec::new();
+    for _ in 0..40 {
+        ui.key(KeyCode::Char('j'));
+        let (file, h, _) = line(&ui);
+        hunks.push((file, h));
+    }
+    hunks.dedup();
+    assert_eq!(hunks, [(1, 0), (1, 1)]);
 
     // h backs out one level at a time, and then to the history.
     ui.key(KeyCode::Char('h'));
-    assert_eq!(cursor_row(&ui), hunk(1, 0));
+    assert_eq!(cursor_row(&ui), hunk(1, 1));
     ui.key(KeyCode::Char('h'));
     assert_eq!(
         cursor_row(&ui),
@@ -2996,6 +3031,44 @@ fn moving_by_hunks_opens_folded_files() {
             ..
         }
     ));
+}
+
+#[test]
+fn moving_by_lines_opens_folded_files() {
+    let (_s, mut ui) = two_files_two_hunks();
+    let line_of = |ui: &Ui, f: usize, h: usize, last: bool| {
+        let rows = &ui.app.detail.rows;
+        let mut at = (0..rows.len()).filter(|&i| {
+            matches!(
+                rows[i],
+                Row::Line { file, hunk, .. } if file == f && hunk == h
+            )
+        });
+        if last { at.next_back() } else { at.next() }.expect("the hunk's lines")
+    };
+
+    // j from the last line of the first file opens the folded second one.
+    ui.app
+        .detail
+        .collapsed
+        .insert((Section::Commit, "b.txt".into()));
+    ui.app.rebuild_doc();
+    let i = line_of(&ui, 0, 1, true);
+    ui.app.detail_move_to(i, false);
+    ui.key(KeyCode::Char('j'));
+    assert!(ui.app.detail.collapsed.is_empty());
+    assert_eq!(ui.app.detail.cursor, line_of(&ui, 1, 0, false));
+
+    // k from the first line of the second file opens the folded first one,
+    // at its last line.
+    ui.app
+        .detail
+        .collapsed
+        .insert((Section::Commit, "a.txt".into()));
+    ui.app.rebuild_doc();
+    ui.key(KeyCode::Char('k'));
+    assert!(ui.app.detail.collapsed.is_empty());
+    assert_eq!(ui.app.detail.cursor, line_of(&ui, 0, 1, true));
 }
 
 #[test]
