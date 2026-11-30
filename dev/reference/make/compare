@@ -1,0 +1,4 @@
+#!/bin/sh
+# Compares tergi's tokens with what make read. check.py does the work.
+# Usage: compare <work>
+exec python3 "$(dirname "$0")/check.py" compare "$1"

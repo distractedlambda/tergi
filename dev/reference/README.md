@@ -69,6 +69,12 @@ that each check runs in a minute or two once its image is built.
   report where its tokens are, on random texts, random programs,
   Lua's tests and the Lua files of Neovim, LuaRocks, Penlight, Kong
   and KOReader.
+- `make`: GNU make 4.4.1, patched to report how it reads each line
+  and where its references are, on random texts and the makefiles of
+  Linux 6.12, Buildroot 2024.11, git 2.47.1 and make itself. It also
+  checks the shell commands in recipes, `!=` values and calls of
+  `shell` against tergi's shell lexer, on the commands that make would
+  run.
 - `python`: the tokenizer and parser of Python 3.15.2 on CPython's
   source and a few large packages.
 - `racket`: Racket 9.3's reader and @-reader on random atoms, random

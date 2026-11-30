@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copies the makefiles from the image into the work directory, makes random
+# ones, keeps those that make reads, and lists them in files.txt with the
+# shell commands in them. check.py does the work.
+#
+# Usage: prepare <work>. CASES sets the number of random texts (default
+# 20000), and SEED the random seed (default 1).
+exec python3 "$(dirname "$0")/check.py" prepare "$1"

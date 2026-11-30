@@ -451,7 +451,7 @@ JSON, `kotlin.rs` for Kotlin, `python.rs` for Python, `rust.rs` for Rust, `scala
 Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
-`llvm.rs` for LLVM IR, `lua.rs` for Lua, `verilog.rs` for Verilog and SystemVerilog,
+`llvm.rs` for LLVM IR, `lua.rs` for Lua, `makefile.rs` for Makefiles, `verilog.rs` for Verilog and SystemVerilog,
 `vhdl.rs` for VHDL,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
@@ -529,7 +529,7 @@ The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
 line that runs Python, a shell in the sh family, Node, Groovy, Java,
-Kotlin, Scala, Racket or Emacs.
+Kotlin, Scala, Racket, Emacs or make.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
@@ -2352,6 +2352,124 @@ GHDL reads `..`, `!`, `!=`, `==` and `~` as the operators they look
 like, though they aren't VHDL, and so do we. Characters that aren't
 VHDL, such as `#` and `$`, get no color.
 
+### Makefiles
+
+`makefile.rs` follows GNU make 4.4.1. `eval` in `read.c` reads a
+makefile one logical line at a time and decides what each one is: a
+line of a recipe, a variable assignment, a directive such as `include`
+or `ifeq`, or a rule. The lexer goes over the lines the same way, with
+the state that `eval` keeps for that, and with ports of the functions
+it calls, such as `readline`, `collapse_continuations`,
+`find_map_unquote`, `parse_variable_definition` and `get_next_mword`.
+`variable_expand_string` in `expand.c` and `handle_function` in
+`function.c` find where references and calls end, and the lexer
+follows them. Files named `Makefile`, `makefile`, `GNUmakefile` and
+`Kbuild`, and files ending in `.mk`, `.mak` or `.make`, are Makefiles.
+So are fragments such as `Makefile.common` and Automake's
+`Makefile.am`, unless their extension names another language, as in
+cargo-make's `Makefile.toml`, and scripts whose `#!` line runs make.
+Markdown code blocks marked `make`, `makefile` or `mk` get colors too.
+
+A line that ends with an odd number of backslashes goes on to the
+next, even a comment. Make takes a carriage return before a line feed
+out, so CRLF files read as the same lines. Outside of recipes, make
+replaces each line continuation and the blanks around it with one
+space, and it keeps half of the backslashes before the line break. The
+ones it takes out get the escape color.
+
+What a line is depends on what comes first:
+
+- A line that starts with the recipe prefix, which is a tab unless
+  `.RECIPEPREFIX` sets another, is a line of a recipe when a rule came
+  before it. Blank lines, comment lines and conditionals don't end a
+  rule's recipe, but other lines do. So a tab before a conditional or
+  an assignment in a recipe makes it part of the recipe.
+- Otherwise make cuts the line at the first `#` that no backslash
+  quotes and that isn't in a reference. The rest is a comment.
+- A variable assignment comes next, so a variable can be named
+  `ifeq` or `export`. The operators are `=`, `:=`, `::=`, `:::=`,
+  `+=`, `?=` and `!=`, and the name can't have a space in it.
+  `export`, `unexport`, `override` and `private` can come before it,
+  and `define` and `undefine`.
+- Then conditionals, `export` and `unexport` on their own, `vpath`,
+  `include`, `-include`, `sinclude`, `load` and `-load`. A directive's
+  word must have a space or the end of the line after it, so
+  `ifeq(a,b)` is not a conditional.
+- Anything else is a rule. Its targets end at the first colon outside
+  of references that no backslash quotes, and `::`, `&:` and `&::` are
+  the other separators. After the colon, a variable assignment makes
+  it a target-specific variable, whose value goes on past a `;`, even
+  with a `#` after it. Otherwise the prerequisites follow, where a `|`
+  starts the order-only ones and a second colon makes a static pattern
+  rule. A `;` starts the recipe, and the `#` after it is the shell's.
+
+Directives, the modifiers before an assignment, `define` and `endef`,
+conditionals, and the special targets such as `.PHONY` and `.ONESHELL`
+get the keyword color, and so does `.WAIT` among prerequisites. The
+operators of assignments and the colons and `|` of rules get the
+operator color. The names of variables are identifiers, where they're
+assigned and where they're used, and so are targets and prerequisites
+without references in them, so a target has the same color as the
+prerequisites that name it. The parentheses and commas of `ifeq (a,b)`
+get the punctuation color, and the strings of `ifeq "a" "b"` the
+string color.
+
+Make expands the references in some lines before it knows what they
+are, such as the targets of a rule, and their values can change what a
+line means. We can't know the values, so we read each reference as a
+plain word. We also read every branch of a conditional, where make
+skips the branches it doesn't take.
+
+A reference such as `$(a)`, `${a}` or `$a` gets the punctuation color
+for its `$(`, `$` and `)`, and the name is an identifier. `$$` gets
+the escape color. A substitution reference such as `$(a:.c=.o)` gets
+the operator color for its `:` and `=`. A call such as
+`$(patsubst %.c,%.o,$(a))` gets the keyword color for the function's
+name, which needs a space after it, and the commas between its
+arguments get the punctuation color. After the most arguments a
+function takes, the rest is one argument, commas and all. The names in
+the arguments of `foreach`, `let`, `call`, `value`, `origin` and
+`flavor` are identifiers. Make has a few surprises here that the lexer
+copies:
+
+- Without a `$` before it, the first `)` ends a reference, even after
+  another `(`. So `$(a(b))` names the variable `a(b`, and the second
+  `)` is text.
+- When a reference's parentheses don't match, make doesn't expand its
+  name, and the reference takes the rest of the text. So in
+  `$(a $(b) c`, `$(b)` is not a reference.
+- A call counts only the kind of parenthesis it uses, so in
+  `${if a,{b,c},d}` the comma between the braces splits arguments.
+- `find_map_unquote` takes the backslash out of `\;` in a rule's
+  line, and make later looks for a `;` in the expanded words. So a
+  `\;` among the prerequisites starts the recipe after all, and one
+  among the targets ends the line.
+
+The body of a `define` is a value, and we only color the references in
+it. A reference there can go on to the next line. Make counts the
+`define` lines in the body that start with the word, and the `endef`
+that ends it can have a comment after it.
+
+Recipes are shell commands, and so are the values of `!=` assignments
+and the argument of `$(shell ...)`. Make expands them before it runs
+them, so we give the shell lexer a copy of each in which `$$` is `$`
+and each reference is a word, and we put the colors of the references
+back in. A `$$` there gets the shell's colors, as in `$$HOME`. The
+flags `@`, `-` and `+` at the start of a line of a recipe get the
+operator color. A line continuation in a recipe is the shell's, and
+make takes the recipe prefix out after it. Make runs each line of a
+recipe in a shell of its own, so we lex each line on its own. With
+`.ONESHELL`, make runs the whole recipe in one shell, and we lex it as
+one script, without the flags at the start of each line. Inside a
+reference in a recipe, make joins the lines at a line continuation
+before it expands the line, and so do we.
+
+The shell that runs recipes is the one that `SHELL` names. When the
+makefile sets `SHELL` to a program in another language that tergi
+knows, such as `python3`, its recipes are lexed in that language. When
+every `SHELL` names a program that tergi doesn't know, such as
+`cmd.exe`, recipes only get the colors of their references.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -2571,6 +2689,28 @@ leave that column blank.
   color. It checks the color of each byte and where each identifier
   starts and ends. The lexer agrees with it on the 11,328 files that
   are UTF-8, and on 200,000 random texts, when we added the check.
+- `src/highlight/makefile.rs` has examples for each kind of line that
+  make reads, such as assignments, conditionals, `define`, directives,
+  rules, target-specific variables and recipes, and for references,
+  calls, shell commands and the quirks of `\;`. `dev/reference/make`
+  runs GNU make 4.4.1, patched so that it reports what it makes of each
+  line and where each reference and call is, over the 6,725 makefiles
+  of Linux 6.12, Buildroot 2024.11, git 2.47.1 and make itself, and
+  over random texts. The patched make expands each reference to as many
+  bytes as it has, reads every branch of a conditional, and runs
+  nothing, so it reads a makefile as the lexer does. The check redoes
+  what make does to each line, such as joining its continuations, to
+  find where each byte of make's buffers came from, and checks its
+  result against the buffers in make's log. Then it checks the color of
+  each byte and where each identifier starts and ends. For each recipe,
+  `!=` value and call of `shell`, it also writes the command that make
+  would run, with each reference as a word, and has tergi's shell
+  lexer read it, so it can check those colors too. When we added the
+  check, make read all but the two Automake files of make's own source,
+  and the lexer agreed on all 6,723 of them, and on the 26,989 of
+  100,000 random texts with seed 7 that make read. The random texts
+  found how make treats parentheses that don't match in a reference,
+  and the `;` that it finds after it takes the backslash out of `\;`.
 - `src/highlight/python.rs` has examples for each kind of Python
   token, such as strings with prefixes, f-strings with fields and
   format specs, and soft keywords. `dev/reference/python` runs the
@@ -2902,7 +3042,7 @@ leave that column blank.
   hidden branches are.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
-  fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
+  fish scripts, Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
@@ -3001,6 +3141,24 @@ leave that column blank.
   of a character literal when the character after the next one is a
   `'`. So in `f(x)'('a')`, `'('` is a character literal, though a
   tick follows a `)` in VHDL.
+- The Makefile lexer reads each reference as a plain word, so a value
+  with a colon or a `;` in it doesn't change what a line is, as it can
+  for make. It also reads every branch of a conditional, and the lines
+  that `$(eval ...)` reads or that a `define` holds only get the colors
+  of their references, even when they're rules or recipes. With
+  `.SECONDEXPANSION`, make expands prerequisites such as `$$(a)` a
+  second time, but `$$` gets the escape color there. A `SHELL` that an
+  included makefile or the environment sets doesn't change how recipes
+  are lexed, and neither does `.RECIPEPREFIX` with a reference in its
+  value.
+- Automake's conditionals, `if`, `else` and `endif` in a `Makefile.am`,
+  aren't make's, so `else` and `endif` get the keyword color but `if`
+  doesn't. BSD make's directives, such as `.include` and `.if`, are
+  read as GNU make would read them.
+- After a `\;` among the prerequisites, make expands the recipe once
+  while it reads the rule, so the commands it runs there have the
+  values of their references expanded twice. The lexer reads them as
+  any other recipe.
 - Python only reads `case` as a keyword in the body of a `match`
   statement. The lexer doesn't keep track of those, so it reads the
   annotation `case[x]: int` as the start of a `case`.

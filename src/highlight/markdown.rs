@@ -59,6 +59,7 @@ fn for_info(info: &str) -> Option<Language> {
         "markdown" => Some(Language::Markdown),
         "shell" => Some(Language::Shell),
         "docker" => Some(Language::Dockerfile),
+        "make" | "makefile" => Some(Language::Makefile),
         "elisp" | "emacs-lisp" => Some(Language::EmacsLisp),
         // Otherwise, a file extension such as `rs` or `toml`.
         _ => Language::for_path(&format!("a.{word}")),
@@ -1936,6 +1937,10 @@ Setext
         for lang in ["el", "elisp", "emacs-lisp"] {
             let text = format!("```{lang}\n(f :k)\n```");
             assert_eq!(kinds_of(&text, Keyword), [":k"]);
+        }
+        for lang in ["make", "makefile", "mk"] {
+            let text = format!("```{lang}\nifeq (a,b)\nendif\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["ifeq", "endif"]);
         }
         for lang in ["vhdl", "vhd"] {
             let text = format!("```{lang}\nSIGNAL x : bit;\n```");

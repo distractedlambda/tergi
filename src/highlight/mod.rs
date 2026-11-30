@@ -24,6 +24,7 @@ mod json;
 mod kotlin;
 mod llvm;
 mod lua;
+mod makefile;
 mod markdown;
 mod python;
 mod racket;
@@ -135,6 +136,7 @@ pub enum Language {
     Kotlin,
     LlvmIr,
     Lua,
+    Makefile,
     Markdown,
     Python,
     Racket,
@@ -207,6 +209,11 @@ impl Language {
         if name.ends_with(".hh.js") || name.ends_with(".hh.mjs") {
             return Some(Language::HipHop);
         }
+        // The names that make looks for. The Linux kernel names its
+        // makefiles `Kbuild`.
+        if matches!(name, "Makefile" | "makefile" | "GNUmakefile" | "Kbuild") {
+            return Some(Language::Makefile);
+        }
         // Jenkins pipelines, and variants such as `Jenkinsfile.release`
         // and `deploy.Jenkinsfile`.
         if name == "Jenkinsfile" || name.starts_with("Jenkinsfile.") {
@@ -240,6 +247,7 @@ impl Language {
             // LuaRocks describes packages in Lua.
             "lua" | "rockspec" => Some(Language::Lua),
             "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" => Some(Language::Markdown),
+            "mk" | "mak" | "make" => Some(Language::Makefile),
             "py" | "pyi" | "pyw" => Some(Language::Python),
             "rkt" | "rktl" | "rktd" => Some(Language::Racket),
             "rhm" => Some(Language::Rhombus),
@@ -278,6 +286,17 @@ impl Language {
             {
                 Some(Language::Dockerfile)
             }
+            // Fragments of makefiles such as `Makefile.common` and the
+            // kernel's `Kbuild.include`. Automake's `Makefile.am`, and the
+            // `Makefile.in` that configure fills in, are mostly make's syntax
+            // too. An extension that names another language comes first, as
+            // in cargo-make's `Makefile.toml`.
+            _ if ["Makefile.", "GNUmakefile.", "makefile.", "Kbuild."]
+                .iter()
+                .any(|p| name.starts_with(p)) =>
+            {
+                Some(Language::Makefile)
+            }
             _ => None,
         }
     }
@@ -302,6 +321,9 @@ impl Language {
                 return Some(Language::Shell);
             }
             "fish" => return Some(Language::Fish),
+            // Such as `#!/usr/bin/make -f`, which Debian's `rules` files
+            // start with.
+            "make" | "gmake" => return Some(Language::Makefile),
             "groovy" => return Some(Language::Groovy),
             // The `java` launcher runs a source file with a `#!` line.
             "java" => return Some(Language::Java),
@@ -372,6 +394,7 @@ impl Language {
             Language::Kotlin => kotlin::lex(text, &mut out),
             Language::LlvmIr => llvm::lex(text, &mut out),
             Language::Lua => lua::lex(text, &mut out),
+            Language::Makefile => makefile::lex(text, &mut out),
             Language::Markdown => markdown::lex(text, &mut out),
             Language::Python => python::lex(text, &mut out),
             Language::Racket | Language::Rhombus | Language::Scribble => {
@@ -601,6 +624,7 @@ mod tests {
         "a.kt",
         "a.ll",
         "a.lua",
+        "Makefile",
         "a.md",
         "a.py",
         "a.rkt",
@@ -1040,6 +1064,49 @@ mod tests {
             "?a", "?\\", "\\C-", "\\N{", "\\M-", "#@", "#@00", "#@3 ", "#x", "#24r", "#1=", "#1#",
             "#s(", "#^[", "#&", "#:", "#_", ",@", ". ", ":k", "nil", "1.e+INF",
         ]);
+        // Pieces of Makefiles, such as rules, recipes, references,
+        // conditionals and the lines that only some state makes special.
+        pieces.extend([
+            "a: b",
+            "a:: b",
+            "&:",
+            " | ",
+            "\t@",
+            "\t-",
+            "$(a)",
+            "${a}",
+            "$@",
+            "$$",
+            "$(a:.c=.o)",
+            "$(foreach v,a b,$(v))",
+            "$(shell echo $$x)",
+            "$(if a,b,c)",
+            "$(",
+            "$($(a)_b)",
+            " = ",
+            " := ",
+            " ::= ",
+            " += ",
+            " ?= ",
+            " != ",
+            "export ",
+            "override ",
+            "define a",
+            "endef",
+            "ifeq (a,b)",
+            "ifdef a",
+            "else",
+            "endif",
+            "include a.mk",
+            ".PHONY:",
+            ".ONESHELL:",
+            ".RECIPEPREFIX = >",
+            "SHELL = python3",
+            "\\;",
+            "\\#",
+            "\\",
+            "%.o: %.c",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -1243,6 +1310,31 @@ mod tests {
         assert_eq!(Language::for_path("a.vhdl"), Some(Language::Vhdl));
         assert_eq!(Language::for_path("a.vho"), Some(Language::Vhdl));
         assert_eq!(Language::for_path("tb.vht"), Some(Language::Vhdl));
+        assert_eq!(Language::for_path("x/Makefile"), Some(Language::Makefile));
+        assert_eq!(Language::for_path("makefile"), Some(Language::Makefile));
+        assert_eq!(Language::for_path("GNUmakefile"), Some(Language::Makefile));
+        assert_eq!(
+            Language::for_path("fs/ext4/Kbuild"),
+            Some(Language::Makefile)
+        );
+        assert_eq!(
+            Language::for_path("scripts/Kbuild.include"),
+            Some(Language::Makefile)
+        );
+        assert_eq!(Language::for_path("Makefile.am"), Some(Language::Makefile));
+        assert_eq!(Language::for_path("Makefile.in"), Some(Language::Makefile));
+        assert_eq!(
+            Language::for_path("Makefile.common"),
+            Some(Language::Makefile)
+        );
+        assert_eq!(Language::for_path("Makefile.toml"), Some(Language::Toml));
+        assert_eq!(Language::for_path("rules.mk"), Some(Language::Makefile));
+        assert_eq!(
+            Language::for_path("NMakefile.mak"),
+            Some(Language::Makefile)
+        );
+        assert_eq!(Language::for_path("a.make"), Some(Language::Makefile));
+        assert_eq!(Language::for_path("makefile.rs"), Some(Language::Rust));
         assert_eq!(Language::for_path("a.lock"), None);
         assert_eq!(Language::for_path("a.b/c"), None);
         assert_eq!(Language::for_path("rs"), None);
@@ -1281,6 +1373,8 @@ mod tests {
             ("#!/bin/ksh", Some(Language::Shell)),
             ("#!/usr/bin/env zsh", Some(Language::Shell)),
             ("#!/usr/bin/env fish", Some(Language::Fish)),
+            ("#!/usr/bin/make -f", Some(Language::Makefile)),
+            ("#!/usr/bin/env -S gmake -f", Some(Language::Makefile)),
             ("#!/usr/local/bin/fish -n", Some(Language::Fish)),
             ("#!/usr/bin/env node", Some(Language::JavaScript)),
             (
@@ -1577,7 +1671,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 31] = [
+    const LANGUAGES: [Language; 32] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1593,6 +1687,7 @@ mod reference {
         Language::Kotlin,
         Language::LlvmIr,
         Language::Lua,
+        Language::Makefile,
         Language::Markdown,
         Language::Python,
         Language::Racket,
