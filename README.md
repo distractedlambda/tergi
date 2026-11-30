@@ -340,12 +340,17 @@ text color instead, set `rainbow_identifiers = false`.
 
 | Name in the config | Theme |
 | --- | --- |
+| `ayu-dark`, `ayu-mirage`, `ayu-light` | [Ayu](https://github.com/ayu-theme/ayu-colors) |
 | `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha` | [Catppuccin](https://catppuccin.com) |
 | `dracula` | [Dracula](https://draculatheme.com) |
+| `everforest-dark`, `everforest-light` | [Everforest](https://github.com/sainnhe/everforest) |
 | `gruvbox-dark`, `gruvbox-light` | [Gruvbox](https://github.com/morhetz/gruvbox) |
+| `kanagawa-wave`, `kanagawa-dragon`, `kanagawa-lotus` | [Kanagawa](https://github.com/rebelot/kanagawa.nvim) |
 | `nord` | [Nord](https://www.nordtheme.com) |
 | `one-half-dark`, `one-half-light` | [One Half](https://github.com/sonph/onehalf) |
+| `rose-pine`, `rose-pine-moon`, `rose-pine-dawn` | [Rosé Pine](https://rosepinetheme.com) |
 | `solarized-dark`, `solarized-light` | [Solarized](https://ethanschoonover.com/solarized) |
+| `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `tokyo-night-day` | [Tokyo Night](https://github.com/folke/tokyonight.nvim) |
 
 `dark` and `light` also work. They mean `one-half-dark` and
 `one-half-light`.

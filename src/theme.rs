@@ -76,8 +76,9 @@ const IDENTIFIER_GAP: f32 = 0.04;
 /// without a color, and plain text, are drawn in the theme's `fg`.
 ///
 /// The colors come from each scheme's TextMate theme, the one bat and
-/// Sublime Text use. Each kind gets the color of the scope that comes
-/// closest, such as `constant.character.escape` for escapes.
+/// Sublime Text use, or its VS Code theme, which uses the same scopes.
+/// Each kind gets the color of the scope that comes closest, such as
+/// `constant.character.escape` for escapes.
 #[derive(Debug)]
 pub struct Syntax {
     pub comment: u32,
@@ -737,6 +738,21 @@ static IDENTIFIERS: [([Color; IDENTIFIER_HUES], usize); PALETTES.len()] = [
     const { identifiers(9) },
     const { identifiers(10) },
     const { identifiers(11) },
+    const { identifiers(12) },
+    const { identifiers(13) },
+    const { identifiers(14) },
+    const { identifiers(15) },
+    const { identifiers(16) },
+    const { identifiers(17) },
+    const { identifiers(18) },
+    const { identifiers(19) },
+    const { identifiers(20) },
+    const { identifiers(21) },
+    const { identifiers(22) },
+    const { identifiers(23) },
+    const { identifiers(24) },
+    const { identifiers(25) },
+    const { identifiers(26) },
 ];
 
 const fn identifiers(i: usize) -> ([Color; IDENTIFIER_HUES], usize) {
@@ -750,20 +766,147 @@ const fn identifiers(i: usize) -> ([Color; IDENTIFIER_HUES], usize) {
     (colors, count)
 }
 
-static PALETTES: [Palette; 12] = [
+static PALETTES: [Palette; 27] = [
+    AYU_DARK,
+    AYU_MIRAGE,
+    AYU_LIGHT,
     CATPPUCCIN_LATTE,
     CATPPUCCIN_FRAPPE,
     CATPPUCCIN_MACCHIATO,
     CATPPUCCIN_MOCHA,
     DRACULA,
+    EVERFOREST_DARK,
+    EVERFOREST_LIGHT,
     GRUVBOX_DARK,
     GRUVBOX_LIGHT,
+    KANAGAWA_WAVE,
+    KANAGAWA_DRAGON,
+    KANAGAWA_LOTUS,
     NORD,
     ONE_HALF_DARK,
     ONE_HALF_LIGHT,
+    ROSE_PINE,
+    ROSE_PINE_MOON,
+    ROSE_PINE_DAWN,
     SOLARIZED_DARK,
     SOLARIZED_LIGHT,
+    TOKYO_NIGHT,
+    TOKYO_NIGHT_STORM,
+    TOKYO_NIGHT_MOON,
+    TOKYO_NIGHT_DAY,
 ];
+
+// Ayu, https://github.com/ayu-theme/ayu-colors. Its syntax colors are the
+// ones its VS Code theme uses. Text and line numbers there are white or
+// black at partial opacity, so we mix them into the background.
+const AYU_DARK: Palette = Palette {
+    id: "ayu-dark",
+    name: "Ayu Dark",
+    syntax: Syntax {
+        comment: 0x5a6673,
+        string: 0xaad94c,
+        escape: 0x95e6cb,
+        number: 0xd2a6ff,
+        constant: 0xd2a6ff,
+        keyword: 0xff8f40,
+        ty: 0x59c2ff,
+        function: 0xffb454,
+        attribute: 0xe6c08a,
+        lifetime: 0xff8f40,
+        operator: Some(0xf29668),
+        punctuation: Some(mix(0x10141c, 0xfcf8ec, 52)),
+    },
+    bg: 0x10141c,                         // surface.lift
+    panel: 0x0d1017,                      // surface.base
+    bar: 0x010102,                        // surface.sunk
+    surface: 0x141821,                    // ui.panel.bg
+    overlay: mix(0x10141c, 0x475266, 50), // ui.selection.active
+    raised: mix(0x10141c, 0x475266, 75),
+    fg: mix(0x10141c, 0xfcf8ec, 74),  // editor.fg
+    dim: mix(0xbfbdb6, 0x5a6673, 50), // between editor.fg and comment
+    faint: 0x5a6673,                  // comment
+    accent: 0xe6b450,                 // accent
+    red: 0xf26d78,                    // vcs.removed
+    yellow: 0xffb454,                 // func
+    green: 0x70bf56,                  // vcs.added
+    magenta: 0xd2a6ff,                // constant
+    // entity, keyword, string, constant, markup, regexp, func, tag
+    lanes: [
+        0x59c2ff, 0xff8f40, 0xaad94c, 0xd2a6ff, 0xf07178, 0x95e6cb, 0xffb454, 0x39bae6,
+    ],
+};
+
+const AYU_MIRAGE: Palette = Palette {
+    id: "ayu-mirage",
+    name: "Ayu Mirage",
+    syntax: Syntax {
+        comment: 0x6e7c8f,
+        string: 0xd5ff80,
+        escape: 0x95e6cb,
+        number: 0xdfbfff,
+        constant: 0xdfbfff,
+        keyword: 0xffa659,
+        ty: 0x73d0ff,
+        function: 0xffcd66,
+        attribute: 0xd9be98,
+        lifetime: 0xffa659,
+        operator: Some(0xf29e74),
+        punctuation: Some(mix(0x242936, 0xfefaec, 54)),
+    },
+    bg: 0x242936,
+    panel: 0x1f2430,
+    bar: 0x181c26,
+    surface: 0x282e3b,
+    overlay: mix(0x242936, 0x637599, 50),
+    raised: mix(0x242936, 0x637599, 75),
+    fg: mix(0x242936, 0xfefaec, 77),
+    dim: mix(0xcccac2, 0x6e7c8f, 50),
+    faint: 0x6e7c8f,
+    accent: 0xffcc66,
+    red: 0xf27983,
+    yellow: 0xffcd66,
+    green: 0x87d96c,
+    magenta: 0xdfbfff,
+    lanes: [
+        0x73d0ff, 0xffa659, 0xd5ff80, 0xdfbfff, 0xf28779, 0x95e6cb, 0xffcd66, 0x5ccfe6,
+    ],
+};
+
+const AYU_LIGHT: Palette = Palette {
+    id: "ayu-light",
+    name: "Ayu Light",
+    syntax: Syntax {
+        comment: 0xadaeb1,
+        string: 0x86b300,
+        escape: 0x4cbf99,
+        number: 0xa37acc,
+        constant: 0xa37acc,
+        keyword: 0xfa8532,
+        ty: 0x22a4e6,
+        function: 0xeba400,
+        attribute: 0xe59645,
+        lifetime: 0xfa8532,
+        operator: Some(0xf2a191),
+        punctuation: Some(mix(0xfcfcfc, 0x020a12, 45)),
+    },
+    bg: 0xfcfcfc,
+    panel: 0xf8f9fa,
+    bar: 0xebeef0,
+    surface: 0xebeef0,
+    overlay: mix(0xfcfcfc, 0x6b7d8f, 25), // ui.line
+    raised: mix(0xfcfcfc, 0x6b7d8f, 40),
+    fg: mix(0xfcfcfc, 0x020a12, 64),
+    dim: mix(0x5c6166, 0xadaeb1, 50),
+    faint: 0xadaeb1,
+    accent: 0xf29718,
+    red: 0xff7383,
+    yellow: 0xeba400,
+    green: 0x6cbf43,
+    magenta: 0xa37acc,
+    lanes: [
+        0x22a4e6, 0xfa8532, 0x86b300, 0xa37acc, 0xf07171, 0x4cbf99, 0xeba400, 0x55b4d4,
+    ],
+};
 
 // Catppuccin, https://catppuccin.com/palette. The four flavors share their
 // color names, which the first one lists.
@@ -952,6 +1095,83 @@ const DRACULA: Palette = Palette {
     ],
 };
 
+// Everforest, https://github.com/sainnhe/everforest/blob/master/palette.md,
+// with the medium backgrounds. Its syntax colors are the ones its VS Code
+// theme uses.
+const EVERFOREST_DARK: Palette = Palette {
+    id: "everforest-dark",
+    name: "Everforest Dark",
+    syntax: Syntax {
+        comment: 0x859289,
+        string: 0xdbbc7f,
+        escape: 0xa7c080,
+        number: 0xd699b6,
+        constant: 0xd699b6,
+        keyword: 0xe67e80,
+        ty: 0x7fbbb3,
+        function: 0xa7c080,
+        attribute: 0xd699b6,
+        lifetime: 0xe69875,
+        operator: Some(0xe69875),
+        punctuation: None,
+    },
+    bg: 0x2d353b,      // bg0
+    panel: 0x232a2e,   // bg_dim
+    bar: 0x232a2e,     // bg_dim
+    surface: 0x343f44, // bg1
+    overlay: 0x475258, // bg3
+    raised: 0x4f585e,  // bg4
+    fg: 0xd3c6aa,      // fg
+    dim: 0x9da9a0,     // grey2
+    faint: 0x7a8478,   // grey0
+    accent: 0x7fbbb3,  // blue
+    red: 0xe67e80,     // red
+    yellow: 0xdbbc7f,  // yellow
+    green: 0xa7c080,   // green
+    magenta: 0xd699b6, // purple
+    // blue, orange, green, purple, red, aqua, yellow, grey1
+    lanes: [
+        0x7fbbb3, 0xe69875, 0xa7c080, 0xd699b6, 0xe67e80, 0x83c092, 0xdbbc7f, 0x859289,
+    ],
+};
+
+// The light palette's grays go from dark to light, the other way around.
+const EVERFOREST_LIGHT: Palette = Palette {
+    id: "everforest-light",
+    name: "Everforest Light",
+    syntax: Syntax {
+        comment: 0x939f91,
+        string: 0xdfa000,
+        escape: 0x8da101,
+        number: 0xdf69ba,
+        constant: 0xdf69ba,
+        keyword: 0xf85552,
+        ty: 0x3a94c5,
+        function: 0x8da101,
+        attribute: 0xdf69ba,
+        lifetime: 0xf57d26,
+        operator: Some(0xf57d26),
+        punctuation: None,
+    },
+    bg: 0xfdf6e3,      // bg0
+    panel: 0xefebd4,   // bg_dim
+    bar: 0xefebd4,     // bg_dim
+    surface: 0xf4f0d9, // bg1
+    overlay: 0xe0dcc7, // bg4
+    raised: 0xbdc3af,  // bg5
+    fg: 0x5c6a72,      // fg
+    dim: 0x829181,     // grey2
+    faint: 0xa6b0a0,   // grey0
+    accent: 0x3a94c5,  // blue
+    red: 0xf85552,     // red
+    yellow: 0xdfa000,  // yellow
+    green: 0x8da101,   // green
+    magenta: 0xdf69ba, // purple
+    lanes: [
+        0x3a94c5, 0xf57d26, 0x8da101, 0xdf69ba, 0xf85552, 0x35a77c, 0xdfa000, 0x939f91,
+    ],
+};
+
 // Gruvbox, https://github.com/morhetz/gruvbox. The dark theme uses the
 // bright accents and the light theme the faded ones, as the original does.
 const GRUVBOX_DARK: Palette = Palette {
@@ -1024,6 +1244,124 @@ const GRUVBOX_LIGHT: Palette = Palette {
     magenta: 0x8f3f71, // faded_purple
     lanes: [
         0x076678, 0xaf3a03, 0x79740e, 0x8f3f71, 0x9d0006, 0x427b58, 0xb57614, 0x928374,
+    ],
+};
+
+// Kanagawa, https://github.com/rebelot/kanagawa.nvim. Its TextMate theme
+// only covers Wave, so the syntax colors of all three come from the `syn`
+// colors of its Neovim themes, as its highlight groups use them. Added and
+// removed lines use its colors for version control.
+const KANAGAWA_WAVE: Palette = Palette {
+    id: "kanagawa-wave",
+    name: "Kanagawa Wave",
+    syntax: Syntax {
+        comment: 0x727169,
+        string: 0x98bb6c,
+        escape: 0xc0a36e,
+        number: 0xd27e99,
+        constant: 0xffa066,
+        keyword: 0x957fb8,
+        ty: 0x7aa89f,
+        function: 0x7e9cd8,
+        attribute: 0xffa066,
+        lifetime: 0x957fb8,
+        operator: Some(0xc0a36e),
+        punctuation: Some(0x9cabca),
+    },
+    bg: 0x1f1f28,      // sumiInk3
+    panel: 0x181820,   // sumiInk1
+    bar: 0x16161d,     // sumiInk0
+    surface: 0x2a2a37, // sumiInk4
+    overlay: 0x363646, // sumiInk5
+    raised: 0x54546d,  // sumiInk6
+    fg: 0xdcd7ba,      // fujiWhite
+    dim: 0xc8c093,     // oldWhite
+    faint: 0x727169,   // fujiGray
+    accent: 0x7e9cd8,  // crystalBlue
+    red: 0xc34043,     // autumnRed
+    yellow: 0xdca561,  // autumnYellow
+    green: 0x76946a,   // autumnGreen
+    magenta: 0x957fb8, // oniViolet
+    // crystalBlue, surimiOrange, springGreen, oniViolet, waveRed, waveAqua2,
+    // carpYellow, sakuraPink
+    lanes: [
+        0x7e9cd8, 0xffa066, 0x98bb6c, 0x957fb8, 0xe46876, 0x7aa89f, 0xe6c384, 0xd27e99,
+    ],
+};
+
+const KANAGAWA_DRAGON: Palette = Palette {
+    id: "kanagawa-dragon",
+    name: "Kanagawa Dragon",
+    syntax: Syntax {
+        comment: 0x737c73,
+        string: 0x8a9a7b,
+        escape: 0xc4746e,
+        number: 0xa292a3,
+        constant: 0xb6927b,
+        keyword: 0x8992a7,
+        ty: 0x8ea4a2,
+        function: 0x8ba4b0,
+        attribute: 0xb6927b,
+        lifetime: 0x8992a7,
+        operator: Some(0xc4746e),
+        punctuation: Some(0x9e9b93),
+    },
+    bg: 0x181616,      // dragonBlack3
+    panel: 0x12120f,   // dragonBlack1
+    bar: 0x0d0c0c,     // dragonBlack0
+    surface: 0x282727, // dragonBlack4
+    overlay: 0x393836, // dragonBlack5
+    raised: 0x625e5a,  // dragonBlack6
+    fg: 0xc5c9c5,      // dragonWhite
+    dim: 0xa6a69c,     // dragonGray
+    faint: 0x737c73,   // dragonAsh
+    accent: 0x8ba4b0,  // dragonBlue2
+    red: 0xc34043,     // autumnRed
+    yellow: 0xdca561,  // autumnYellow
+    green: 0x76946a,   // autumnGreen
+    magenta: 0xa292a3, // dragonPink
+    // dragonBlue2, dragonOrange, dragonGreen, dragonPink, dragonRed,
+    // dragonAqua, dragonYellow, dragonViolet
+    lanes: [
+        0x8ba4b0, 0xb6927b, 0x87a987, 0xa292a3, 0xc4746e, 0x8ea4a2, 0xc4b28a, 0x8992a7,
+    ],
+};
+
+const KANAGAWA_LOTUS: Palette = Palette {
+    id: "kanagawa-lotus",
+    name: "Kanagawa Lotus",
+    syntax: Syntax {
+        comment: 0x8a8980,
+        string: 0x6f894e,
+        escape: 0x836f4a,
+        number: 0xb35b79,
+        constant: 0xcc6d00,
+        keyword: 0x624c83,
+        ty: 0x597b75,
+        function: 0x4d699b,
+        attribute: 0xcc6d00,
+        lifetime: 0x624c83,
+        operator: Some(0x836f4a),
+        punctuation: Some(0x4e8ca2),
+    },
+    bg: 0xf2ecbc,      // lotusWhite3
+    panel: 0xe5ddb0,   // lotusWhite2
+    bar: 0xdcd5ac,     // lotusWhite1
+    surface: 0xdcd5ac, // lotusWhite1
+    overlay: 0xd5cea3, // lotusWhite0
+    raised: 0xc9cbd1,  // lotusViolet3
+    fg: 0x545464,      // lotusInk1
+    dim: 0x716e61,     // lotusGray2
+    faint: 0x8a8980,   // lotusGray3
+    accent: 0x4d699b,  // lotusBlue4
+    red: 0xd7474b,     // lotusRed2
+    yellow: 0xde9800,  // lotusYellow3
+    green: 0x6e915f,   // lotusGreen2
+    magenta: 0x624c83, // lotusViolet4
+    // lotusBlue4, lotusOrange, lotusGreen, lotusViolet4, lotusRed,
+    // lotusAqua, lotusYellow3, lotusPink
+    lanes: [
+        0x4d699b, 0xcc6d00, 0x6f894e, 0x624c83, 0xc84053, 0x597b75, 0xde9800, 0xb35b79,
     ],
 };
 
@@ -1143,6 +1481,103 @@ const ONE_HALF_LIGHT: Palette = Palette {
     ],
 };
 
+// Rosé Pine, https://rosepinetheme.com/palette. It has no green, and
+// colors added lines in foam, as its own themes do for version control.
+// Its strings, numbers and constants all share one color.
+const ROSE_PINE: Palette = Palette {
+    id: "rose-pine",
+    name: "Rosé Pine",
+    syntax: Syntax {
+        comment: 0x908caa,
+        string: 0xf6c177,
+        escape: 0xf6c177,
+        number: 0xf6c177,
+        constant: 0xf6c177,
+        keyword: 0x31748f,
+        ty: 0x9ccfd8,
+        function: 0xebbcba,
+        attribute: 0xc4a7e7,
+        lifetime: 0x9ccfd8,
+        operator: Some(0x908caa),
+        punctuation: Some(0x908caa),
+    },
+    bg: 0x191724,      // base
+    panel: 0x1f1d2e,   // surface
+    bar: 0x1f1d2e,     // surface
+    surface: 0x26233a, // overlay
+    overlay: 0x403d52, // highlight med
+    raised: 0x524f67,  // highlight high
+    fg: 0xe0def4,      // text
+    dim: 0x908caa,     // subtle
+    faint: 0x6e6a86,   // muted
+    accent: 0xc4a7e7,  // iris
+    red: 0xeb6f92,     // love
+    yellow: 0xf6c177,  // gold
+    green: 0x9ccfd8,   // foam
+    magenta: 0xebbcba, // rose
+    // iris, gold, foam, rose, love, pine, subtle, text
+    lanes: [
+        0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xebbcba, 0xeb6f92, 0x31748f, 0x908caa, 0xe0def4,
+    ],
+};
+
+const ROSE_PINE_MOON: Palette = Palette {
+    id: "rose-pine-moon",
+    name: "Rosé Pine Moon",
+    syntax: Syntax {
+        keyword: 0x3e8fb0,
+        function: 0xea9a97,
+        ..ROSE_PINE.syntax
+    },
+    bg: 0x232136,
+    panel: 0x2a273f,
+    bar: 0x2a273f,
+    surface: 0x393552,
+    overlay: 0x44415a,
+    raised: 0x56526e,
+    magenta: 0xea9a97,
+    lanes: [
+        0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xea9a97, 0xeb6f92, 0x3e8fb0, 0x908caa, 0xe0def4,
+    ],
+    ..ROSE_PINE
+};
+
+const ROSE_PINE_DAWN: Palette = Palette {
+    id: "rose-pine-dawn",
+    name: "Rosé Pine Dawn",
+    syntax: Syntax {
+        comment: 0x797593,
+        string: 0xea9d34,
+        escape: 0xea9d34,
+        number: 0xea9d34,
+        constant: 0xea9d34,
+        keyword: 0x286983,
+        ty: 0x56949f,
+        function: 0xd7827e,
+        attribute: 0x907aa9,
+        lifetime: 0x56949f,
+        operator: Some(0x797593),
+        punctuation: Some(0x797593),
+    },
+    bg: 0xfaf4ed,
+    panel: 0xfffaf3,
+    bar: 0xfffaf3,
+    surface: 0xf2e9e1,
+    overlay: 0xdfdad9,
+    raised: 0xcecacd,
+    fg: 0x575279,
+    dim: 0x797593,
+    faint: 0x9893a5,
+    accent: 0x907aa9,
+    red: 0xb4637a,
+    yellow: 0xea9d34,
+    green: 0x56949f,
+    magenta: 0xd7827e,
+    lanes: [
+        0x907aa9, 0xea9d34, 0x56949f, 0xd7827e, 0xb4637a, 0x286983, 0x797593, 0x575279,
+    ],
+};
+
 // Solarized, https://ethanschoonover.com/solarized. It has only two
 // background shades for each mode, so buttons and borders are mixes of the
 // second background and the secondary text color. The accents are the same
@@ -1211,6 +1646,129 @@ const SOLARIZED_LIGHT: Palette = Palette {
     dim: 0x93a1a1, // base1
     faint: mix(0x93a1a1, 0xeee8d5, 35),
     ..SOLARIZED_DARK
+};
+
+// Tokyo Night, as https://github.com/folke/tokyonight.nvim defines it. Its
+// TextMate theme gives class names the text color, so types get the color
+// of `support.type`. The graph uses its rainbow colors, in their order.
+const TOKYO_NIGHT: Palette = Palette {
+    id: "tokyo-night",
+    name: "Tokyo Night",
+    syntax: Syntax {
+        comment: 0x565f89,
+        string: 0x9ece6a,
+        escape: 0x89ddff,
+        number: 0xff9e64,
+        constant: 0xff9e64,
+        keyword: 0xbb9af7,
+        ty: 0x0db9d7,
+        function: 0x7aa2f7,
+        attribute: 0x7aa2f7,
+        lifetime: 0x9d7cd8,
+        operator: Some(0x89ddff),
+        punctuation: Some(0x89ddff),
+    },
+    bg: 0x1a1b26,      // bg
+    panel: 0x16161e,   // bg_dark
+    bar: 0x16161e,     // bg_dark
+    surface: 0x292e42, // bg_highlight
+    overlay: 0x3b4261, // fg_gutter
+    raised: 0x545c7e,  // dark3
+    fg: 0xc0caf5,      // fg
+    dim: 0xa9b1d6,     // fg_dark
+    faint: 0x565f89,   // comment
+    accent: 0x7aa2f7,  // blue
+    red: 0xf7768e,     // red
+    yellow: 0xe0af68,  // yellow
+    green: 0x9ece6a,   // green
+    magenta: 0xbb9af7, // magenta
+    // blue, yellow, green, teal, magenta, purple, orange, red
+    lanes: [
+        0x7aa2f7, 0xe0af68, 0x9ece6a, 0x1abc9c, 0xbb9af7, 0x9d7cd8, 0xff9e64, 0xf7768e,
+    ],
+};
+
+const TOKYO_NIGHT_STORM: Palette = Palette {
+    id: "tokyo-night-storm",
+    name: "Tokyo Night Storm",
+    bg: 0x24283b,
+    panel: 0x1f2335,
+    bar: 0x1f2335,
+    ..TOKYO_NIGHT
+};
+
+const TOKYO_NIGHT_MOON: Palette = Palette {
+    id: "tokyo-night-moon",
+    name: "Tokyo Night Moon",
+    syntax: Syntax {
+        comment: 0x636da6,
+        string: 0xc3e88d,
+        escape: 0x89ddff,
+        number: 0xff966c,
+        constant: 0xff966c,
+        keyword: 0xc099ff,
+        ty: 0x0db9d7,
+        function: 0x82aaff,
+        attribute: 0x82aaff,
+        lifetime: 0xfca7ea,
+        operator: Some(0x89ddff),
+        punctuation: Some(0x89ddff),
+    },
+    bg: 0x222436,
+    panel: 0x1e2030,
+    bar: 0x1e2030,
+    surface: 0x2f334d,
+    overlay: 0x3b4261,
+    raised: 0x545c7e,
+    fg: 0xc8d3f5,
+    dim: 0x828bb8,
+    faint: 0x636da6,
+    accent: 0x82aaff,
+    red: 0xff757f,
+    yellow: 0xffc777,
+    green: 0xc3e88d,
+    magenta: 0xc099ff,
+    lanes: [
+        0x82aaff, 0xffc777, 0xc3e88d, 0x4fd6be, 0xc099ff, 0xfca7ea, 0xff966c, 0xff757f,
+    ],
+};
+
+// Day inverts the colors of Night. Its fg_gutter is too dark to put text
+// on, so buttons and borders use bg_highlight, and file headers bg_dark.
+const TOKYO_NIGHT_DAY: Palette = Palette {
+    id: "tokyo-night-day",
+    name: "Tokyo Night Day",
+    syntax: Syntax {
+        comment: 0x848cb5,
+        string: 0x587539,
+        escape: 0x006a83,
+        number: 0xb15c00,
+        constant: 0xb15c00,
+        keyword: 0x9854f1,
+        ty: 0x07879d,
+        function: 0x2e7de9,
+        attribute: 0x2e7de9,
+        lifetime: 0x7847bd,
+        operator: Some(0x006a83),
+        punctuation: Some(0x006a83),
+    },
+    bg: 0xe1e2e7,      // bg
+    panel: 0xd0d5e3,   // bg_dark
+    bar: 0xd0d5e3,     // bg_dark
+    surface: 0xd0d5e3, // bg_dark
+    overlay: 0xc4c8da, // bg_highlight
+    raised: 0xa8aecb,  // fg_gutter
+    fg: 0x3760bf,
+    dim: 0x6172b0,
+    faint: 0x848cb5,
+    accent: 0x2e7de9,
+    red: 0xf52a65,
+    yellow: 0x8c6c3e,
+    green: 0x587539,
+    magenta: 0x9854f1,
+    lanes: [
+        0x2e7de9, 0x8c6c3e, 0x587539, 0x118c74, 0x9854f1, 0x7847bd, 0xb15c00, 0xf52a65,
+    ],
 };
 
 #[cfg(test)]
@@ -1308,11 +1866,10 @@ mod tests {
             let (drawn, count) = t.syntax.drawn();
             let others: Vec<u32> = drawn[..count].iter().copied().chain([fg]).collect();
             let ids: Vec<u32> = t.identifiers.iter().map(|&c| hex(c)).collect();
-            assert!(
-                ids.len() >= 10,
-                "{id}: only {} identifier colors",
-                ids.len()
-            );
+            // Everforest Dark gets the fewest. All its syntax colors have
+            // about the same lightness and chroma as identifiers, so each
+            // of them leaves out the hues near its own.
+            assert!(ids.len() >= 9, "{id}: only {} identifier colors", ids.len());
             for (i, &a) in ids.iter().enumerate() {
                 let c = contrast(a, bg);
                 assert!(c >= want, "{id}: identifier color {i} has contrast {c:.2}");
