@@ -553,20 +553,27 @@ impl App {
                         self.run_cmd(cmd);
                     }
                 } else if k.code == KeyCode::Enter {
-                    let item = m.items.get(m.selected).cloned();
-                    self.overlays.pop();
-                    if let Some(a) = item.filter(|a| a.enabled) {
-                        self.run_cmd(a.cmd);
+                    let i = m.selected;
+                    if m.items.get(i).is_some_and(|a| a.enabled) {
+                        self.choose_menu_item(i);
+                    } else {
+                        self.close_menus();
                     }
-                } else if let Some(a) = m
+                } else if let Some(i) = m
                     .items
                     .iter()
-                    .filter(|_| !m.help)
-                    .find(|a| a.enabled && a.key.is_some_and(|key| key.matches(&k)))
+                    .position(|a| !m.help && a.enabled && a.key.is_some_and(|key| key.matches(&k)))
                 {
-                    let cmd = a.cmd.clone();
-                    self.overlays.pop();
-                    self.run_cmd(cmd);
+                    self.choose_menu_item(i);
+                } else if matches!(k.code, KeyCode::Right | KeyCode::Char('l'))
+                    && m.items
+                        .get(m.selected)
+                        .is_some_and(|a| a.enabled && matches!(a.cmd, Cmd::Submenu { .. }))
+                {
+                    let i = m.selected;
+                    self.choose_menu_item(i);
+                } else if matches!(k.code, KeyCode::Left | KeyCode::Char('h')) && m.submenu {
+                    self.cancel_menu();
                 }
             }
             Overlay::Confirm { yes, .. } => match k.code {
@@ -645,6 +652,65 @@ impl App {
                 KeyCode::PageDown => *scroll = scroll.saturating_add(10),
                 _ => {}
             },
+        }
+    }
+
+    /// Choose item `i` of the top menu. A submenu opens beside the menu,
+    /// which stays open under it. Anything else closes the menu, and the
+    /// menus it is a submenu of, and runs.
+    fn choose_menu_item(&mut self, i: usize) {
+        let Some(Overlay::Menu(m)) = self.overlays.last_mut() else {
+            return;
+        };
+        let Some(a) = m.items.get(i).filter(|a| a.enabled).cloned() else {
+            return;
+        };
+        if let Cmd::Submenu { title, items } = a.cmd {
+            m.selected = i;
+            self.overlays.push(Overlay::Menu(super::cmd::Menu {
+                submenu: true,
+                ..super::cmd::Menu::new(Some(title), items)
+            }));
+            return;
+        }
+        self.close_menus();
+        self.run_cmd(a.cmd);
+    }
+
+    /// Close the top menu and the menus it is a submenu of.
+    fn close_menus(&mut self) {
+        while let Some(Overlay::Menu(m)) = self.overlays.last() {
+            let sub = m.submenu;
+            self.overlays.pop();
+            if !sub {
+                break;
+            }
+        }
+    }
+
+    /// Close the menus that a click at `x`, `y` is outside of. A click on
+    /// a menu that a submenu opened from closes the submenus above it, and
+    /// then chooses the item it is on, if any.
+    fn click_outside_menu(&mut self, x: u16, y: u16) {
+        loop {
+            let sub = matches!(self.overlays.last(), Some(Overlay::Menu(m)) if m.submenu);
+            self.cancel_menu();
+            if !sub {
+                return;
+            }
+            let Some(Overlay::Menu(m)) = self.overlays.last() else {
+                return;
+            };
+            let r = m.area;
+            if x >= r.x && x < r.right() && y >= r.y && y < r.bottom() {
+                // Inside the border, each line is an item.
+                let inner = y > r.y && y + 1 < r.bottom() && x > r.x && x + 1 < r.right();
+                let i = m.scroll + usize::from(y.saturating_sub(r.y + 1));
+                if inner && i < m.items.len() {
+                    self.choose_menu_item(i);
+                }
+                return;
+            }
         }
     }
 
@@ -756,7 +822,7 @@ impl App {
         // map only holds the top overlay's targets, so any hit is inside it.
         let Some(target) = target else {
             match self.overlays.last() {
-                Some(Overlay::Menu(_)) => self.cancel_menu(),
+                Some(Overlay::Menu(_)) => self.click_outside_menu(x, y),
                 Some(Overlay::Palette { .. } | Overlay::Log { .. }) => {
                     self.overlays.pop();
                 }
@@ -901,15 +967,7 @@ impl App {
                         .click(x.saturating_sub(a.x), y.saturating_sub(a.y));
                 }
             }
-            Target::MenuItem(i) => {
-                if let Some(Overlay::Menu(m)) = self.overlays.last() {
-                    let item = m.items.get(i).cloned();
-                    if let Some(a) = item.filter(|a| a.enabled) {
-                        self.overlays.pop();
-                        self.run_cmd(a.cmd);
-                    }
-                }
-            }
+            Target::MenuItem(i) => self.choose_menu_item(i),
             Target::Checkbox(i) => {
                 if let Some(Overlay::Fetch(d)) = self.overlays.last_mut() {
                     d.selected = i;
@@ -1017,13 +1075,8 @@ impl App {
             })
             .collect();
         self.overlays.push(Overlay::Menu(super::cmd::Menu {
-            title: None,
-            items,
-            selected: 0,
             anchor: Some((x, y)),
-            scroll: 0,
-            preview: None,
-            help: false,
+            ..super::cmd::Menu::new(None, items)
         }));
     }
 

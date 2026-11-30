@@ -1759,13 +1759,20 @@ fn draw_bottom(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
 
 /// The key shown next to a menu item. In the help list that's everything
 /// the user presses from the pane, and in other menus it's the key that
-/// works in the menu.
+/// works in the menu. An item that opens a submenu ends with an arrow.
 fn menu_key(m: &crate::app::cmd::Menu, a: &ActionDef) -> Option<String> {
-    if m.help {
+    let key = if m.help {
         a.keys_label()
     } else {
         a.key.map(|k| k.label())
+    };
+    if !matches!(a.cmd, Cmd::Submenu { .. }) {
+        return key;
     }
+    Some(match key {
+        Some(k) => format!("{k} ▸"),
+        None => "▸".into(),
+    })
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -1824,9 +1831,13 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
     };
     let mut cursor = None;
     let mut input_area = None;
+    // The menu drawn just before, and the line of its selected item, for
+    // a submenu of it to go beside.
+    let mut parent: Option<(Rect, u16)> = None;
     let n = app.overlays.len();
     for (oi, ov) in app.overlays.iter_mut().enumerate() {
         let top = oi + 1 == n;
+        let below = parent.take();
         if top {
             // Only the topmost overlay takes clicks. Everything under it is
             // out of reach while it's open.
@@ -1845,7 +1856,18 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     .min(area.width.saturating_sub(2));
                 let max_h = area.height.saturating_sub(2);
                 let h = (m.items.len() as u16 + 2).min(max_h);
-                let r = match m.anchor {
+                let beside = below.filter(|_| m.submenu).map(|(p, line)| {
+                    // To the right of the parent if it fits there, and to
+                    // the left otherwise. The submenu's first item goes
+                    // next to the item that opened it.
+                    let x = if p.right() + w < area.right() || p.x < w {
+                        p.right()
+                    } else {
+                        p.x - w
+                    };
+                    (x, line.saturating_sub(1))
+                });
+                let r = match beside.or(m.anchor) {
                     None => centered(area, w, h),
                     Some((x, y)) => {
                         let x = x.min(area.right().saturating_sub(w + 1));
@@ -1858,6 +1880,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     }
                 };
                 frame(buf, r, t, m.title.as_deref());
+                m.area = r;
                 if top {
                     hits.push((r, Target::Overlay));
                 }
@@ -1868,6 +1891,8 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     m.scroll = m.selected + 1 - visible;
                 }
                 m.scroll = m.scroll.min(m.items.len().saturating_sub(visible));
+                let line = r.y + 1 + m.selected.saturating_sub(m.scroll) as u16;
+                parent = Some((r, line.min(r.bottom().saturating_sub(2))));
                 for (i, a) in m.items.iter().enumerate().skip(m.scroll).take(visible) {
                     let iy = r.y + 1 + (i - m.scroll) as u16;
                     let ir = Rect::new(r.x + 1, iy, w.saturating_sub(2), 1);
@@ -1889,12 +1914,13 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         Style::default().bg(bg).fg(fg),
                     );
                     if let Some(kl) = menu_key(m, a) {
+                        let kw = width(&kl, 4) as u16;
                         put(
                             buf,
-                            ir.right().saturating_sub(kl.len() as u16 + 1),
+                            ir.right().saturating_sub(kw + 1),
                             iy,
                             &kl,
-                            kl.len() as u16,
+                            kw,
                             Style::default().bg(bg).fg(t.accent),
                         );
                     }

@@ -83,7 +83,9 @@ The keys work like vim's. Movement keys work by themselves. Actions on
 the selected item come after `.`, which opens the menu for it. Git
 operations on the whole repository come after `,`, which opens a menu
 of them in every pane, the rebase planner too. Both menus list their
-keys, and Esc closes them.
+keys, and Esc closes them. An item with `▸` opens a submenu beside it.
+Its key, Enter, `l` or the right arrow opens it, and `h`, the left
+arrow or Esc goes back.
 
 The focused pane has a colored border. The bottom bar shows the most
 useful keys for it. Press `?` for the full list, or Ctrl+P to search
@@ -175,6 +177,7 @@ toggles amend.
 | `.A` | Amend the staged changes into this commit |
 | `.i` | Open the rebase planner from this commit |
 | `.b` / `.T` | New branch or tag here |
+| `.B` | The menu of the branch whose head is the commit, as in the sidebar. With several, a menu of them, each with its own. |
 | `.C` / `.V` | Cherry-pick or revert |
 | `.F` | Fast-forward the current branch to here, if the commit is ahead of it |
 | `.X` | Reset the current branch to here |

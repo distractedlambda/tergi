@@ -646,15 +646,26 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
         );
     }
 
-    for o in &a.overlays {
+    for (i, o) in a.overlays.iter().enumerate() {
         match o {
-            Overlay::Menu(m) => prop_assert!(
-                m.selected < m.items.len(),
-                "menu item {} of {} is selected\n{}",
-                m.selected,
-                m.items.len(),
-                screen()
-            ),
+            Overlay::Menu(m) => {
+                prop_assert!(
+                    m.selected < m.items.len(),
+                    "menu item {} of {} is selected\n{}",
+                    m.selected,
+                    m.items.len(),
+                    screen()
+                );
+                prop_assert!(
+                    !m.submenu
+                        || matches!(
+                            i.checked_sub(1).map(|j| &a.overlays[j]),
+                            Some(Overlay::Menu(_))
+                        ),
+                    "a submenu isn't on top of a menu\n{}",
+                    screen()
+                );
+            }
             Overlay::Fetch(d) => prop_assert!(
                 d.selected < d.rows(),
                 "fetch dialog row {} of {} is selected\n{}",

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use bstr::{BStr, BString, ByteSlice as _};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 
 use super::doc::{Depth, Row, Section, Source};
 use super::input::Target;
@@ -22,7 +23,7 @@ use crate::git::commit::FileTexts;
 use crate::git::diff::FileDiff;
 use crate::git::ops::{self, ApplyMode, ResetMode};
 use crate::git::rebase::{self, Action, Outcome, RepoState};
-use crate::git::refs::Refs;
+use crate::git::refs::{Branch, Refs, RemoteBranch};
 use crate::ui::textarea::TextArea;
 use crate::util::{fs_path, os_str};
 
@@ -232,6 +233,13 @@ pub enum Cmd {
     PlanMove(bool),
     PlanStart,
     PlanCancel,
+
+    /// Open a menu of these actions. Chosen from another menu, it opens
+    /// beside that one as a submenu (`Menu::submenu`).
+    Submenu {
+        title: String,
+        items: Vec<ActionDef>,
+    },
 }
 
 impl Cmd {
@@ -329,7 +337,7 @@ pub enum Via {
     Comma,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionDef {
     pub key: Option<Key>,
     pub label: String,
@@ -410,6 +418,28 @@ pub struct Menu {
     /// pressing a key there doesn't run anything, because the same key
     /// can mean different things after `.` and after `,`.
     pub help: bool,
+    /// Whether this is a submenu of the menu under it in
+    /// `App::overlays`. It is drawn beside that menu's selected item,
+    /// which opened it, and choosing something in it closes both.
+    pub submenu: bool,
+    /// Where the menu was last drawn.
+    pub area: Rect,
+}
+
+impl Menu {
+    pub fn new(title: Option<String>, items: Vec<ActionDef>) -> Menu {
+        Menu {
+            title,
+            items,
+            selected: 0,
+            anchor: None,
+            scroll: 0,
+            preview: None,
+            help: false,
+            submenu: false,
+            area: Rect::default(),
+        }
+    }
 }
 
 pub enum Purpose {
@@ -975,6 +1005,9 @@ impl App {
                 Cmd::NewBranch(id.to_string().into()),
             ),
             act(Some(Key::ch('T')), "New tag here…", Cmd::NewTag(id)),
+        ];
+        v.extend(self.branches_action(id));
+        v.extend([
             act(
                 Some(Key::ch('c')),
                 "Check out this commit",
@@ -982,7 +1015,7 @@ impl App {
             ),
             act(Some(Key::ch('C')), "Cherry-pick", Cmd::CherryPick(id)),
             act(Some(Key::ch('V')), "Revert", Cmd::Revert(id)),
-        ];
+        ]);
         v.extend(fast_forward);
         v.extend([
             act(
@@ -1227,7 +1260,6 @@ impl App {
             return Vec::new();
         };
         let refs = &self.refs;
-        let current = refs.head_branch.clone();
         match row {
             SideRow::Header { key, .. } => vec![
                 act(
@@ -1253,102 +1285,8 @@ impl App {
                 )
                 .enabled(refs.remotes[..refs.configured_remotes].contains(r)),
             ],
-            SideRow::Branch(i) => {
-                let b = &refs.branches[*i];
-                let is_current = b.is_head;
-                let name = b.name.clone();
-                let mut v = vec![
-                    act(Some(Key::ch(' ')), "Check out", Cmd::Checkout(name.clone()))
-                        .hint()
-                        .enabled(!is_current),
-                    act(
-                        Some(Key::ch('n')),
-                        "New branch from here…",
-                        Cmd::NewBranch(name.clone()),
-                    )
-                    .hint(),
-                    act(
-                        Some(Key::ch('R')),
-                        "Rename…",
-                        Cmd::RenameBranch(name.clone()),
-                    ),
-                    act(
-                        Some(Key::ch('d')),
-                        "Delete",
-                        Cmd::DeleteBranch(name.clone(), false),
-                    )
-                    .hint()
-                    .enabled(!is_current),
-                    act(
-                        Some(Key::ch('D')),
-                        "Force delete",
-                        Cmd::DeleteBranch(name.clone(), true),
-                    )
-                    .enabled(!is_current),
-                    act(
-                        Some(Key::ch('u')),
-                        "Set upstream…",
-                        Cmd::SetUpstream(name.clone()),
-                    ),
-                    // The checked out branch always shows, so it can't be
-                    // hidden. If it was hidden before it was checked out,
-                    // it can still be shown again.
-                    self.hide_action(b.refname())
-                        .enabled(!is_current || self.hidden.refs.contains(&b.refname())),
-                ];
-                if let Some(cur) = &current
-                    && !is_current
-                {
-                    v.push(act(
-                        Some(Key::ch('M')),
-                        format!("Merge into {cur}"),
-                        Cmd::Merge(name.clone()),
-                    ));
-                    v.push(act(
-                        Some(Key::ch('r')),
-                        format!("Rebase {cur} onto this"),
-                        Cmd::RebaseOnto(name),
-                    ));
-                }
-                v
-            }
-            SideRow::RemoteBranch(i) => {
-                let rb = &refs.remote_branches[*i];
-                let full = rb.full_name();
-                let mut v = vec![
-                    act(
-                        Some(Key::ch(' ')),
-                        "Check out",
-                        Cmd::CheckoutRemote(rb.remote.clone(), rb.name.clone()),
-                    )
-                    .hint(),
-                    act(
-                        Some(Key::ch('n')),
-                        "New branch from here…",
-                        Cmd::NewBranch(full.clone()),
-                    )
-                    .hint(),
-                    act(
-                        Some(Key::ch('d')),
-                        "Delete on remote",
-                        Cmd::DeleteRemoteBranch(rb.remote.clone(), rb.name.clone()),
-                    ),
-                    self.hide_action(rb.refname()),
-                ];
-                if let Some(cur) = &current {
-                    v.push(act(
-                        Some(Key::ch('M')),
-                        format!("Merge into {cur}"),
-                        Cmd::Merge(full.clone()),
-                    ));
-                    v.push(act(
-                        Some(Key::ch('r')),
-                        format!("Rebase {cur} onto this"),
-                        Cmd::RebaseOnto(full),
-                    ));
-                }
-                v
-            }
+            SideRow::Branch(i) => self.branch_actions(&refs.branches[*i]),
+            SideRow::RemoteBranch(i) => self.remote_branch_actions(&refs.remote_branches[*i]),
             SideRow::Tag(i) => {
                 let t = &refs.tags[*i];
                 vec![
@@ -1377,6 +1315,148 @@ impl App {
             }
             SideRow::Empty(_) => Vec::new(),
         }
+    }
+
+    /// The actions on a local branch, in the sidebar and in its submenu in
+    /// the history.
+    fn branch_actions(&self, b: &Branch) -> Vec<ActionDef> {
+        let is_current = b.is_head;
+        let name = b.name.clone();
+        let mut v = vec![
+            act(Some(Key::ch(' ')), "Check out", Cmd::Checkout(name.clone()))
+                .hint()
+                .enabled(!is_current),
+            act(
+                Some(Key::ch('n')),
+                "New branch from here…",
+                Cmd::NewBranch(name.clone()),
+            )
+            .hint(),
+            act(
+                Some(Key::ch('R')),
+                "Rename…",
+                Cmd::RenameBranch(name.clone()),
+            ),
+            act(
+                Some(Key::ch('d')),
+                "Delete",
+                Cmd::DeleteBranch(name.clone(), false),
+            )
+            .hint()
+            .enabled(!is_current),
+            act(
+                Some(Key::ch('D')),
+                "Force delete",
+                Cmd::DeleteBranch(name.clone(), true),
+            )
+            .enabled(!is_current),
+            act(
+                Some(Key::ch('u')),
+                "Set upstream…",
+                Cmd::SetUpstream(name.clone()),
+            ),
+            // The checked out branch always shows, so it can't be
+            // hidden. If it was hidden before it was checked out,
+            // it can still be shown again.
+            self.hide_action(b.refname())
+                .enabled(!is_current || self.hidden.refs.contains(&b.refname())),
+        ];
+        if let Some(cur) = &self.refs.head_branch
+            && !is_current
+        {
+            v.push(act(
+                Some(Key::ch('M')),
+                format!("Merge into {cur}"),
+                Cmd::Merge(name.clone()),
+            ));
+            v.push(act(
+                Some(Key::ch('r')),
+                format!("Rebase {cur} onto this"),
+                Cmd::RebaseOnto(name),
+            ));
+        }
+        v
+    }
+
+    /// The actions on a remote branch, in the sidebar and in its submenu
+    /// in the history.
+    fn remote_branch_actions(&self, rb: &RemoteBranch) -> Vec<ActionDef> {
+        let full = rb.full_name();
+        let mut v = vec![
+            act(
+                Some(Key::ch(' ')),
+                "Check out",
+                Cmd::CheckoutRemote(rb.remote.clone(), rb.name.clone()),
+            )
+            .hint(),
+            act(
+                Some(Key::ch('n')),
+                "New branch from here…",
+                Cmd::NewBranch(full.clone()),
+            )
+            .hint(),
+            act(
+                Some(Key::ch('d')),
+                "Delete on remote",
+                Cmd::DeleteRemoteBranch(rb.remote.clone(), rb.name.clone()),
+            ),
+            self.hide_action(rb.refname()),
+        ];
+        if let Some(cur) = &self.refs.head_branch {
+            v.push(act(
+                Some(Key::ch('M')),
+                format!("Merge into {cur}"),
+                Cmd::Merge(full.clone()),
+            ));
+            v.push(act(
+                Some(Key::ch('r')),
+                format!("Rebase {cur} onto this"),
+                Cmd::RebaseOnto(full),
+            ));
+        }
+        v
+    }
+
+    /// The submenu for the branches whose head is the commit `id`, if
+    /// there are any. With one, it holds that branch's actions. With more,
+    /// it holds a submenu for each of them, local branches first.
+    fn branches_action(&self, id: ObjectId) -> Option<ActionDef> {
+        let refs = &self.refs;
+        let mut subs: Vec<(String, String, Vec<ActionDef>)> = Vec::new();
+        for b in refs.branches.iter().filter(|b| b.target == id) {
+            let name = b.name.to_string();
+            subs.push((format!("Branch {name}"), name, self.branch_actions(b)));
+        }
+        for rb in refs.remote_branches.iter().filter(|rb| rb.target == id) {
+            let name = rb.full_name().to_string();
+            subs.push((
+                format!("Remote branch {name}"),
+                name,
+                self.remote_branch_actions(rb),
+            ));
+        }
+        let key = Some(Key::ch('B'));
+        if subs.len() > 1 {
+            let items = subs
+                .into_iter()
+                .enumerate()
+                .map(|(i, (_, name, items))| {
+                    // The first nine get the keys 1 to 9.
+                    let key = char::from_digit(i as u32 + 1, 10).map(Key::ch);
+                    act(key, name.clone(), Cmd::Submenu { title: name, items })
+                })
+                .collect();
+            return Some(act(
+                key,
+                "Branches",
+                Cmd::Submenu {
+                    title: "Branches".into(),
+                    items,
+                },
+            ));
+        }
+        let (label, title, items) = subs.pop()?;
+        Some(act(key, label, Cmd::Submenu { title, items }))
     }
 
     /// Hide the branch with this full name from the history, or show it
@@ -1552,13 +1632,8 @@ impl App {
             Cmd::Help => {
                 let items: Vec<ActionDef> = self.all_actions();
                 self.overlays.push(Overlay::Menu(Menu {
-                    title: Some("Keyboard shortcuts".into()),
-                    items,
-                    selected: 0,
-                    anchor: None,
-                    scroll: 0,
-                    preview: None,
                     help: true,
+                    ..Menu::new(Some("Keyboard shortcuts".into()), items)
                 }));
             }
             Cmd::Palette => {
@@ -1569,17 +1644,13 @@ impl App {
             }
             Cmd::CommandLog => self.overlays.push(Overlay::Log { scroll: usize::MAX }),
             Cmd::ContextMenu => self.open_context_menu(None),
+            // A submenu chosen from a menu opens beside it
+            // (`open_submenu`). From anywhere else, such as the palette, it
+            // opens on its own.
+            Cmd::Submenu { title, items } => self.open_menu(&title, items, None),
             Cmd::RepoMenu => {
                 let items = self.repo_actions();
-                self.overlays.push(Overlay::Menu(Menu {
-                    title: Some("Git".into()),
-                    items,
-                    selected: 0,
-                    anchor: None,
-                    scroll: 0,
-                    preview: None,
-                    help: false,
-                }));
+                self.overlays.push(Overlay::Menu(Menu::new(Some("Git".into()), items)));
             }
             Cmd::ToggleSidebar => {
                 self.sidebar_visible = Some(!self.sidebar_shown());
@@ -1596,13 +1667,9 @@ impl App {
                 let items: Vec<ActionDef> = crate::theme::Theme::list().map(|(id, name)| act(None, name, Cmd::SetTheme(id))).collect();
                 let selected = items.iter().position(|a| a.cmd == Cmd::SetTheme(current)).unwrap_or(0);
                 self.overlays.push(Overlay::Menu(Menu {
-                    title: Some("Theme".into()),
-                    items,
                     selected,
-                    anchor: None,
-                    scroll: 0,
                     preview: Some(Cmd::RevertTheme),
-                    help: false,
+                    ..Menu::new(Some("Theme".into()), items)
                 }));
             }
             Cmd::SetTheme(id) => self.change_config(|c| c.theme = id.to_string()),
@@ -2135,13 +2202,8 @@ impl App {
             button.unwrap_or(self.mouse)
         });
         self.overlays.push(Overlay::Menu(Menu {
-            title: Some(title.to_string()),
-            items,
-            selected: 0,
             anchor,
-            scroll: 0,
-            preview: None,
-            help: false,
+            ..Menu::new(Some(title.to_string()), items)
         }));
     }
 
@@ -2180,13 +2242,8 @@ impl App {
             )
         });
         self.overlays.push(Overlay::Menu(Menu {
-            title: None,
-            items,
-            selected: 0,
             anchor: Some(anchor),
-            scroll: 0,
-            preview: None,
-            help: false,
+            ..Menu::new(None, items)
         }));
     }
 

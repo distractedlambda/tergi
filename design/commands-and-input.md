@@ -137,6 +137,27 @@ A menu can preview its items. The theme menu sets `preview` to
 menu without choosing runs `RevertTheme`, which puts the saved theme
 back.
 
+A menu item can open a submenu. Its command is `Cmd::Submenu`, which
+holds the submenu's title and items, and it is drawn with a `▸` after
+its key. Choosing it, by its key, Enter, `l`, the right arrow or a click,
+pushes the submenu on top of the menu, which stays open under it, with
+`Menu::submenu` set. The submenu is drawn beside the item that opened
+it, to the right of the menu if it fits there and to the left
+otherwise, so a menu has to have been drawn once (`Menu::area`) before
+a submenu of it is placed well. Esc, `h` or the left arrow closes only
+the submenu. Choosing anything else in it closes it and the menus it
+is a submenu of (`close_menus`) before the command runs. The history
+uses submenus for the branches at the selected commit
+(`branches_action`): one branch gets one submenu with the same actions
+as its row in the sidebar, and several get a `Branches` submenu with
+one submenu for each. Run from anywhere else, such as the palette,
+`Cmd::Submenu` opens an ordinary menu.
+
+Only the top menu records hits, as for any other overlay. A click that
+misses it, but lands on a menu that it is a submenu of, closes the
+submenus above that one and chooses the item under the click there
+(`click_outside_menu`). A click outside all of them closes them all.
+
 An input box always ends with `submit_input` or `cancel_input`.
 Cancelling the message for a reword or squash in the planner turns the
 row back into a pick.
@@ -235,6 +256,8 @@ above:
   `moving_by_lines_opens_folded_files`, for the levels.
 - `right_click_selects_without_activating` and
   `right_click_in_the_planner_opens_one_menu`.
+- `a_branch_at_a_commit_has_a_submenu` and
+  `several_branches_at_a_commit_have_a_submenu_each`, for submenus.
 - `the_theme_menu_previews_themes` and
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at
@@ -247,8 +270,8 @@ above:
 and right clicks on random entries in `App::hits`, drags, scrolls,
 pastes and resizes, and runs random commands from the palette. It
 checks that only the top dialog's targets are left in `App::hits` while
-a dialog is open, and that menus and the palette select an item that
-exists.
+a dialog is open, that menus and the palette select an item that
+exists, and that a submenu is always on top of a menu.
 
 ## Known gaps
 

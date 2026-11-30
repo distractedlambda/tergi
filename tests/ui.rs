@@ -15,7 +15,7 @@ use ratatui::style::Color;
 use bstr::BString;
 use common::Scratch;
 use common::ui::Ui;
-use tergi::app::cmd::{Cmd, Context, Overlay, SideKey, SideRow, Unit};
+use tergi::app::cmd::{Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
 use tergi::app::input::{SCROLL_LOCK, Target};
 use tergi::app::planner::PlanAction;
@@ -377,6 +377,138 @@ fn right_click_in_the_planner_opens_one_menu() {
     ui.click(MouseButton::Right, action);
     assert_eq!(ui.app.overlays.len(), 1);
     assert_eq!(ui.app.planner.as_ref().map(|p| p.selected), Some(1));
+}
+
+/// The top menu.
+fn top_menu(ui: &Ui) -> &Menu {
+    match ui.app.overlays.last() {
+        Some(Overlay::Menu(m)) => m,
+        _ => panic!("no menu is open\n{}", ui.screen()),
+    }
+}
+
+fn menu_labels(ui: &Ui) -> Vec<&str> {
+    top_menu(ui)
+        .items
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect()
+}
+
+/// Two commits, so that only the newer one is a branch's head.
+fn two_commits() -> Scratch {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("First");
+    s.write("a.txt", "b\n");
+    s.commit_all("Second");
+    s
+}
+
+#[test]
+fn a_branch_at_a_commit_has_a_submenu() {
+    let s = two_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(2);
+    ui.key(KeyCode::Char('.'));
+    assert!(!menu_labels(&ui).iter().any(|l| l.contains("ranch main")));
+    ui.key(KeyCode::Esc);
+
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('.'));
+    assert!(menu_labels(&ui).contains(&"Branch main"));
+    assert!(ui.screen().contains("B ▸"));
+    ui.key(KeyCode::Char('B'));
+    // The submenu opens on top of the menu, which stays open.
+    assert_eq!(ui.app.overlays.len(), 2);
+    assert!(top_menu(&ui).submenu);
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("main"));
+    assert!(menu_labels(&ui).contains(&"Rename…"));
+    // Esc and h go back to the menu, and l opens the submenu again.
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.overlays.len(), 1);
+    ui.key(KeyCode::Char('l'));
+    assert_eq!(ui.app.overlays.len(), 2);
+    ui.key(KeyCode::Char('h'));
+    assert_eq!(ui.app.overlays.len(), 1);
+    ui.key(KeyCode::Right);
+    assert_eq!(ui.app.overlays.len(), 2);
+    // Choosing an action closes both menus.
+    ui.key(KeyCode::Char('R'));
+    assert_eq!(ui.app.overlays.len(), 1);
+    assert!(matches!(ui.app.overlays.last(), Some(Overlay::Input(_))));
+}
+
+#[test]
+fn several_branches_at_a_commit_have_a_submenu_each() {
+    let s = two_commits();
+    s.sh(&["branch", "feature"]);
+    s.sh(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.wait("the refs", |u| u.app.refs.remote_branches.len() == 1);
+    ui.select_commit(1);
+
+    ui.key(KeyCode::Char('.'));
+    ui.key(KeyCode::Char('B'));
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("Branches"));
+    assert_eq!(menu_labels(&ui), ["feature", "main", "origin/main"]);
+    ui.key(KeyCode::Char('3'));
+    assert_eq!(ui.app.overlays.len(), 3);
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("origin/main"));
+    assert!(menu_labels(&ui).contains(&"Delete on remote"));
+    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Esc);
+    assert!(ui.app.overlays.is_empty());
+
+    // With the mouse, each submenu opens beside the item that opened it.
+    let row = ui.find_hit(|t| *t == Target::HistoryRow(1));
+    ui.click(MouseButton::Right, row);
+    let click_item = |ui: &mut Ui, label: &str| {
+        let i = menu_labels(ui)
+            .iter()
+            .position(|l| *l == label)
+            .expect("the item");
+        let r = ui.find_hit(|t| *t == Target::MenuItem(i));
+        ui.click(MouseButton::Left, r);
+        r
+    };
+    let item = click_item(&mut ui, "Branches");
+    assert_eq!(ui.app.overlays.len(), 2);
+    let sub = top_menu(&ui).area;
+    assert!(sub.x == item.right() + 1 || sub.right() == item.x - 1);
+    assert_eq!(sub.y + 1, item.y);
+    click_item(&mut ui, "main");
+    assert_eq!(ui.app.overlays.len(), 3);
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("main"));
+    // A click on the first menu closes the submenus, and chooses the item
+    // it is on.
+    let Some(Overlay::Menu(root)) = ui.app.overlays.first() else {
+        panic!("no menu");
+    };
+    let (x, y) = (root.area.x + 2, item.y);
+    ui.click(MouseButton::Left, Rect::new(x, y, 1, 1));
+    assert_eq!(ui.app.overlays.len(), 2);
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("Branches"));
+    // A click outside all of them closes them all.
+    ui.click(MouseButton::Left, Rect::new(0, 35, 1, 1));
+    assert!(ui.app.overlays.is_empty());
+
+    // An action in a submenu runs.
+    ui.key(KeyCode::Char('.'));
+    ui.key(KeyCode::Char('B'));
+    ui.key(KeyCode::Char('1'));
+    ui.key(KeyCode::Char(' '));
+    assert!(ui.app.overlays.is_empty());
+    ui.wait("feature to be checked out", |u| {
+        u.app
+            .refs
+            .head_branch
+            .as_ref()
+            .is_some_and(|b| b == "feature")
+    });
 }
 
 #[test]
