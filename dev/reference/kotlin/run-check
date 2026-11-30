@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs Compare.kt, which the Containerfile builds, with the compiler's jars.
+# Usage: run-check compare <work> | run-check generate <dir> <cases> <seed>
+exec java -Xss1g -cp '/opt/compare.jar:/opt/kotlinc/lib/*' CompareKt "$@"

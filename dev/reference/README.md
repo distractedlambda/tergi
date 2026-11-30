@@ -58,6 +58,11 @@ that each check runs in a minute or two once its image is built.
   contextual keywords, such as `var`, `record` and `yield`, are
   keywords.
 - `javascript`: acorn on the files of a few popular npm packages.
+- `kotlin`: the lexer and parser of the Kotlin 2.4.21 compiler on
+  random texts and the Kotlin files of the compiler's repository and
+  of a few libraries, such as kotlinx.coroutines, Ktor and OkHttp. It
+  also checks where soft keywords, such as `data`, `get` and `by`, are
+  keywords.
 - `llvm`: LLLexer from LLVM 23.1.6 on the `.ll` files in LLVM's
   tests.
 - `lua`: the lexer and parser of Lua 5.5.1, built with hooks that

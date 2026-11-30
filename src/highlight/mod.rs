@@ -21,6 +21,7 @@ mod groovy;
 mod java;
 mod javascript;
 mod json;
+mod kotlin;
 mod llvm;
 mod lua;
 mod markdown;
@@ -130,6 +131,7 @@ pub enum Language {
     Java,
     JavaScript,
     Json,
+    Kotlin,
     LlvmIr,
     Lua,
     Markdown,
@@ -230,6 +232,8 @@ impl Language {
             "json" | "jsonc" | "jsonl" | "ndjson" | "geojson" | "ipynb" | "webmanifest" => {
                 Some(Language::Json)
             }
+            // Scripts, such as `build.gradle.kts`, are Kotlin too.
+            "kt" | "kts" => Some(Language::Kotlin),
             "ll" => Some(Language::LlvmIr),
             // LuaRocks describes packages in Lua.
             "lua" | "rockspec" => Some(Language::Lua),
@@ -297,6 +301,9 @@ impl Language {
             "java" => return Some(Language::Java),
             // Such as `#!/usr/bin/env -S emacs --script`.
             "emacs" => return Some(Language::EmacsLisp),
+            // `kotlin` runs scripts such as `x.main.kts`, and kscript
+            // runs Kotlin scripts too.
+            "kotlin" | "kotlinc" | "kotlinc-jvm" | "kscript" => return Some(Language::Kotlin),
             "node" | "nodejs" => return Some(Language::JavaScript),
             "swift" => return Some(Language::Swift),
             // Deno runs JavaScript too, which the TypeScript lexer reads
@@ -353,6 +360,7 @@ impl Language {
                 javascript::lex(text, self, &mut out);
             }
             Language::Json => json::lex(text, &mut out),
+            Language::Kotlin => kotlin::lex(text, &mut out),
             Language::LlvmIr => llvm::lex(text, &mut out),
             Language::Lua => lua::lex(text, &mut out),
             Language::Markdown => markdown::lex(text, &mut out),
@@ -580,6 +588,7 @@ mod tests {
         "a.hh.js",
         "a.ts",
         "a.json",
+        "a.kt",
         "a.ll",
         "a.lua",
         "a.md",
@@ -719,6 +728,27 @@ mod tests {
         pieces.extend([
             "\"$a.b", "${", "/a/", "$/", "/$", "$$", "'''", "\\/", "x /", "in ", " as ", "def ",
             "val ", "trait ", "?.", "*.", ".&", ".@", "?[", "!in ", "1G", "class: ",
+        ]);
+        // Pieces of Kotlin, such as templates, raw strings, labels and
+        // soft keywords.
+        pieces.extend([
+            "${",
+            "$$\"",
+            "\"\"\"",
+            "/*",
+            "loop@ ",
+            "return@",
+            "@file:",
+            "data class ",
+            "val x: Int get() ",
+            "private set",
+            " by ",
+            "constructor(",
+            "context(",
+            "?.",
+            "!in ",
+            "`a b`",
+            "1uL",
         ]);
         // Pieces of HipHop.js, such as statements, their JavaScript
         // blocks and `${`.
@@ -1081,7 +1111,10 @@ mod tests {
         assert_eq!(Language::for_path("hh.js"), Some(Language::JavaScript));
         assert_eq!(Language::for_path("a/b.groovy"), Some(Language::Groovy));
         assert_eq!(Language::for_path("build.gradle"), Some(Language::Groovy));
-        assert_eq!(Language::for_path("build.gradle.kts"), None);
+        assert_eq!(
+            Language::for_path("build.gradle.kts"),
+            Some(Language::Kotlin)
+        );
         assert_eq!(Language::for_path("x/Jenkinsfile"), Some(Language::Groovy));
         assert_eq!(
             Language::for_path("Jenkinsfile.release"),
@@ -1096,6 +1129,11 @@ mod tests {
         assert_eq!(
             Language::for_path("src/module-info.java"),
             Some(Language::Java)
+        );
+        assert_eq!(Language::for_path("a/B.kt"), Some(Language::Kotlin));
+        assert_eq!(
+            Language::for_path("x/build.gradle.kts"),
+            Some(Language::Kotlin)
         );
         assert_eq!(Language::for_path("a.ts"), Some(Language::TypeScript));
         assert_eq!(
@@ -1210,6 +1248,9 @@ mod tests {
             ("#!/opt/groovy/bin/groovy -cp lib", Some(Language::Groovy)),
             ("#!/usr/bin/java --source 25", Some(Language::Java)),
             ("#!/usr/bin/env -S java --source 25", Some(Language::Java)),
+            ("#!/usr/bin/env kotlin", Some(Language::Kotlin)),
+            ("#!/usr/bin/env -S kotlinc -script", Some(Language::Kotlin)),
+            ("#!/usr/bin/env kscript", Some(Language::Kotlin)),
             ("#!/usr/bin/env ts-node", Some(Language::TypeScript)),
             ("#!/usr/bin/env -S npx tsx", None),
             (
@@ -1489,7 +1530,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 29] = [
+    const LANGUAGES: [Language; 30] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1502,6 +1543,7 @@ mod reference {
         Language::Java,
         Language::JavaScript,
         Language::Json,
+        Language::Kotlin,
         Language::LlvmIr,
         Language::Lua,
         Language::Markdown,

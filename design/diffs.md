@@ -447,7 +447,7 @@ in the background, in a worker that `Highlighter::new` returns.
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
 `cmake.rs` for CMake, `groovy.rs` for Groovy, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
-JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
+JSON, `kotlin.rs` for Kotlin, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
@@ -528,7 +528,7 @@ spans are cut at the end of the diff's line.
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
-line that runs Python, a shell in the sh family, Node, Groovy, Java,
+line that runs Python, a shell in the sh family, Node, Groovy, Java, Kotlin,
 Racket or Emacs.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
@@ -1386,6 +1386,103 @@ isn't a space, a bracket or a quote is one plain word, so `truex` and
 `01` aren't partly colored. That includes the extra values of JSON5,
 such as `NaN` and `0x1F`.
 
+### Kotlin
+
+`kotlin.rs` follows the lexer of the Kotlin 2.4.21 compiler,
+`Kotlin.flex`, and its parser, `KotlinParsing` and
+`KotlinExpressionParsing`, for the soft keywords. Files ending in
+`.kt` and `.kts` are Kotlin, so Gradle's `build.gradle.kts` is too. So
+are scripts whose `#!` line runs `kotlin`, `kotlinc` or `kscript`, and
+Markdown code blocks marked `kotlin`, `kt` or `kts`.
+
+Comments start with `//`, or go from `/*` to `*/`, and block comments
+nest, so `/* a /* b */ c */` is one comment. One without its end runs
+on to the end of the text. A `#!` line at the very start is a comment
+too, but only when a line break follows it. The lexer checks that the
+line starts the text through `zzCurrentPos`, which JFlex moves to the
+end of the text when the line runs on to it. The compiler reads `\r`
+as a line break, as it reads files with their line breaks turned into
+`\n`, and so do we.
+
+A string between single `"`s ends with its line. A raw string starts
+with `"""`, has no escapes, and ends at the last three quotes of the
+next run of three or more. Templates work in both. A `$` and a name, as
+in `$x` or `` $`a b` ``, puts the name in the string, and `${` starts
+an expression that `}` ends, which can hold strings of its own and go
+on over lines. The lexer keeps a stack of states for that, and so do
+we. After `$$"` or `$$"""`, which Kotlin 2.1 added, it takes that many `$`s to
+start a template, and the ones before them are text, so in `$$"$$$x"`
+the first `$` is text. The `$`, `${` and `}` of a template get the
+punctuation color, and the code in it is lexed like the rest of the
+file. The `$`s before a string get the string color. Escapes such as
+`\n`, `\$` and `\u00e9` get the escape color, in strings and in
+character literals. The lexer reads a backslash and any character after
+it as an escape, and the compiler rejects those it doesn't know later,
+so `\q` gets the string color. A character literal ends with its line,
+and the lexer reads up to the next `'` as one, so `'ab'` is one token.
+
+Numbers follow `INTEGER_LITERAL` and `DOUBLE_LITERAL`, as the longest
+that matches. A float needs a digit after its point, so `1.foo` is `1`,
+`.` and `foo`, and `1..2` is a range. `1e` is one number, since the
+exponent's digits may be missing, and so is `.5`, even in `x.5`.
+Integers can end with `u`, `L` or both, as in `1uL`, and floats with
+`f`. Names are made of letters, digits and `_`, which are Unicode's L
+and Nd, as JFlex's `[:letter:]` and `[:digit:]` are, or anything but a
+line break between backquotes. A `$` and a name outside of a string is
+a name too, which old versions of Kotlin used for backing fields. A
+backquote without its pair puts the lexer in a state of its own, which
+reads code as the first state does and never ends, so a `}` after it
+doesn't end the template it's in.
+
+The hard keywords, such as `fun`, `val` and `when`, get the keyword
+color, and so do `!in`, `!is` and `as?`. `true`, `false` and `null` get
+the constant color. Brackets, `.`, `,`, `;`, `:` and `::` get the
+punctuation color, and the other symbols the operator color. The parser
+joins `?` and `.`, or `?` and `:`, where they touch, into `?.` and
+`?:`, and then both get the operator color, but in a receiver type, as
+in `fun A?.f()`, the `.` is punctuation. The `@` of an annotation, its
+use-site target with its `:`, and its name get the attribute color, as
+in `@file:JvmName` or `@a.b.C`. A label and its `@` get the lifetime
+color, which Rust's labels get too, as in `loop@` and `break@loop`.
+
+Most of Kotlin's keywords are soft: `data`, `get`, `by`, `constructor`
+and 46 others are names to the lexer, and the parser turns a name
+into a keyword where it reads it as one. It does that as it goes, even
+while it looks ahead, and when it backs up to try another way, the
+keyword stays until some later step reads the word as a name again.
+So whether a word ends up a keyword depends on the order in which the
+parser tries things, which the tokens around it don't tell. `Parser`
+follows the compiler's parser step by step instead, as a port that
+builds no tree. It keeps the type of each token in an array that it
+changes as the compiler's `PsiBuilder` does, and it backs up the same
+way. It records which tokens belong to the head of an annotation or to
+a label, and drops those records when it backs up past them, as the
+compiler drops the tree it built. The parser's rules put modifiers
+such as `override` and `vararg` before declarations, parameters and
+type parameters, `in` and `out` in type arguments, `suspend` and
+`dynamic` in types, `get`, `set` and `field` after a property, `by`
+after a property's type or a supertype, `where`, `constructor`, `init`,
+`catch`, `finally`, `import`, `context` and the use-site targets of
+annotations. Everywhere else, such as in `x.data`, `fun f(data: Int)`
+or `a by b`, the words are names.
+
+The compiler parses a `.kt` file as a list of declarations and a
+`.kts` file as a script, whose top level holds statements too. The
+lexer doesn't know which it has, so it reads every file as a script,
+which reads a valid file's declarations the same way. The one
+difference we know of is context receivers, as in
+`context(A) fun f()`. The parser reports them as a failed list of
+context parameters, since they are types, and a script's top level
+gives up on such a list and reads it as a call. There we only give up
+on a list that doesn't end at its `)`, as a call such as
+`context(C::class) { }` doesn't. A script stops at a `}` that closes
+nothing, and the compiler reads the rest as errors. We go on after it,
+so that a stray `}` in code that is being edited leaves the rest of the
+file its colors. The parser gives up when the code nests more than a
+thousand levels deep, or after many more steps than the file has
+tokens, so that no text can make it slow or run out of stack. The
+words after that point are names.
+
 ### Zig
 
 `zig.rs` follows the tokenizer in Zig's standard library,
@@ -2160,7 +2257,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
 Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -2569,6 +2666,24 @@ leave that column blank.
   TypeScript's own words is a keyword exactly where the parser reads it
   as one. The lexer agrees on all of the files, and on all of the
   127,160 words.
+- `src/highlight/kotlin.rs` has examples for each kind of Kotlin
+  token, such as nested templates, raw strings, multi-dollar strings,
+  numbers, annotations and labels, and for the soft keywords where
+  they're keywords and where they're names. `dev/reference/kotlin`
+  reads the 76,179 `.kt` and `.kts` files of the Kotlin 2.4.21
+  repository, kotlinx.coroutines, kotlinx.serialization, Ktor,
+  Exposed, Arrow, Koin, SQLDelight, OkHttp and detekt with the lexer
+  of the Kotlin 2.4.21 compiler, and parses them with
+  `KotlinLightParser`, the parser the compiler builds its light tree
+  with. It checks the color of each byte, escapes included, and where
+  each identifier starts and ends. On the 55,724 files that parse
+  without errors, that checks each soft keyword against the type of
+  its leaf in the tree, about 960,000 of them. The compiler's tests
+  hold many files with errors on purpose, and for those, and for random
+  texts, it only checks what the lexer decides. The lexer agrees on all
+  of the files and on 100,000 random texts with seed 11. When we added
+  the check, 21 files differed: the context receivers that a script
+  gives up on, and `#!` lines without a line break after them.
 - `src/highlight/swift.rs` has examples for each kind of Swift token,
   such as raw strings, interpolations, regex literals and numbers, and
   for the words that are only keywords in some places.
@@ -2658,7 +2773,7 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
+- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
@@ -2703,6 +2818,13 @@ leave that column blank.
   and a `\u000a` doesn't end a `//` comment. In a string, `\u0022`
   stands for a quote and ends the string, but the lexer reads it as an
   escape.
+- The Kotlin lexer reads every file as a script, but keeps a context
+  parameter list at the top level that ends at its `)`, which a
+  script gives up on when the parser can't read it. So in a `.kts`
+  file, `context(A) fun f() {}` has a keyword where the compiler reads
+  a call. In code nested more than 1,000 levels deep, or code that
+  takes the parser many more steps than it has tokens, the soft
+  keywords after that point are names.
 - The frontmatter of a cargo script, which is still unstable in Rust,
   is lexed as Rust code.
 - In Markdown, named entities such as `&foo;` get the escape color

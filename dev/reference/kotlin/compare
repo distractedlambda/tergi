@@ -1,0 +1,4 @@
+#!/bin/sh
+# Compares tergi's tokens with the Kotlin compiler's. The work is done by
+# Compare.kt, which the Containerfile builds. Usage: compare <work>
+exec "$(dirname "$0")/run-check" compare "$1"

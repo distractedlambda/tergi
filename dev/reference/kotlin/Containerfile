@@ -1,0 +1,44 @@
+# The Kotlin compiler 2.4.21, whose lexer and parser src/highlight/kotlin.rs
+# is checked against, in a small program that checks tergi's colors, and
+# the Kotlin files of the compiler's own repository and of a few popular
+# libraries to check them on. The JDK image has no curl, so a Debian image
+# downloads them.
+FROM docker.io/library/debian:trixie-slim AS download
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    curl -fsSL -o /tmp/kotlin.zip \
+        https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip; \
+    echo "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd  /tmp/kotlin.zip" \
+        | sha256sum -c -; \
+    unzip -q /tmp/kotlin.zip -d /opt; \
+    rm /tmp/kotlin.zip
+
+# The projects in corpus.txt, each at a release, with the sums of GitHub's
+# archives. The compiler's repository holds about 67,000 Kotlin files,
+# most of them tests of the compiler, which use the language in every
+# way, and many of them have errors on purpose.
+COPY corpus.txt /tmp/corpus.txt
+RUN set -eu; \
+    mkdir /opt/corpus; \
+    while read -r sum repo tag; do \
+        name=$(basename "$repo"); \
+        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
+        mkdir "/opt/corpus/$name"; \
+        tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 \
+            --wildcards '*.kt' '*.kts'; \
+        rm /tmp/p.tar.gz; \
+    done < /tmp/corpus.txt
+
+FROM docker.io/library/eclipse-temurin:25.0.5_8-jdk
+
+COPY --from=download /opt/kotlinc /opt/kotlinc
+COPY --from=download /opt/corpus /opt/corpus
+
+COPY Compare.kt /src/Compare.kt
+RUN /opt/kotlinc/bin/kotlinc -nowarn -cp /opt/kotlinc/lib/kotlin-compiler.jar \
+        -d /opt/compare.jar /src/Compare.kt

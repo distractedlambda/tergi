@@ -45,6 +45,7 @@ fn for_info(info: &str) -> Option<Language> {
         .to_ascii_lowercase();
     match word.as_str() {
         "javascript" => Some(Language::JavaScript),
+        "kotlin" => Some(Language::Kotlin),
         "hiphop" => Some(Language::HipHop),
         "typescript" => Some(Language::TypeScript),
         "verilog" => Some(Language::Verilog),
@@ -1941,6 +1942,10 @@ Setext
             assert_eq!(kinds_of(&text, Keyword), ["SIGNAL"]);
         }
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
+        for lang in ["kotlin", "kt", "kts"] {
+            let text = format!("```{lang}\ndata class A(val x: Int)\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["data", "class", "val"]);
+        }
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),
             ["var", "get"]
