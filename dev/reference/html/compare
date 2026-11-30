@@ -1,0 +1,4 @@
+#!/bin/sh
+# Compares tergi's tokens with what parse5 read. check.mjs does the work.
+# Usage: compare <work>
+exec node "$(dirname "$0")/check.mjs" compare "$1"

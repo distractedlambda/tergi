@@ -1,0 +1,8 @@
+{
+  "name": "tergi-reference-html",
+  "private": true,
+  "description": "parse5, whose tokenizer and tree builder src/highlight/html.rs is checked against",
+  "dependencies": {
+    "parse5": "8.1.1"
+  }
+}

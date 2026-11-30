@@ -446,7 +446,7 @@ in the background, in a worker that `Highlighter::new` returns.
 
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
-`cmake.rs` for CMake, `groovy.rs` for Groovy, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
+`cmake.rs` for CMake, `groovy.rs` for Groovy, `html.rs` for HTML, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
 JSON, `kotlin.rs` for Kotlin, `python.rs` for Python, `rust.rs` for Rust, `scala.rs` for Scala, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
@@ -2562,6 +2562,101 @@ first tag. Comments, CDATA sections, processing instructions and
 literals in declarations without their ends go on to the end of the
 text.
 
+### HTML
+
+`html.rs` follows the tokenizer of the WHATWG HTML Living Standard,
+section 13.2.5, with a state for each of the standard's. Files ending
+in `.html` and `.htm` are HTML, and so are `.shtml` files, whose
+server-side includes are in HTML comments. Markdown code blocks marked
+`html` or `htm` get colors too.
+
+The `<`, `</`, `>` and `/>` of a tag and the `=` of an attribute get
+the punctuation color. Tag names get the keyword color, attribute
+names the attribute color, and values the string color, along with
+their quotes. Character references, in text and in values, get the
+escape color. Comments, and the bogus comments that the tokenizer makes
+of `<!x>`, `</ x>` and the like, get the comment color, and so does
+`</>`, which the tokenizer drops. In a DOCTYPE, `<!` gets the
+punctuation color, `DOCTYPE`, the name and the keywords `PUBLIC` and
+`SYSTEM` get the keyword color, and the quoted identifiers the string
+color. What the bogus DOCTYPE state skips, after something it doesn't
+expect, is plain. Text is plain.
+
+The lexer reads tags as the tokenizer does, so a tag name takes
+everything up to white space, `/` or `>`, as in `<a<b>`, and an
+attribute name can start with `=` and hold quotes and `<`. A `/`
+that doesn't come right before the `>` is nothing, and plain. A comment
+ends where the comment states end it, so `<!-->` and `<!--->` are
+whole comments, and so is `<!-- a --!>`. A tag, comment or DOCTYPE
+that the text ends gets its colors up to the end, although the
+tokenizer drops a tag there.
+
+A character reference takes the longest name in the standard's table
+of 2,231, as the named character reference state does, so `&notit;`
+is `&not` and the text `it;`. The old names without a `;`, such as
+`&amp`, match too, except in an attribute value when a letter, a digit
+or `=` follows, as in `?a=1&amp=2`. Numeric references such as `&#65;`
+and `&#x41` need a digit. An `&` that starts no reference is text.
+
+The standard now reads `<?` as the start of a processing
+instruction, whose `<?` and `?>` get the punctuation color and whose
+target gets the keyword color. It ends at the first `>`, as the bogus
+comment did that the tokenizer read there before. A target that is
+`xml` or `xml-stylesheet`, or that has a character other than a
+letter, a digit, `-` or `_` in it, still makes a bogus comment, so
+`<?xml version="1.0"?>` is a comment.
+
+The tree builder decides when the tokenizer switches to its other
+states: a `title` or `textarea` start tag starts RCDATA, which has
+character references but no tags, and `style`, `xmp`, `iframe`,
+`noembed`, `noframes` and `noscript` start RAWTEXT, which has neither.
+`noscript` holds raw text because scripting is on, as it is in
+browsers. `script` starts script data, where `<!--` and `<script`
+can hide a `</script>`, and `plaintext` makes the rest of the file
+text. Only an appropriate end tag, with the element's name, ends the
+text. None of these switches happen in foreign content, so in
+`<svg><style>`, the style element holds tags. The tree builder can
+also drop the start tag, as it drops every tag but `noframes` in a
+frameset, and then the tokenizer doesn't switch either. A
+`<![CDATA[` starts a CDATA section, which gets the string color, only
+where the current node isn't an HTML element, and a bogus comment
+anywhere else.
+
+To know all that, `Tree` follows the tree builder of section 13.2.6.
+It keeps the stack of open elements with the namespace of each, the
+list of active formatting elements with its markers, the insertion
+modes, the stack of template insertion modes, the frameset-ok flag and
+the head and form element pointers, and it runs the rules of each
+insertion mode as far as they push and pop elements, including the
+adoption agency algorithm and the reconstruction of active formatting
+elements. It builds no tree. Foreign content starts with `svg` and
+`math`, and ends with the end tags that close it, the start tags that
+break out of it, such as `p` and `div`, and the end tags of the HTML
+elements around it. Start tags at an integration point, such as SVG's
+`foreignObject`, `desc` and `title`, MathML's `mi` and `mtext`, and
+`annotation-xml` with an `encoding` of `text/html`, are read as HTML.
+A `select` no longer has insertion modes of its own in the standard,
+so the tags in it are read as they are anywhere else. The
+tree builder reads every document in no-quirks mode, which only
+changes whether a `table` start tag closes a `p`.
+
+The contents of a `script` element are lexed on their own, like the
+recipes of a Makefile, in the language its type says, as the standard
+decides what kind of script it is. Without a `type` or `language`
+attribute, or with an empty one, with a JavaScript MIME type such as
+`text/javascript`, which can't have parameters, or with `module`, it
+is JavaScript. Import maps, speculation rules and data blocks with a
+JSON type, such as `application/ld+json`, are JSON. Other data blocks,
+such as `text/template`, get no colors. A script in SVG is markup,
+read in the data state, and its text is plain.
+
+The value of an event handler attribute, whose name is `on` and
+lowercase letters, as in `onclick`, is lexed as JavaScript, and its
+quotes keep the string color. A value with a character reference in it
+isn't what the script sees, so it's colored as any other value. The
+tokenizer drops the second attribute with the same name, so only the
+first `onclick` of a tag is a handler.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -2840,6 +2935,34 @@ leave that column blank.
   to the end. XHTML's modules showed that the lexer has to replace the
   references in an entity's value to find which sections are ignored,
   and the random files found expat's bug.
+- `src/highlight/html.rs` has examples for tags, comments with odd
+  ends, bogus comments, processing instructions, DOCTYPEs, character
+  references, the text of RCDATA, RAWTEXT and script elements, the
+  languages of scripts, event handlers, foreign content and the
+  insertion modes that drop tags. `dev/reference/html` parses documents
+  with parse5 8.1.1 and hooks its tokenizer to see the state that
+  consumes each character, the tokens it emits and where each character
+  reference is, while parse5's own tree builder switches its states.
+  From that it works out the color of each byte. It writes each script
+  and event handler to a file of its own, has tergi's JavaScript or
+  JSON lexer read it, and checks those colors and where each
+  identifier starts too. parse5 doesn't follow two changes to the
+  standard yet. It reads `<?` as a bogus comment, which ends where the
+  processing instruction does, so the check colors it as the standard
+  reads it, and it still gives `select` insertion modes of its own, so
+  the check stops at a tag that parse5 drops in a select. It also reads
+  `<![CDATA[` at an integration point as a bogus comment, and the check
+  patches it to follow the standard there. The corpus is the inputs of
+  html5lib's tokenizer and tree construction tests, WPT's tests of
+  HTML's syntax, the source of the HTML standard, and the HTML
+  documentation of Python 3.14.0 and Bootstrap 3.4.1, along with
+  random texts. When we added the check, the lexer agreed on every
+  byte of the 9,699 of those 9,807 files that are UTF-8, up to a tag
+  in a select in 10 of them, and of their 8,313 scripts and event
+  handlers, and on 500,000 random texts with seed 11. The
+  random texts found that the tree builder needs the list of active
+  formatting elements: an `i` that a `form` closes opens again around
+  an `svg` after it, and `</i>` then ends the SVG.
 - `src/highlight/python.rs` has examples for each kind of Python
   token, such as strings with prefixes, f-strings with fields and
   format specs, and soft keywords. `dev/reference/python` runs the
@@ -3170,10 +3293,10 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
+- Only C, C++, CMake, Groovy, HTML, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
   fish scripts, Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, XML, XML DTDs, Markdown and `.gitignore`
-  files are highlighted. That leaves out JSX, and
+  files are highlighted. That leaves out CSS, JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
 - The JavaScript lexer can guess wrong about a `/`. In a statement
@@ -3241,6 +3364,15 @@ leave that column blank.
   is lexed as Rust code.
 - In Markdown, named entities such as `&foo;` get the escape color
   whether or not HTML defines them.
+- There is no CSS lexer, so the text of an HTML `style` element is
+  plain, and the value of a `style` attribute gets the string color,
+  as any other value does.
+- A script in SVG is markup to the tokenizer, and its text is plain.
+  So are scripts whose type isn't JavaScript or JSON, such as
+  `text/babel` or `text/x-template`, though they hold JSX or HTML.
+- Templates that mix another language into HTML, such as PHP, Jinja or
+  Handlebars, are read as HTML. A `<?php` processing instruction ends
+  at the first `>`, even one in the PHP code.
 - YAML 1.1 readers, such as PyYAML and older versions of go-yaml, read
   `yes`, `no`, `on` and `off` as booleans. YAML 1.2 doesn't, and we
   follow it, so they get the string color.

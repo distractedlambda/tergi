@@ -1,0 +1,63 @@
+# Node 24.22.2 with parse5 8.1.1, whose tokenizer and tree builder
+# src/highlight/html.rs is checked against, and the files it's checked on:
+# the inputs of html5lib's tokenizer and tree construction tests, WPT's
+# tests of HTML's syntax, the source of the HTML standard, the HTML
+# documentation of Python 3.14.0, and the documentation of Bootstrap
+# 3.4.1. package-lock.json pins parse5, and npm ci checks it against the
+# hash recorded there.
+FROM docker.io/library/node:24.22.2-trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bzip2 ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/reference
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+# html5lib-tests moved its tree construction tests to WPT, so they come
+# from the commit before that, and the tokenizer tests, which now have
+# processing instructions, from a later one.
+RUN set -eu; \
+    get() { \
+        curl -fsSL -o /tmp/download "$2"; \
+        echo "$1  /tmp/download" | sha256sum -c -; \
+    }; \
+    mkdir -p /opt/html5lib-tests; \
+    cd /opt/html5lib-tests; \
+    get b900a3c3c4b942498a8d272aebef3c113b81b2f5c4ba36eb0333a642e937f622 \
+        https://codeload.github.com/html5lib/html5lib-tests/tar.gz/c5495c539ca8a79c3c5107f5f14010bcff9a35d5; \
+    tar xzf /tmp/download --strip-components=1 --wildcards '*/tokenizer'; \
+    get 37d2a0619856234e0631cfb08cf77f32420cba07ad4f3b3871ea991126cc5b57 \
+        https://codeload.github.com/html5lib/html5lib-tests/tar.gz/9329e64694e7835d0dcff9811e22856ef6ad16f9; \
+    tar xzf /tmp/download --strip-components=1 --wildcards '*/tree-construction'; \
+    mkdir -p /opt/corpus/python /opt/corpus/bootstrap /opt/corpus/whatwg; \
+    get ddee5787a397408d895f0adaeb01c6048c067dfe9080c6753f9f92368122c4aa \
+        https://www.python.org/ftp/python/doc/3.14.0/python-3.14.0-docs-html.tar.bz2; \
+    tar xjf /tmp/download -C /opt/corpus/python --strip-components=1; \
+    get b6f5f7fe84a4e44778ff22ef4a85104a0d399466de2113d6d60aaa760d374d17 \
+        https://codeload.github.com/twbs/bootstrap/tar.gz/refs/tags/v3.4.1; \
+    tar xzf /tmp/download -C /opt/corpus/bootstrap --strip-components=1; \
+    get cfa907c99ff6240a8b4667e5f617b57cb264b75c707b582e935c3c76102e788f \
+        https://raw.githubusercontent.com/whatwg/html/a0442320781555c99544448e30134662bfc39190/source; \
+    mv /tmp/download /opt/corpus/whatwg/source.html; \
+    rm -f /tmp/download
+
+# Only WPT's tests of HTML's syntax, from a sparse checkout of a commit,
+# which git checks against its hash.
+RUN set -eu; \
+    git init -q /tmp/wpt; \
+    cd /tmp/wpt; \
+    git remote add origin https://github.com/web-platform-tests/wpt.git; \
+    git sparse-checkout set --no-cone /html/syntax/; \
+    git fetch -q --depth 1 --filter=blob:none origin 77787fe5fe2339a45c740638c5a65345911e80bf; \
+    git checkout -q FETCH_HEAD; \
+    mv html/syntax /opt/corpus/wpt; \
+    cd /; \
+    rm -rf /tmp/wpt
+
+# Only the HTML files are kept. The stamp tells prepare when the corpus
+# changes.
+RUN find /opt/corpus ! -type d ! \( -type f \( -name '*.html' -o -name '*.htm' \) \) -delete \
+    && find /opt/corpus -type d -empty -delete \
+    && find /opt/corpus -type f | sort | md5sum > /opt/corpus/stamp

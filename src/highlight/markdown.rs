@@ -1942,6 +1942,10 @@ Setext
             let text = format!("```{lang}\nifeq (a,b)\nendif\n```");
             assert_eq!(kinds_of(&text, Keyword), ["ifeq", "endif"]);
         }
+        for lang in ["html", "htm"] {
+            let text = format!("```{lang}\n<style><p></style>\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["style", "style"]);
+        }
         for lang in ["vhdl", "vhd"] {
             let text = format!("```{lang}\nSIGNAL x : bit;\n```");
             assert_eq!(kinds_of(&text, Keyword), ["SIGNAL"]);

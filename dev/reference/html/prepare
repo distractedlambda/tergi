@@ -1,0 +1,9 @@
+#!/bin/sh
+# Copies the HTML files from the image into the work directory, writes the
+# inputs of html5lib's tests and random texts there, and lists them in
+# files.txt with their scripts and event handlers. check.mjs does the
+# work.
+#
+# Usage: prepare <work>. CASES sets the number of random texts (default
+# 20000), and SEED the random seed (default 1).
+exec node "$(dirname "$0")/check.mjs" prepare "$1"

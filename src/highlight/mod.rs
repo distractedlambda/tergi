@@ -18,6 +18,7 @@ mod elisp;
 mod fish;
 mod gitignore;
 mod groovy;
+mod html;
 mod java;
 mod javascript;
 mod json;
@@ -133,6 +134,7 @@ pub enum Language {
     /// HipHop.js, which is JavaScript with synchronous reactive
     /// statements.
     HipHop,
+    Html,
     Java,
     JavaScript,
     Json,
@@ -261,6 +263,9 @@ impl Language {
             // Gradle's build scripts in its Groovy DSL, and the extensions
             // that the `groovy` command takes for scripts.
             "groovy" | "gvy" | "gy" | "gsh" | "gradle" | "Jenkinsfile" => Some(Language::Groovy),
+            // Server-side includes, which Apache and nginx fill in, are in
+            // HTML comments, so `.shtml` files are HTML too.
+            "html" | "htm" | "shtml" => Some(Language::Html),
             "java" => Some(Language::Java),
             "js" | "mjs" | "cjs" => Some(Language::JavaScript),
             "json" | "jsonc" | "jsonl" | "ndjson" | "geojson" | "ipynb" | "webmanifest" => {
@@ -429,6 +434,7 @@ impl Language {
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
             Language::Groovy => groovy::lex(text, &mut out),
+            Language::Html => html::lex(text, &mut out),
             Language::Java => java::lex(text, &mut out),
             Language::HipHop | Language::JavaScript | Language::TypeScript => {
                 javascript::lex(text, self, &mut out);
@@ -659,6 +665,7 @@ mod tests {
         "a.fish",
         ".gitignore",
         "a.groovy",
+        "a.html",
         "a.java",
         "a.js",
         "a.hh.js",
@@ -1198,6 +1205,63 @@ mod tests {
             "\\",
             "%.o: %.c",
         ]);
+        // Pieces of HTML, such as tags whose text the tokenizer reads in
+        // other states, foreign content, comments with odd ends,
+        // character references and scripts.
+        pieces.extend([
+            "<!DOCTYPE html>",
+            "<!doctype html PUBLIC \"-//W3C//DTD\" 'x'>",
+            "<html>",
+            "<p class=a id=\"b\" hidden>",
+            "</p>",
+            "<br/>",
+            "<a href='x&amp;y' onclick=\"f(1)\">",
+            "<a =b c==d e/f>",
+            "</a b>",
+            "</>",
+            "</ x>",
+            "<!-->",
+            "<!--->",
+            "<!-- a -->",
+            "--!>",
+            "<!--<!--",
+            "<!x>",
+            "<?php ",
+            "?>",
+            "<?xml?>",
+            "<![CDATA[",
+            "]]>",
+            "&amp;",
+            "&amp",
+            "&notin;",
+            "&#x41;",
+            "&#;",
+            "<title>",
+            "</title>",
+            "<textarea>",
+            "<style>",
+            "</style>",
+            "<script>",
+            "<script type=module>",
+            "<script type=\"importmap\">",
+            "<script type=text/template>",
+            "</script>",
+            "<!--<script>",
+            "</script ",
+            "<plaintext>",
+            "<svg>",
+            "</svg>",
+            "<math><mi>",
+            "<foreignObject>",
+            "<annotation-xml encoding=text/html>",
+            "<table><tr><td>",
+            "<select>",
+            "<template>",
+            "<frameset>",
+            "<noframes>",
+            "<iframe>",
+            "<xmp>",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -1323,6 +1387,11 @@ mod tests {
             Some(Language::Groovy)
         );
         assert_eq!(Language::for_path("a.gsh"), Some(Language::Groovy));
+        assert_eq!(Language::for_path("a/index.html"), Some(Language::Html));
+        assert_eq!(Language::for_path("x/a.htm"), Some(Language::Html));
+        assert_eq!(Language::for_path("ssi/a.shtml"), Some(Language::Html));
+        assert_eq!(Language::for_path("a.xhtml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("html.rs"), Some(Language::Rust));
         assert_eq!(Language::for_path("a/B.java"), Some(Language::Java));
         assert_eq!(
             Language::for_path("src/module-info.java"),
@@ -1801,7 +1870,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 34] = [
+    const LANGUAGES: [Language; 35] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1812,6 +1881,7 @@ mod reference {
         Language::Gitignore,
         Language::Groovy,
         Language::HipHop,
+        Language::Html,
         Language::Java,
         Language::JavaScript,
         Language::Json,

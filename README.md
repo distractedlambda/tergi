@@ -325,7 +325,7 @@ symlink, tergi writes to the file the link points to.
 
 Each theme uses the colors that a popular color scheme publishes, and
 syntax colors that follow the scheme's own. For now, only C, C++,
-CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts, fish scripts,
+CMake, Groovy, HTML, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts, fish scripts,
 Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog, VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML,
 XML, Markdown and `.gitignore` files get syntax colors, and so do XML DTDs. To try them out, press Ctrl+P and run "Choose theme…". The
 theme changes as you move through the list. Press Enter to keep one

@@ -53,6 +53,12 @@ that each check runs in a minute or two once its image is built.
   scripts and samples, and the pipelines of Jenkins's infrastructure,
   and its lexer on random texts. It also checks where keywords are
   names, as in `a.class` and `[in: 1]`.
+- `html`: the tokenizer and tree builder of parse5 8.1.1 on random
+  texts, the inputs of html5lib's tokenizer and tree construction
+  tests, WPT's tests of HTML's syntax, the source of the HTML
+  standard, and the HTML documentation of Python 3.14.0 and Bootstrap
+  3.4.1. It also checks scripts and event handlers against tergi's
+  JavaScript and JSON lexers, on their text alone.
 - `java`: javac's tokenizer and parser from JDK 27.0.1 on the source
   of JDK 27 and its tests of the compiler. It also checks where
   contextual keywords, such as `var`, `record` and `yield`, are
