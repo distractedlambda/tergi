@@ -17,6 +17,7 @@ mod dockerfile;
 mod elisp;
 mod fish;
 mod gitignore;
+mod groovy;
 mod java;
 mod javascript;
 mod json;
@@ -122,6 +123,7 @@ pub enum Language {
     EmacsLisp,
     Fish,
     Gitignore,
+    Groovy,
     /// HipHop.js, which is JavaScript with synchronous reactive
     /// statements.
     HipHop,
@@ -201,6 +203,11 @@ impl Language {
         if name.ends_with(".hh.js") || name.ends_with(".hh.mjs") {
             return Some(Language::HipHop);
         }
+        // Jenkins pipelines, and variants such as `Jenkinsfile.release`
+        // and `deploy.Jenkinsfile`.
+        if name == "Jenkinsfile" || name.starts_with("Jenkinsfile.") {
+            return Some(Language::Groovy);
+        }
         match name.rsplit_once('.')?.1 {
             "c" => Some(Language::C),
             "el" => Some(Language::EmacsLisp),
@@ -215,6 +222,9 @@ impl Language {
             }
             // `.gitignore`, and templates such as `Rust.gitignore`.
             "gitignore" => Some(Language::Gitignore),
+            // Gradle's build scripts in its Groovy DSL, and the extensions
+            // that the `groovy` command takes for scripts.
+            "groovy" | "gvy" | "gy" | "gsh" | "gradle" | "Jenkinsfile" => Some(Language::Groovy),
             "java" => Some(Language::Java),
             "js" | "mjs" | "cjs" => Some(Language::JavaScript),
             "json" | "jsonc" | "jsonl" | "ndjson" | "geojson" | "ipynb" | "webmanifest" => {
@@ -282,6 +292,7 @@ impl Language {
                 return Some(Language::Shell);
             }
             "fish" => return Some(Language::Fish),
+            "groovy" => return Some(Language::Groovy),
             // The `java` launcher runs a source file with a `#!` line.
             "java" => return Some(Language::Java),
             // Such as `#!/usr/bin/env -S emacs --script`.
@@ -336,6 +347,7 @@ impl Language {
             Language::EmacsLisp => elisp::lex(text, &mut out),
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
+            Language::Groovy => groovy::lex(text, &mut out),
             Language::Java => java::lex(text, &mut out),
             Language::HipHop | Language::JavaScript | Language::TypeScript => {
                 javascript::lex(text, self, &mut out);
@@ -562,6 +574,7 @@ mod tests {
         "a.el",
         "a.fish",
         ".gitignore",
+        "a.groovy",
         "a.java",
         "a.js",
         "a.hh.js",
@@ -700,6 +713,12 @@ mod tests {
             "requires ",
             "\\u0041",
             "0x1.8p3",
+        ]);
+        // Pieces of Groovy, such as GStrings, slashy strings and the
+        // words that are only sometimes keywords.
+        pieces.extend([
+            "\"$a.b", "${", "/a/", "$/", "/$", "$$", "'''", "\\/", "x /", "in ", " as ", "def ",
+            "val ", "trait ", "?.", "*.", ".&", ".@", "?[", "!in ", "1G", "class: ",
         ]);
         // Pieces of HipHop.js, such as statements, their JavaScript
         // blocks and `${`.
@@ -1060,6 +1079,19 @@ mod tests {
         assert_eq!(Language::for_path("abro.hh.js"), Some(Language::HipHop));
         assert_eq!(Language::for_path("x/prog.hh.mjs"), Some(Language::HipHop));
         assert_eq!(Language::for_path("hh.js"), Some(Language::JavaScript));
+        assert_eq!(Language::for_path("a/b.groovy"), Some(Language::Groovy));
+        assert_eq!(Language::for_path("build.gradle"), Some(Language::Groovy));
+        assert_eq!(Language::for_path("build.gradle.kts"), None);
+        assert_eq!(Language::for_path("x/Jenkinsfile"), Some(Language::Groovy));
+        assert_eq!(
+            Language::for_path("Jenkinsfile.release"),
+            Some(Language::Groovy)
+        );
+        assert_eq!(
+            Language::for_path("ci/deploy.Jenkinsfile"),
+            Some(Language::Groovy)
+        );
+        assert_eq!(Language::for_path("a.gsh"), Some(Language::Groovy));
         assert_eq!(Language::for_path("a/B.java"), Some(Language::Java));
         assert_eq!(
             Language::for_path("src/module-info.java"),
@@ -1174,6 +1206,8 @@ mod tests {
                 Some(Language::JavaScript),
             ),
             ("#!/usr/bin/nodejs", Some(Language::JavaScript)),
+            ("#!/usr/bin/env groovy", Some(Language::Groovy)),
+            ("#!/opt/groovy/bin/groovy -cp lib", Some(Language::Groovy)),
             ("#!/usr/bin/java --source 25", Some(Language::Java)),
             ("#!/usr/bin/env -S java --source 25", Some(Language::Java)),
             ("#!/usr/bin/env ts-node", Some(Language::TypeScript)),
@@ -1455,7 +1489,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 28] = [
+    const LANGUAGES: [Language; 29] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1463,6 +1497,7 @@ mod reference {
         Language::EmacsLisp,
         Language::Fish,
         Language::Gitignore,
+        Language::Groovy,
         Language::HipHop,
         Language::Java,
         Language::JavaScript,

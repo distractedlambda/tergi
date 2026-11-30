@@ -446,7 +446,7 @@ in the background, in a worker that `Highlighter::new` returns.
 
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
-`cmake.rs` for CMake, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
+`cmake.rs` for CMake, `groovy.rs` for Groovy, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
 JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
@@ -528,8 +528,8 @@ spans are cut at the end of the diff's line.
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
-line that runs Python, a shell in the sh family, Node, Java, Racket or
-Emacs.
+line that runs Python, a shell in the sh family, Node, Groovy, Java,
+Racket or Emacs.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
@@ -1232,6 +1232,130 @@ javac does. A contextual word after a `.` is always a name. Otherwise:
   and `with` after the service's name in `provides`. In
   `import module java.base;`, `module` is a keyword before the
   module's name.
+
+### Groovy
+
+`groovy.rs` follows the lexer of Parrot, the parser of Groovy 6.0,
+which is written with ANTLR in `GroovyLexer.g4`, and the parts of its
+grammar, `GroovyParser.g4`, that decide where a keyword is a name.
+Files ending in `.groovy`, `.gvy`, `.gy` and `.gsh` are Groovy, and so
+are Gradle's build scripts in `.gradle` files, Jenkins pipelines in
+files called `Jenkinsfile`, `Jenkinsfile.*` or `*.Jenkinsfile`, scripts
+whose `#!` line runs `groovy`, and Markdown code blocks marked `groovy`
+or `gradle`. Gradle's Kotlin scripts end in `.gradle.kts`, so they
+aren't Groovy. The `#!` lines at the top of a script get the comment
+color.
+
+Comments start with `//`, or go from `/*` to `*/`, and don't nest. A
+string between `'`s or `"`s ends with its line, unless a backslash at
+the end of the line joins it to the next. A string between three `'`s
+or `"`s can go on for lines, and in a run of up to five quotes, the
+last three end it. ANTLR takes the longest match for a token, so three
+quotes without an end are an empty string and a quote, unless an
+interpolation follows them. Escapes such as `\n`, `\$`, `\377` and
+`\u00e9` get the escape color, and so does a backslash at the end of a
+line. Groovy rejects a backslash before anything else, which stays
+plain string.
+
+Strings between `"`s, or three of them, are GStrings. In those, a `$`
+starts an interpolation: code between braces, as in `${a.b()}`, or a
+name and a path of names after `.`s, as in `$a.b.c`. The path stops
+before a `.` that no name follows, as Groovy's `RollBackOne` rule
+does. The lexer keeps a stack of modes, as Groovy's does, so strings
+and braces nest in the code of an interpolation, as in
+`"a ${f("b${c}")} d"`. As in Groovy, any closing bracket leaves the
+mode that the last opening bracket entered, so a stray `)` ends an
+interpolation. The `$` and the braces around the code get the
+punctuation color, and the code between them is lexed like the rest of
+the file. The names in a path are identifiers, even ones such as
+`class`.
+
+A `/` divides after a value: a name, a number, a string, `true`,
+`false`, `null`, `this`, `)`, `]`, `}`, `++` or `--`, which are the
+tokens that Groovy's `isRegexAllowed` looks for. Anywhere else, even
+after a line break or a keyword such as `return`, it starts a slashy
+string such as `/\d+/`, if a `/` comes later to end it, even lines
+later. Without one, it divides after all. So in `x = a\n/ 2 /`, the
+second line holds a string. In a slashy string, only `\/` is an
+escape, and a `$` starts an interpolation before a letter, `_` or `{`,
+and is text before anything else. A dollar-slashy string goes from
+`$/` to `/$`, has the escapes `$$`, `$/` and `$/$`, and interpolations
+too. One without its end, or with nothing in it, is the name `$` and a
+`/`. Because of the longest match, a slashy string without its end
+ends at the `/` of its last `\/`, and a dollar-slashy one at the `/$`
+of its last `$/$`, or it starts an interpolation at the second `$` of
+its last `$$` before a name. Groovy 6.0.1, which isn't out yet, changes
+the rule for `/` so that it divides after more words, such as `class`
+in `a.class / 2`. We follow 6.0.0.
+
+Numbers follow Java's, with the suffixes `G` and `g` for `BigInteger`
+and `BigDecimal`, and `I` and `i` for `Integer`. A `.` needs digits
+after it, so `1..2` is a range, and `1.e5` is `1`, `.` and `e5`. As
+ANTLR does, a number takes the longest of the forms that match, and a
+name can follow it, so `1e` is `1` and `e`, and `0x` is `0` and `x`. An
+underscore at the end of a number is an error, but it's still part of
+the number.
+
+Names are made of letters, digits, `$` and `_`, as in Java, but
+without the characters that Java ignores in names. Brackets, `.`, `,`,
+`;`, `:`, `::` and `...` get the punctuation color. Other symbols, such
+as `?.`, `*.`, `??.`, `.&`, `?:`, `?=`, `<=>`, `=~`, `==~`, `**`,
+`===`, `==>`, `..<`, `<..<` and `->`, get the operator color. Before
+white space, `!in` and `!instanceof` are operators, and so is `!in`
+before an opening bracket. Their `!` gets the operator color and their
+word the keyword color. In `a?[0]`, the
+`?` gets the operator color and the `[` the punctuation color. The `@`
+of an annotation and its name, as in `@groovy.transform.Field`, get
+the attribute color, and `@interface` the keyword color. In `a.@b`,
+which reads a field rather than a property, the `@` is an operator.
+
+The lexer reserves all of Groovy's keywords: Java's, `def`, `in`, `as`,
+`trait` and `threadsafe`, and Groovy 6's `val`, `async`, `await`,
+`defer` and `module`. `true`, `false` and `null` get the constant
+color. The parser takes keywords as names in some places, though, so
+the lexer collects the tokens first and then looks at the tokens
+around each word:
+
+- After `.`, `?.`, `*.`, `??.`, `.&`, `::` or `.@`, any word names a
+  member, as in `a.class` or `System.in`, even after line breaks. So
+  does a word after type arguments there, as in `a.<T>for()`. Only the
+  `new` of `outer.new Inner()` stays a keyword.
+- A keyword is a name as the key of a map entry or a named argument:
+  before a `:` after `[`, `(` or `,`, as in `[in: 1]` and
+  `f(class: x)`, or right after the name of a command, as in
+  `f default: 1`. But not in a `case` label, as in `case 1, null:`.
+  Before an `=` in the arguments of an annotation, as in `@A(if = 1)`,
+  it names an element.
+- The first name in `package` and `import` can be `def`, `in`, `as` or
+  `trait`.
+- The parser's `identifier` rule takes `as`, `in`, `trait`, `record`,
+  `sealed`, `permits`, `module`, `var`, `val`, `yield`, `async`,
+  `await` and `defer` as names. They're keywords only where its other
+  rules read them as such:
+  - `in` between a value and the start of an expression, as in
+    `for (x in xs)`, and `as` between a value and a type, as in
+    `x as String`. So in `{ in -> in.read() }`, `in` is a name.
+  - `var` and `val` before a name, a modifier, a primitive type or an
+    annotation, or before names in parentheses and an `=`, as in
+    `var (a, b) = c`. In `val in xs` and `val as T`, `val` is a name.
+  - `trait` and `record` before a name, but not after a value, as in
+    `Record record`. `sealed` before a modifier, a word that starts a
+    class, or an annotation. `permits` after the name or the type
+    parameters of a class, and before a name. `module` between
+    `import` and a name.
+  - `yield` at the start of a statement in the body of a switch
+    expression, before an expression, and before `return`. A `switch`
+    that doesn't start a statement is an expression, and so is one
+    whose labels end with `->` or list values with commas, which a
+    switch statement can't have.
+  - `async` before `{`, or before parameters and `->`. `await` before
+    an expression, as in `await(t)`, but not after the parentheses of
+    a cast, as in `(T) await(t)`. `defer` at the start of a statement
+    in the body of an async closure, before an expression.
+
+Statements start after the line breaks that Groovy's parser sees,
+which are the ones outside of `(` and `[`, after `;`, `{`, `}` and
+`->`, and after the `:` of a `case` or a label.
 
 ### JSON
 
@@ -2036,7 +2160,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
 Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -2389,6 +2513,27 @@ leave that column blank.
   past the end of a line, it agreed with fish on 20,000 random texts
   with seed 7. A run of 200,000 with seed 11 found 4 texts that
   `todo/bugs.md` lists.
+- `src/highlight/groovy.rs` has examples for each kind of Groovy
+  token, such as GStrings, slashy and dollar-slashy strings, numbers
+  with suffixes and annotations, for where a `/` divides, and for each
+  keyword where it's a keyword and where it's a name.
+  `dev/reference/groovy` parses the 12,577 Groovy files of Groovy
+  6.0.0, Gradle 9.9.3, Spock 2.5 and Jenkins's pipeline library, which
+  hold their sources, tests, build scripts and samples, with Groovy
+  6.0.0's `AstBuilder`. It takes the color of each token from its type
+  and its place in the parse tree, and checks the color of each byte
+  and where each identifier starts and ends, and so whether each of
+  the 22,166 keywords that the parser can take as names is a keyword or
+  a name. It also runs Groovy's lexer alone on random texts, where a
+  keyword can be either. Groovy rejects 46 of the files, which test its
+  errors. When we added the check, the lexer differed on two of the
+  others: on a word after `a.package`, and on an `await` after a cast.
+  The random texts showed that three quotes without an end are an
+  empty string and a quote, and that a dollar-slashy string without
+  its end can end at a `$/$` or start an interpolation at a `$$`. After
+  fixing those, it agreed on all the files, on 5,000 random texts with
+  seed 1 and on 100,000 with seed 7, of which Groovy's lexer accepted
+  24,093.
 - `src/highlight/java.rs` has examples for each kind of Java token,
   such as text blocks, escapes, numbers with suffixes and annotations,
   and for each contextual keyword where it's a keyword and where it's a
@@ -2513,7 +2658,7 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
+- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
@@ -2544,6 +2689,13 @@ leave that column blank.
   a line to the line that starts with `>>>>>>> `, as if it were a
   comment. We lex both sides of a conflict as code, so that a
   conflicted file keeps its colors.
+- The Groovy lexer guesses from the tokens around a word whether the
+  parser reads it as a keyword or a name. A command such as `record x`
+  or `trait x`, which calls a method called `record` or `trait` with
+  `x`, gets a keyword. Code written for Groovy 4 or 5 can use `val`,
+  `async`, `await`, `defer` and `module` as names where Groovy 6 reads
+  them as keywords, as in the command `await x`, and gets keywords
+  there too.
 - Java's Unicode escapes, such as `\u0041`, can stand for a character
   anywhere in the code, and javac reads them before anything else. The
   lexer only reads them in strings and character literals, as escapes.

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Compares tergi's tokens with Groovy's. The work is done by Compare.java,
+# which the Containerfile builds. Usage: compare <work>
+exec java -cp /opt/groovy.jar:/opt/compare Compare "$1"

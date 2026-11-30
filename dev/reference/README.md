@@ -48,6 +48,11 @@ that each check runs in a minute or two once its image is built.
   the Lisp files in Emacs's source and tests.
 - `fish`: the parser and highlighter of fish 4.9.3 on random texts and
   the `.fish` files in fish's source.
+- `groovy`: the lexer and parser of Groovy 6.0.0 on the Groovy files
+  of Groovy, Gradle and Spock, which hold their sources, tests, build
+  scripts and samples, and the pipelines of Jenkins's infrastructure,
+  and its lexer on random texts. It also checks where keywords are
+  names, as in `a.class` and `[in: 1]`.
 - `java`: javac's tokenizer and parser from JDK 27.0.1 on the source
   of JDK 27 and its tests of the compiler. It also checks where
   contextual keywords, such as `var`, `record` and `yield`, are

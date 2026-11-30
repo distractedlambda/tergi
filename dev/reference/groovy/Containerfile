@@ -1,0 +1,49 @@
+# The lexer and parser of Groovy 6.0.0, which src/highlight/groovy.rs is
+# checked against, and the Groovy files that it's checked on: the sources
+# and tests of Groovy itself, of Gradle and of Spock, Gradle's build
+# scripts and samples, and the pipelines of Jenkins's own infrastructure.
+# The JDK image has no curl, so a Debian image downloads them.
+FROM docker.io/library/debian:trixie-slim AS corpus
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    curl -fsSL -o /opt/groovy.jar \
+        https://repo1.maven.org/maven2/org/apache/groovy/groovy/6.0.0/groovy-6.0.0.jar; \
+    echo "6bcbec490ac1ade0dca6566dca9d02897cbb8fc31ee4008e950451aa83b1ac76  /opt/groovy.jar" \
+        | sha256sum -c -
+
+# Only the Groovy files of each tarball: Groovy sources and scripts,
+# Gradle's build scripts and Jenkins pipelines.
+RUN set -eu; \
+    get() { \
+        curl -fsSL -o /tmp/src.tar.gz "$2"; \
+        echo "$3  /tmp/src.tar.gz" | sha256sum -c -; \
+        mkdir -p /tmp/src "/opt/corpus/$1"; \
+        tar xzf /tmp/src.tar.gz -C /tmp/src --strip-components=1; \
+        (cd /tmp/src && find . -type f \( -name '*.groovy' -o -name '*.gvy' -o -name '*.gy' \
+            -o -name '*.gsh' -o -name '*.gradle' -o -name 'Jenkinsfile*' \
+            -o -name '*.Jenkinsfile' \) -print0 | xargs -0 cp --parents -t "/opt/corpus/$1"); \
+        rm -rf /tmp/src /tmp/src.tar.gz; \
+    }; \
+    get groovy https://github.com/apache/groovy/archive/refs/tags/GROOVY_6_0_0.tar.gz \
+        2fcbae99cee7e263f2ad088d053a6ca539ee42151c1014e947d67c3d2936a5e4; \
+    get gradle https://github.com/gradle/gradle/archive/refs/tags/v9.9.3.tar.gz \
+        548806e7269666a6c337d3901a57380b90572f60ca99888894ec0409c3b12b90; \
+    get spock https://github.com/spockframework/spock/archive/refs/tags/spock-2.5.tar.gz \
+        ca067c7064c42a726856eda63df86e6ac321ac616990e4f2f3fb9732994b823c; \
+    get pipeline-library https://github.com/jenkins-infra/pipeline-library/archive/c8779e4f8b6f999116378170672926937424ed38.tar.gz \
+        f04e10402661ed90fdc7b412b84b2e5fbed3c8533250b131d37a1660cec9594c
+
+FROM docker.io/library/eclipse-temurin:27.0.1.0-jdk
+
+COPY --from=corpus /opt/corpus /opt/corpus
+COPY --from=corpus /opt/groovy.jar /opt/groovy.jar
+
+# Compare.java calls AstBuilder's private buildCST, which parses a file
+# without building its AST.
+COPY Compare.java /src/Compare.java
+RUN mkdir /opt/compare \
+    && javac -d /opt/compare -cp /opt/groovy.jar /src/Compare.java

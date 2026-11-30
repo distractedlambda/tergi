@@ -1,0 +1,17 @@
+#!/bin/sh
+# Copies the Groovy files from the image into the work directory, where the
+# dev image can read them, and lists them in files.txt, all as Groovy. Then
+# it writes CASES random texts there with SEED, and lists them too.
+#
+# Usage: prepare <work>
+
+set -eu
+work=$1
+rm -rf "$work/corpus"
+# Not -a, which would keep the label that SELinux gives the image's files,
+# so the dev image couldn't read the copy.
+cp -R --preserve=mode,timestamps /opt/corpus "$work/corpus"
+find "$work/corpus" -type f | LC_ALL=C sort | sed 's/^/Groovy\t/' > "$work/files.txt"
+echo "$(wc -l < "$work/files.txt") files"
+rm -rf "$work/random"
+java -cp /opt/groovy.jar:/opt/compare Compare generate "$work"

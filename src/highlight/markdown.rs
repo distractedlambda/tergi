@@ -1917,6 +1917,11 @@ Setext
             let text = format!("```{lang}\ntype A = B\n```");
             assert_eq!(kinds_of(&text, Keyword), ["type"]);
         }
+        for lang in ["groovy", "gradle"] {
+            let text = format!("```{lang}\ndef x = /a/\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["def"]);
+            assert_eq!(kinds_of(&text, String), ["/a/"]);
+        }
         assert_eq!(kinds_of("```java\nvar x = y;\n```", Keyword), ["var"]);
         for lang in ["verilog", "vh", "systemverilog", "sv"] {
             let text = format!("```{lang}\nwire x;\n```");
