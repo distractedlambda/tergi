@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Copies the corpus into the work directory and writes random texts.
+
+The dev image can't see inside this one, so the corpus has to be in the
+work directory. Files ending in .v and .vh are read as Verilog, and the
+others as SystemVerilog, as tergi does.
+
+Each random text is a string of pieces that are likely to start or end
+tokens, or to change how the tokens after them read: quotes, comment
+markers, bases of numbers, directives, macro strings, attributes and so
+on. Each one is listed twice in files.txt, so that it's read as Verilog
+and as SystemVerilog.
+
+Usage: prepare <work>. CASES sets the number of texts (default 3000),
+and SEED the random seed (default 7).
+"""
+
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+
+PIECES = [
+    '"', '"""', "\\", "\\\n", "\\\r\n", "\n", "\r\n", " ", "\t", "//", "/*", "*/",
+    "x", "e", "s", "h", "_", "$", "1", "0", "9", ".", "e+", "-", "ns", "1step",
+    "'", "'h", "'sb", "'d", "'1", "'x", "'{", "?", "8", "3e+2", "1.5",
+    "`define", "`include", "`ifdef", "`foo", "`", "``", '`"', '`"""', '`\\`"',
+    "`\\a", "(", ")", "(*", "*)", "*", "@", "#", "##", ":", ":/", "::", ":=",
+    "<", ">", "=", "+", "+:", "!", "|", "&", "~", "^", "[", "]", "{", "}",
+    ",", ";", "\\n", "\\x4", "\\101", "\\q", "é", "logic", "bit", "null",
+    "module", "begin", "$display", "`begin_keywords", '"1364-1995"',
+    '"1800-2005"', "`end_keywords", "<a.vh>", "\x7f",
+]
+
+work = pathlib.Path(sys.argv[1])
+cases = int(os.environ.get("CASES") or 3000)
+seed = int(os.environ.get("SEED") or 7)
+
+corpus = work / "corpus"
+if not corpus.is_dir():
+    tmp = work / "corpus.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    # Not -a, which would keep the label that SELinux gives the image's
+    # files, so the dev image couldn't read the copy.
+    subprocess.run(["cp", "-R", "--preserve=mode,timestamps", "/opt/corpus", tmp], check=True)
+    tmp.rename(corpus)
+
+lines = []
+for p in sorted(corpus.rglob("*")):
+    if p.is_file():
+        lang = "Verilog" if p.suffix in (".v", ".vh") else "SystemVerilog"
+        lines.append(f"{lang}\t{p}\n")
+files = len(lines)
+
+texts = work / "texts"
+shutil.rmtree(texts, ignore_errors=True)
+texts.mkdir()
+rng = random.Random(seed)
+for i in range(cases):
+    text = "".join(rng.choice(PIECES) for _ in range(rng.randint(1, 30)))
+    path = texts / f"{i}.txt"
+    # Write bytes so that "\r\n" stays as it is.
+    path.write_bytes(text.encode())
+    for lang in ("Verilog", "SystemVerilog"):
+        lines.append(f"{lang}\t{path}\n")
+(work / "files.txt").write_text("".join(lines))
+print(f"{files} files, and {cases} random texts with seed {seed}")

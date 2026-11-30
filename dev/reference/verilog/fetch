@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Fetches the Verilog and SystemVerilog files that the lexer is checked on.
+
+They come from sv-tests, which has a test of each part of the standard,
+the core RISC-V CPU Ibex, the UVM library, the tests of Icarus Verilog
+and the CPU PicoRV32. The Containerfile runs this, so that the image
+holds them. Usage: fetch <directory>
+"""
+
+import hashlib
+import io
+import pathlib
+import sys
+import tarfile
+import urllib.request
+
+GITHUB = "https://github.com"
+SOURCES = [
+    (
+        "sv-tests",
+        f"{GITHUB}/chipsalliance/sv-tests/archive/70691b6fb0caeafeb1a7f0e3e2d552297dab87d6.tar.gz",
+        "d7415bb0a11e669f13ac4dbd2f87b80f7c349c1527de6aeac4aa998c0684e534",
+    ),
+    (
+        "ibex",
+        f"{GITHUB}/lowRISC/ibex/archive/fc139e9338e791950174ad8dc66cb25901611c15.tar.gz",
+        "4a3832745ed7a6989de42f06b4c02285d82212ad2f0d4c8ce7c84ec666879353",
+    ),
+    (
+        "uvm-core",
+        f"{GITHUB}/accellera-official/uvm-core/archive/refs/tags/2020.3.1.tar.gz",
+        "f55bdbc02cc500d4a2f41b31bad127653289eb2073f806ce156fb82662b362b8",
+    ),
+    (
+        "iverilog",
+        f"{GITHUB}/steveicarus/iverilog/archive/refs/tags/v13_0.tar.gz",
+        "c897bbfa9848688982c6d5c30529fc29d68df0b9ff22ffa73bad89db73a7ce49",
+    ),
+    (
+        "picorv32",
+        f"{GITHUB}/YosysHQ/picorv32/archive/ef203c2b0a3fb793280f5114941416c425c5b461.tar.gz",
+        "3fb600ef770abefe2cb16f57efe1a7c3ed9c21d1ce9a2dcacedf4683acad5f6a",
+    ),
+]
+SUFFIXES = {".v", ".vh", ".sv", ".svh"}
+
+corpus = pathlib.Path(sys.argv[1])
+corpus.mkdir(parents=True)
+
+for name, url, sha256 in SOURCES:
+    data = urllib.request.urlopen(url).read()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        sys.exit(f"{url} doesn't have the expected SHA-256 sum")
+    with tarfile.open(fileobj=io.BytesIO(data)) as t:
+        t.extractall(corpus / name, filter="data")
+
+# Only these files are checked, so the rest would only make the image
+# bigger.
+for p in sorted(corpus.rglob("*"), reverse=True):
+    if p.is_symlink() or (p.is_file() and p.suffix not in SUFFIXES):
+        p.unlink()
+    elif p.is_dir() and not any(p.iterdir()):
+        p.rmdir()

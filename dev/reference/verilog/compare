@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Checks tergi's Verilog and SystemVerilog lexer against slang's.
+
+slang's lexer, run without its preprocessor, splits each file into tokens
+and the comments and spaces between them. From those, this works out the
+color that each byte should get and checks it against tergi's colors.
+It also checks that each identifier starts and ends in the same place,
+since identifiers get their colors from their names.
+
+The lexer alone doesn't say everything that tergi colors, so this
+follows slang's preprocessor and parser where they read tokens
+differently, as tergi does:
+
+- After `include, a string or <...> on the same line is a file name,
+  in which backslashes aren't escapes.
+- The parser takes the digits of a number after its base, such as 'h,
+  from any tokens that could be digits and touch each other, so the name
+  FF in 8'hFF is digits.
+- Attributes, such as (* keep *), get their own color for their (*, *)
+  and names.
+- In the body of a macro, a macro string, such as `"a b`", is a string,
+  apart from the escaped quotes and comments in it. Outside one, the
+  preprocessor drops its quotes, as it does `` and continuations, and
+  the parser looks past them.
+- `begin_keywords changes which words are keywords. slang's lexer
+  doesn't know it, so for files that use it, the keywords come from the
+  tokens of slang's syntax tree.
+- Whether a word after a backquote is a directive or a macro comes from
+  slang, through a lexer method that only macros pass.
+
+Some differences are known, where tergi would have to expand macros or
+know which branch of an `ifdef slang takes. Files with them are counted
+apart, and don't make the check fail.
+
+Usage: compare <work> [how many disagreements to show]
+"""
+
+import collections
+import pathlib
+import sys
+
+from pyslang import Bag, BumpAllocator, Diagnostics, LanguageVersion, SourceManager
+from pyslang.parsing import (
+    Lexer,
+    LexerOptions,
+    ParserOptions,
+    PreprocessorOptions,
+    Token,
+    TokenKind as TK,
+    TriviaKind as TV,
+)
+from pyslang import syntax
+
+work = pathlib.Path(sys.argv[1])
+LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+VERSIONS = {"Verilog": LanguageVersion.v1364_2005, "SystemVerilog": LanguageVersion.v1800_2023}
+
+# Bytes that can be a string or an escape, and bytes whose color doesn't
+# matter. Every other expected color is one of tergi's kinds.
+STRING_OR_ESCAPE = "String or Escape"
+ANY = "anything"
+
+PUNCTUATION = {
+    TK.OpenParenthesis, TK.CloseParenthesis, TK.OpenBracket, TK.CloseBracket,
+    TK.OpenBrace, TK.CloseBrace, TK.Comma, TK.Semicolon, TK.Colon, TK.Dot,
+    TK.DoubleColon, TK.ApostropheOpenBrace,
+}
+NUMBERS = {
+    TK.IntegerLiteral, TK.RealLiteral, TK.TimeLiteral, TK.UnbasedUnsizedLiteral,
+    TK.IntegerBase, TK.OneStep,
+}
+VECTOR_DIGITS = {TK.IntegerLiteral, TK.RealLiteral, TK.Question, TK.Identifier}
+OPENS = {TK.OpenParenthesis, TK.OpenBracket, TK.OpenBrace, TK.ApostropheOpenBrace}
+CLOSES = {TK.CloseParenthesis, TK.CloseBracket, TK.CloseBrace}
+QUOTES = {TK.MacroQuote, TK.MacroTripleQuote}
+# Tokens that the preprocessor turns into trivia outside the body of a
+# macro, so that the parser looks past them. tergi does the same with ``
+# in a macro too, whose body the parser only reads once it's expanded.
+DROPPED = {TK.LineContinuation, TK.MacroPaste}
+DROPPED_OUTSIDE_MACROS = DROPPED | QUOTES | {TK.MacroEscapedQuote}
+
+
+def options(lang):
+    o = LexerOptions()
+    o.languageVersion = VERSIONS[lang]
+    o.enableLegacyProtect = True
+    # The lexer stops after this many errors, and random texts have many.
+    o.maxErrors = 1 << 30
+    return o
+
+
+def is_keyword(kind):
+    return kind.name.endswith("Keyword")
+
+
+def nbytes(s):
+    return len(s.encode())
+
+
+class Item:
+    """A token or a piece of trivia, where it is and what it is."""
+
+    def __init__(self, kind, start, end, raw, token, after_trivia):
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.raw = raw
+        self.token = token
+        # Whether trivia comes right before this token.
+        self.after_trivia = after_trivia
+
+
+def lex(text, lang):
+    """slang's tokens and trivia for text, in order."""
+    sm = SourceManager()
+    alloc = BumpAllocator()
+    diags = Diagnostics()
+    buf = sm.assignText(text)
+    lexer = Lexer(buf, alloc, diags, sm, options(lang))
+    items = []
+    while True:
+        t = lexer.lex()
+        start = t.location.offset
+        pos = start - sum(nbytes(tr.getRawText()) for tr in t.trivia)
+        for tr in t.trivia:
+            n = nbytes(tr.getRawText())
+            items.append(Item(tr.kind, pos, pos + n, tr.getRawText(), False, False))
+            pos += n
+        if t.kind == TK.EndOfFile:
+            return items
+        end = start + nbytes(t.rawText)
+        items.append(Item(t.kind, start, end, t.rawText, True, bool(t.trivia)))
+
+
+def tree_keywords(text, lang):
+    """The kinds and text of the identifiers and keywords in slang's syntax
+    tree, by where they start, for a file that uses `begin_keywords, and
+    where the `begin_keywords and `end_keywords that it ran start."""
+    sm = SourceManager()
+    o = options(lang)
+    tree = syntax.SyntaxTree.fromFileInMemory(text, sm, "source", "", pyslang_bag(o))
+    kinds = {}
+    ran = set()
+
+    def token(t):
+        if t.location.offset >= 0 and not sm.isMacroLoc(t.location):
+            if t.kind == TK.Identifier or is_keyword(t.kind):
+                kinds[t.location.offset] = (t.kind, t.rawText)
+        for tr in t.trivia:
+            if tr.kind == TV.SkippedTokens:
+                for s in tr.getSkippedTokens():
+                    token(s)
+            elif tr.syntax() is not None:
+                sx = tr.syntax()
+                if sx.kind.name in ("BeginKeywordsDirective", "EndKeywordsDirective"):
+                    ran.add(sx.getFirstToken().location.offset)
+                sx.visit(visit)
+
+    def visit(x):
+        if isinstance(x, Token):
+            token(x)
+
+    tree.root.visit(visit)
+    return kinds, ran
+
+
+def pyslang_bag(lexer_options):
+    """Options for a syntax tree, with the language version of
+    lexer_options, which the preprocessor and parser read too."""
+    pre = PreprocessorOptions()
+    pre.languageVersion = lexer_options.languageVersion
+    parser = ParserOptions()
+    parser.languageVersion = lexer_options.languageVersion
+    return Bag([lexer_options, pre, parser])
+
+
+DIRECTIVES = {}
+
+
+def is_directive(raw):
+    """Whether `name is a directive rather than a macro, as slang says."""
+    # A macro with an escaped name, which the test below would read as a
+    # continuation when the name is only the backslash.
+    if raw.startswith("`\\"):
+        return False
+    if raw not in DIRECTIVES:
+        sm = SourceManager()
+        buf = sm.assignText("x " + raw + "\n")
+        lexer = Lexer(buf, BumpAllocator(), Diagnostics(), sm, options("SystemVerilog"))
+        lexer.lex()
+        # Only a macro counts as being on the same line.
+        DIRECTIVES[raw] = not lexer.isNextTokenOnSameLine()
+    return DIRECTIVES[raw]
+
+
+def expect(data, text, lang):
+    """The color that each byte should get, the identifiers, and why
+    tergi may disagree, if it may."""
+    want = [None] * len(data)
+    idents = []
+
+    def fill(s, e, kind):
+        want[s:e] = [kind] * (e - s)
+
+    items = lex(text, lang)
+    tree, ran = tree_keywords(text, lang) if b"`begin_keywords" in data else ({}, None)
+    tokens = [it for it in items if it.token]
+    for it in tokens:
+        kind, raw = tree.get(it.start, (None, None))
+        if raw == it.raw and (it.kind == TK.Identifier or is_keyword(it.kind)):
+            it.kind = kind
+
+    known = None
+    macro_str = None  # whether the macro string we're in is triple-quoted
+    define = False  # whether we're in the body of a macro
+    include = False
+
+    def dropped(k):
+        return k in (DROPPED if define else DROPPED_OUTSIDE_MACROS)
+
+    # After a base: whether no digits came yet, where the last digits
+    # end, and whether the base is hexadecimal.
+    digits = None
+    attr = None  # [depth, name] while in an attribute
+    skip = 0  # tokens before this are part of a file name
+    for n, it in enumerate(items):
+        k = it.kind
+        if it.start < skip:
+            fill(skip, it.end, ANY)
+            continue
+        if macro_str is not None:
+            if not it.token:
+                if k in (TV.LineComment, TV.BlockComment):
+                    fill(it.start, it.end, "Comment")
+                # The string ends with the body of the macro, which a
+                # continuation carries on to the next line.
+                elif k == TV.EndOfLine and items[n - 1].kind != TK.LineContinuation:
+                    macro_str = None
+                    define = False
+                    include = False
+                else:
+                    fill(it.start, it.end, "String")
+                    # tergi colors the CR after a line comment with it.
+                    if it.raw.startswith("\r"):
+                        fill(it.start, it.start + 1, ANY)
+                continue
+            if k == TK.MacroEscapedQuote:
+                fill(it.start, it.end, "Escape")
+            elif k == TK.StringLiteral:
+                fill(it.start, it.end, STRING_OR_ESCAPE)
+            else:
+                fill(it.start, it.end, "String")
+                if k == (TK.MacroTripleQuote if macro_str else TK.MacroQuote):
+                    macro_str = None
+            continue
+        if not it.token:
+            if k in (TV.LineComment, TV.BlockComment):
+                fill(it.start, it.end, "Comment")
+            elif k == TV.EndOfLine:
+                include = False
+                if items[n - 1].kind != TK.LineContinuation:
+                    define = False
+            elif k != TV.Whitespace:
+                fill(it.start, it.end, f"slang's {k.name} trivia")
+            continue
+
+        # The digits of a number after its base. Outside a macro, the
+        # preprocessor turns some tokens into trivia, which the parser
+        # looks past.
+        if digits is not None and not dropped(k):
+            first, end, hexadecimal = digits
+            if (first or end == it.start) and k in VECTOR_DIGITS:
+                # In 'h 3e+2, slang lexes 3e+2 as a real number. The
+                # parser takes 3e as the digits and lexes +2 again.
+                sign = -1
+                if hexadecimal and k == TK.RealLiteral and "." not in it.raw:
+                    sign = max(it.raw.find("+"), it.raw.find("-"))
+                if sign >= 0:
+                    at = it.start + sign
+                    fill(it.start, at, "Number")
+                    fill(at, at + 1, "Operator")
+                    if it.raw[sign + 1:].startswith("_"):
+                        fill(at + 1, it.end, "Identifier")
+                        idents.append((at + 1, it.end))
+                    else:
+                        fill(at + 1, it.end, "Number")
+                    digits = None
+                else:
+                    fill(it.start, it.end, "Number")
+                    digits = (False, it.end, hexadecimal)
+                continue
+            digits = None
+
+        if include and not dropped(k):
+            include = False
+            if k == TK.StringLiteral:
+                fill(it.start, it.end, "String")
+                continue
+            if it.raw.startswith("<"):
+                line_end = data.find(b"\n", it.start)
+                close = data.find(b">", it.start, len(data) if line_end < 0 else line_end)
+                if close >= 0:
+                    fill(it.start, close + 1, "String")
+                    skip = close + 1
+                    if any(x.start < skip < x.end for x in items[n:]):
+                        known = "a token in the file name of an `include goes on past its >"
+                    if it.end > skip:
+                        fill(skip, it.end, ANY)
+                    continue
+
+        # Attributes.
+        if attr is None:
+            nxt = tokens_after(items, n)
+            if (
+                k == TK.OpenParenthesis
+                and len(nxt) > 0
+                and nxt[0].kind == TK.Star
+                and not nxt[0].after_trivia
+                and not (len(nxt) > 1 and nxt[1].kind == TK.CloseParenthesis
+                         and only_spaces(items, nxt[0], nxt[1]))
+            ):
+                fill(it.start, nxt[0].end, "Attribute")
+                attr = [0, True]
+                nxt[0].kind = None  # colored already
+                continue
+        elif not dropped(k):
+            if k is None:
+                continue
+            name = attr[1]
+            attr[1] = False
+            nxt = tokens_after(items, n)
+            if k in OPENS:
+                attr[0] += 1
+            elif k in CLOSES:
+                attr[0] = max(0, attr[0] - 1)
+            elif k == TK.Comma and attr[0] == 0:
+                attr[1] = True
+            elif (
+                k == TK.Star
+                and attr[0] == 0
+                and nxt
+                and nxt[0].kind == TK.CloseParenthesis
+                and not nxt[0].after_trivia
+            ):
+                fill(it.start, nxt[0].end, "Attribute")
+                nxt[0].kind = None
+                attr = None
+                continue
+            elif k == TK.Semicolon:
+                attr = None
+            elif k == TK.Identifier and name:
+                fill(it.start, it.end, "Attribute")
+                continue
+        if k is None:
+            continue
+
+        if k == TK.StringLiteral:
+            fill(it.start, it.end, STRING_OR_ESCAPE)
+        elif k in NUMBERS:
+            fill(it.start, it.end, "Number")
+            if k == TK.IntegerBase:
+                digits = (True, None, it.raw[-1] in "hH")
+        elif k == TK.Identifier:
+            fill(it.start, it.end, "Identifier")
+            idents.append((it.start, it.end))
+        elif k == TK.NullKeyword:
+            fill(it.start, it.end, "Constant")
+        elif is_keyword(k) or k in (TK.SystemIdentifier, TK.UnitSystemName, TK.RootSystemName):
+            fill(it.start, it.end, "Keyword")
+        elif k == TK.Dollar:
+            fill(it.start, it.end, "Constant")
+        elif k == TK.Directive:
+            if is_directive(it.raw):
+                fill(it.start, it.end, "Keyword")
+                if it.raw == "`include":
+                    include = True
+                if it.raw == "`define":
+                    define = True
+                if it.raw == "`begin_keywords" and directive_before_version(items, n):
+                    known = "a directive or macro comes before the version of a `begin_keywords"
+                if it.raw in ("`begin_keywords", "`end_keywords") and ran is not None:
+                    if it.start not in ran:
+                        known = (
+                            "slang doesn't run a `begin_keywords or `end_keywords, as in a "
+                            "branch of an `ifdef that it skips"
+                        )
+            else:
+                fill(it.start, it.start + 1, "Operator")
+                fill(it.start + 1, it.end, "Identifier")
+                idents.append((it.start + 1, it.end))
+        elif k in QUOTES and define:
+            fill(it.start, it.end, "String")
+            macro_str = k == TK.MacroTripleQuote
+        elif k == TK.MacroEscapedQuote and define:
+            fill(it.start, it.end, "Escape")
+        elif k in PUNCTUATION:
+            fill(it.start, it.end, "Punctuation")
+        elif k in (TK.LineContinuation, TK.Unknown):
+            pass
+        else:
+            fill(it.start, it.end, "Operator")
+    return want, idents, known
+
+
+def directive_before_version(items, n):
+    """Whether the first token after the `begin_keywords at item n is a
+    directive or a macro. slang's preprocessor handles it before it looks
+    for the version, while tergi takes the version from the next token."""
+    for it in items[n + 1:]:
+        if it.token and it.kind not in DROPPED_OUTSIDE_MACROS:
+            return it.kind == TK.Directive
+    return False
+
+
+def tokens_after(items, n):
+    """The next two tokens after item n."""
+    out = []
+    for it in items[n + 1:]:
+        if it.token:
+            out.append(it)
+            if len(out) == 2:
+                break
+    return out
+
+
+def only_spaces(items, a, b):
+    """Whether only spaces and line breaks are between tokens a and b."""
+    return all(
+        it.kind in (TV.Whitespace, TV.EndOfLine)
+        for it in items
+        if not it.token and a.end <= it.start < b.start
+    )
+
+
+def got(work, n, size):
+    colors = [None] * size
+    idents = []
+    for line in (work / "tokens" / f"{n}.tok").read_text().splitlines():
+        s, e, kind = line.split()
+        s, e = int(s), int(e)
+        colors[s:e] = [kind] * (e - s)
+        if kind == "Identifier":
+            idents.append((s, e))
+    return colors, idents
+
+
+def ok(want, got, byte):
+    return (
+        want == got
+        or want == ANY
+        or (want == STRING_OR_ESCAPE and got in ("String", "Escape"))
+        # slang leaves the CR of a CRLF out of a line comment, and tergi
+        # colors it with the rest of the comment.
+        or (byte == 0x0D and want is None)
+    )
+
+
+def main():
+    lines = (work / "files.txt").read_text().splitlines()
+    files = skipped = total = bad = bad_files = 0
+    known = collections.Counter()
+    for n, line in enumerate(lines):
+        lang, path = line.split("\t", 1)
+        data = pathlib.Path(path).read_bytes()
+        try:
+            text = data.decode()
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        files += 1
+        total += len(data)
+        want, want_idents, why = expect(data, text, lang)
+        colors, got_idents = got(work, n, len(data))
+        # Bytes that may get any color may hold identifiers too.
+        got_idents = [r for r in got_idents if want[r[0]] != ANY]
+        if why is not None:
+            if want_idents != got_idents or any(
+                not ok(w, g, b) for w, g, b in zip(want, colors, data)
+            ):
+                known[why] += 1
+            continue
+        bad_before = bad
+        i = 0
+        while i < len(data):
+            if ok(want[i], colors[i], data[i]):
+                i += 1
+                continue
+            bad += 1
+            ls = data.rfind(b"\n", 0, i) + 1
+            le = data.find(b"\n", i)
+            le = len(data) if le < 0 else le
+            if bad <= LIMIT:
+                line_no = data.count(b"\n", 0, ls) + 1
+                print(
+                    f"{lang} {path}:{line_no}:{i - ls + 1}: slang wants {want[i] or 'nothing'}, "
+                    f"tergi has {colors[i] or 'nothing'}\n    {data[ls:le].decode(errors='replace')!r}"
+                )
+            # One disagreement on each line is enough.
+            i = le + 1
+        if want_idents != got_idents:
+            bad += 1
+            if bad <= LIMIT:
+                first = next(
+                    (a, b) for a, b in zip(want_idents + [None], got_idents + [None]) if a != b
+                )
+                where = first[0] or first[1]
+                line_no = data.count(b"\n", 0, where[0]) + 1
+                show = lambda r: "nothing" if r is None else repr(data[r[0]:r[1]].decode())
+                print(
+                    f"{lang} {path}:{line_no}: identifiers differ, slang has {show(first[0])} "
+                    f"and tergi {show(first[1])}"
+                )
+        if bad > bad_before:
+            bad_files += 1
+    print(f"{files} files ({total} bytes) compared, {skipped} skipped because they aren't UTF-8")
+    for why, count in sorted(known.items()):
+        print(f"{count} files disagree because {why}, which is known")
+    print(f"{bad} disagreements in {bad_files} files")
+    sys.exit(1 if bad else 0)
+
+
+main()

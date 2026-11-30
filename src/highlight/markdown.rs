@@ -47,6 +47,8 @@ fn for_info(info: &str) -> Option<Language> {
         "javascript" => Some(Language::JavaScript),
         "hiphop" => Some(Language::HipHop),
         "typescript" => Some(Language::TypeScript),
+        "verilog" => Some(Language::Verilog),
+        "systemverilog" => Some(Language::SystemVerilog),
         "llvm" => Some(Language::LlvmIr),
         "python" | "python3" => Some(Language::Python),
         "rust" => Some(Language::Rust),
@@ -1915,6 +1917,15 @@ Setext
             assert_eq!(kinds_of(&text, Keyword), ["type"]);
         }
         assert_eq!(kinds_of("```java\nvar x = y;\n```", Keyword), ["var"]);
+        for lang in ["verilog", "vh", "systemverilog", "sv"] {
+            let text = format!("```{lang}\nwire x;\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["wire"]);
+        }
+        assert_eq!(kinds_of("```sv\nlogic x;\n```", Keyword), ["logic"]);
+        assert_eq!(
+            kinds_of("```verilog\nlogic x;\n```", Keyword),
+            [] as [&str; 0]
+        );
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),

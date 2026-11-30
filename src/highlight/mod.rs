@@ -29,6 +29,7 @@ mod sh;
 mod shrubbery;
 mod swift;
 mod toml;
+mod verilog;
 mod yaml;
 mod zig;
 
@@ -134,9 +135,12 @@ pub enum Language {
     Scribble,
     Shell,
     Swift,
+    /// SystemVerilog, which is Verilog with more keywords.
+    SystemVerilog,
     Toml,
     /// TypeScript, which is JavaScript with types.
     TypeScript,
+    Verilog,
     Yaml,
     Zig,
 }
@@ -217,10 +221,14 @@ impl Language {
             "scrbl" => Some(Language::Scribble),
             "sh" | "bash" => Some(Language::Shell),
             "swift" => Some(Language::Swift),
+            "sv" | "svh" => Some(Language::SystemVerilog),
             "toml" => Some(Language::Toml),
             // Declaration files such as `index.d.ts` hold TypeScript too.
             // `.tsx` files hold JSX, which the lexer doesn't read.
             "ts" | "mts" | "cts" => Some(Language::TypeScript),
+            // `.v` files can be Coq or Rocq too, so `language` reads them
+            // first.
+            "vh" => Some(Language::Verilog),
             "yaml" | "yml" => Some(Language::Yaml),
             // `.zon` files, such as `build.zig.zon`, hold Zig values.
             "zig" | "zon" => Some(Language::Zig),
@@ -327,6 +335,7 @@ impl Language {
             Language::Rust => rust::lex(text, &mut out),
             Language::Shell => sh::lex(text, &mut out),
             Language::Swift => swift::lex(text, &mut out),
+            Language::SystemVerilog | Language::Verilog => verilog::lex(text, self, &mut out),
             Language::Toml => toml::lex(text, &mut out),
             Language::Yaml => yaml::lex(text, &mut out),
             Language::Zig => zig::lex(text, &mut out),
@@ -404,14 +413,18 @@ async fn worker(
 }
 
 /// The language of a job's file, from its name, or else from a `#!`
-/// line at the top of either side.
+/// line at the top of either side. Files ending in `.v` are Verilog when
+/// either side looks like Verilog, because Coq and Rocq files end in `.v`
+/// too.
 fn language(job: &Job) -> Option<Language> {
-    Language::for_path(&job.path).or_else(|| {
-        [&job.new, &job.old]
-            .into_iter()
-            .flatten()
-            .find_map(|t| Language::for_shebang(t.lines().next()?))
-    })
+    let texts = || [&job.new, &job.old].into_iter().flatten();
+    Language::for_path(&job.path)
+        .or_else(|| {
+            let verilog =
+                job.path.ends_with(".v") && texts().any(|t| verilog::looks_like_verilog(t));
+            verilog.then_some(Language::Verilog)
+        })
+        .or_else(|| texts().find_map(|t| Language::for_shebang(t.lines().next()?)))
 }
 
 /// The full text of one side of a diff, lexed.
@@ -546,7 +559,9 @@ mod tests {
         "a.scrbl",
         "a.sh",
         "a.swift",
+        "a.sv",
         "a.toml",
+        "a.vh",
         "a.yaml",
         "a.zig",
     ];
@@ -860,6 +875,35 @@ mod tests {
             "<#a#>",
             "“",
         ]);
+        // Pieces of Verilog and SystemVerilog, such as numbers with bases,
+        // directives, macro strings and attributes.
+        pieces.extend([
+            "8'hFF",
+            "'h",
+            " 3e+2",
+            "'1",
+            "'{",
+            "1.5ns",
+            "1step",
+            "`define X ",
+            "`X",
+            "`\"",
+            "`\\`\"",
+            "``",
+            "`include <a.vh>",
+            "`begin_keywords \"1364-1995\"",
+            "`end_keywords",
+            "(* keep *)",
+            "(*",
+            "*)",
+            "@(*)",
+            "$display",
+            "\\esc ",
+            ":/",
+            "logic",
+            "bit",
+            "endmodule",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -1019,6 +1063,13 @@ mod tests {
         );
         assert_eq!(Language::for_path("Dockerfile.dockerignore"), None);
         assert_eq!(Language::for_path("dockerfile.rs"), Some(Language::Rust));
+        assert_eq!(
+            Language::for_path("rtl/a.sv"),
+            Some(Language::SystemVerilog)
+        );
+        assert_eq!(Language::for_path("a.svh"), Some(Language::SystemVerilog));
+        assert_eq!(Language::for_path("a.vh"), Some(Language::Verilog));
+        assert_eq!(Language::for_path("a.v"), None);
         assert_eq!(Language::for_path("a.lock"), None);
         assert_eq!(Language::for_path("a.b/c"), None);
         assert_eq!(Language::for_path("rs"), None);
@@ -1129,6 +1180,22 @@ mod tests {
         assert_eq!(lang("bin/x", Some("x\n"), None), None);
         assert_eq!(lang("bin/x", None, None), None);
         assert_eq!(lang("x.py", None, None), python);
+    }
+
+    #[test]
+    fn finds_verilog_by_its_text() {
+        let lang = |path, old: Option<&str>, new: Option<&str>| language(&job(path, &[], old, new));
+        let verilog = Some(Language::Verilog);
+        let module = "module top;\nendmodule\n";
+        assert_eq!(lang("rtl/top.v", None, Some(module)), verilog);
+        assert_eq!(lang("rtl/top.v", Some(module), Some("")), verilog);
+        assert_eq!(lang("defs.v", None, Some("  `define W 8\r\n")), verilog);
+        assert_eq!(lang("defs.v", None, Some("`timescale 1ns/1ps")), verilog);
+        assert_eq!(lang("rtl/top.v", None, None), None);
+        // Coq and Rocq files end in `.v` too.
+        let coq = "Require Import List.\n(* A module\n   type. *)\nContext `{Monad M}.\n";
+        assert_eq!(lang("theories/Basics.v", None, Some(coq)), None);
+        assert_eq!(lang("x.sv", None, Some(coq)), Some(Language::SystemVerilog));
     }
 
     #[test]
@@ -1324,7 +1391,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 24] = [
+    const LANGUAGES: [Language; 26] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1345,8 +1412,10 @@ mod reference {
         Language::Scribble,
         Language::Shell,
         Language::Swift,
+        Language::SystemVerilog,
         Language::Toml,
         Language::TypeScript,
+        Language::Verilog,
         Language::Yaml,
         Language::Zig,
     ];

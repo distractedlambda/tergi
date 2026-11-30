@@ -450,7 +450,7 @@ Each language has its own lexer, written with Logos and kept in
 JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
-`llvm.rs` for LLVM IR, `lua.rs` for Lua,
+`llvm.rs` for LLVM IR, `lua.rs` for Lua, `verilog.rs` for Verilog and SystemVerilog,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
 `Keyword` or `Escape`. Plain text has no token. An identifier that gets
@@ -1790,6 +1790,86 @@ features.
 `{`, the declaration before it. Those are found in one pass, so that
 long literals don't make the lexer slow.
 
+### Verilog and SystemVerilog
+
+`verilog.rs` follows the lexer of slang, a SystemVerilog compiler, in
+`source/parsing/Lexer.cpp`. Files ending in `.sv` and `.svh` are
+SystemVerilog, and files ending in `.vh` are Verilog. Coq and Rocq
+files end in `.v` too, so a `.v` file is Verilog only when either side
+of the diff looks like Verilog: a line starts with `endmodule`,
+`endfunction` or the like, or with a directive such as
+`` `timescale ``. Markdown code blocks marked `verilog`,
+`systemverilog`, `sv`, `svh` or `vh` get colors too.
+
+Verilog and SystemVerilog only differ in their keywords. Verilog gets
+those of IEEE 1364-2005, and SystemVerilog those of IEEE 1800-2023, as
+Vivado, Quartus and the commercial simulators do when they go by a
+file's extension. So `logic`, `bit` and `int` are names in a `.v`
+file. `` `begin_keywords "1364-2001" `` chooses the keywords of another
+version until its `` `end_keywords ``, and the lexer follows that. The
+version is the token after the directive, even on a later line.
+
+slang's preprocessor and parser read some tokens differently than the
+lexer does, and so do we:
+
+- The digits of a number with a base, such as `8'hFF`, are tokens of
+  their own. Spaces, comments and line breaks can come between the
+  size `8`, the base `'h` and the digits. The lexer reads the digits
+  `FF` as a name, and `1f` as the number `1` and the name `f`. The
+  parser takes the digits from the tokens after the base that could
+  be digits and touch each other, so they all get the number color.
+  A keyword can't be digits. In `'h 3e+2`, the lexer reads a real
+  number, and the parser takes `3e` as the digits and lexes `+2`
+  again, so the `+` gets the operator color.
+- A string or `<...>` after `` `include `` on the same line is the
+  name of a file. It gets the string color, and its backslashes are
+  part of the path rather than escapes.
+- Attributes, such as `(* full_case, keep = 1 *)`, are made of
+  ordinary tokens. Their `(*`, their `*)` and the names they set get
+  the attribute color, and their values get their usual colors. A `(`
+  and a `*` start an attribute unless a `)` comes next, as in `@(*)`,
+  where the statement waits for a change in anything it reads. A `;`
+  ends an attribute that has no `*)`.
+- In the body of a macro, `` `"...`" `` is a string, which can hold
+  the macro's arguments. It gets the string color, apart from escaped
+  quotes, `` `\`" ``, and comments, which the lexer still finds there.
+  It ends with its closing quote or with the body, which ends with its
+  line unless a backslash carries it on to the next one. A string that
+  starts with `` `""" `` only ends with `` `""" ``.
+- Outside the body of a macro, the preprocessor drops the quotes of
+  macro strings and `` `` ``, along with continuations. The parser
+  looks past them as it does past spaces. So we do too when we look
+  for the digits of a number, the file name of an `` `include ``, the
+  version of a `` `begin_keywords `` and the names in an attribute.
+
+Directives such as `` `define `` and `` `ifdef `` get the keyword
+color. The use of a macro, such as `` `WIDTH ``, has a backquote with
+the operator color and a name, which is an identifier, so it gets the
+color of the name in its `` `define ``. The code in each branch of an
+`` `ifdef `` gets colors, since we can't know which macros are defined.
+
+Strings get the string color, and escapes such as `\n`, `\101` and
+`\x41` get the escape color. A backslash before any other character is
+plain string. A string ends with its line, unless a backslash escapes
+the line break. A string that starts with three quotes, which
+1800-2023 added, ends with three and can go on over several lines.
+
+Integers, reals, times such as `10ns`, `1step` and unbased literals
+such as `'1` get the number color. Underscores can go anywhere after
+the first digit. Without a period, an `e` with no digits after it isn't
+an exponent, so `1e` is a number and a name, as a hexadecimal number
+needs. A unit needn't end a word, so `1sx` is the time `1s` and the
+name `x`.
+
+System tasks and functions such as `$display` and `$clog2` get the
+keyword color, like Zig's builtins. Simulators let users add their
+own, but they look like part of the language. `$` alone, as in
+`q[$]`, and `null` get the constant color. An escaped identifier such
+as `\bus[0]` takes in everything up to the next space. Brackets,
+`'{`, `,`, `;`, `:`, `::` and `.` get the punctuation color. Other
+symbols, such as `<=`, `|->`, `##` and the `'` of a cast, get the
+operator color. `:/` is one token unless a comment starts at its `/`.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -1801,7 +1881,7 @@ The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
 The C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
-Lua, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
+Lua, Verilog, SystemVerilog, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
@@ -1979,6 +2059,23 @@ leave that column blank.
   ends. LLVM's lexer reports errors in 575 of the files, which test
   errors or are templates that the tests fill in. The lexer agrees
   with it on every byte of the other 44,329.
+- `src/highlight/verilog.rs` has examples for each kind of Verilog and
+  SystemVerilog token, such as numbers with bases, macro strings,
+  attributes and `` `begin_keywords ``. `dev/reference/verilog` runs
+  the lexer of slang 12.2, through its Python bindings, over the 5,523
+  Verilog and SystemVerilog files of sv-tests, Ibex, the UVM library,
+  Icarus Verilog's tests and PicoRV32, and over random texts. It
+  follows slang's preprocessor and parser where they read tokens
+  differently, and takes the keywords after a `` `begin_keywords ``
+  from slang's syntax tree. It checks the color of each byte and where
+  each identifier starts and ends. The lexer agrees with it on all of
+  the files, and on 350,000 random texts, each read as Verilog and as
+  SystemVerilog, when we added the check. The files agreed from the
+  start. The random texts found which tokens the preprocessor drops
+  and which it doesn't, the version of a `` `begin_keywords `` on a
+  later line, and two bugs. One lost the base of a hexadecimal number
+  after its first token of digits, and the other didn't mark a macro
+  whose escaped name is only a backslash.
 - `src/highlight/python.rs` has examples for each kind of Python
   token, such as strings with prefixes, f-strings with fields and
   format specs, and soft keywords. `dev/reference/python` runs the
@@ -2241,8 +2338,9 @@ leave that column blank.
   hidden branches are.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
-  fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Racket, Rhombus, Scribble,
-  TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, and
+  fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
+  Racket, Rhombus, Scribble, TOML, YAML, Markdown and `.gitignore`
+  files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
 - The JavaScript lexer can guess wrong about a `/`. In a statement
@@ -2289,6 +2387,16 @@ leave that column blank.
   compiler joins them.
 - C and C++ read `<:` and `:>` as `[` and `]`. We read them as two
   tokens, which only changes the color of the `<` or `>`.
+- The Verilog lexer doesn't expand macros, or know which branch of an
+  `` `ifdef `` the preprocessor takes. So a macro that stands for the
+  base of a number or the version of a `` `begin_keywords `` doesn't
+  change how the tokens after it read, and a `` `begin_keywords `` in a
+  branch that the preprocessor skips still changes the keywords. The
+  check against slang lists such files as known differences, along with
+  files where a token that starts in the `<...>` after an
+  `` `include `` goes on past its `>`.
+- The encrypted code in a `` `pragma protect `` block, and in Verilog-XL's
+  `` `protected `` blocks, gets colors as if it were Verilog.
 - Python only reads `case` as a keyword in the body of a `match`
   statement. The lexer doesn't keep track of those, so it reads the
   annotation `case[x]: int` as the start of a `case`.

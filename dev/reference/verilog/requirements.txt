@@ -1,0 +1,7 @@
+# The wheels for CPython 3.15 on Linux, on x86-64 and on ARM64.
+pyslang==12.2.0 \
+    --hash=sha256:f05a9a9dd6a181f4fc0074e3f02b47b4373fc05ab88c3112d6abe321470ae7b4 \
+    --hash=sha256:389e846c6ce56c5d38ce298243e3998e64f5789fd52d82387bca1d34a6bcc321
+nanobind-backend==1.0.0 \
+    --hash=sha256:9574cc624b9fff2e8f5946211422476977e43f6b796b83e143b289ecb70df4cf \
+    --hash=sha256:d9a15c8155c465066fdf43a2589223cd41f4a688f52046f59edcded0790a8ad3

@@ -1,0 +1,10 @@
+# pyslang 12.2.0, the Python bindings of the SystemVerilog compiler slang,
+# whose lexer src/highlight/verilog.rs is checked against, and the Verilog
+# and SystemVerilog files that it's checked on.
+FROM docker.io/library/python:3.15.2-slim-trixie
+
+COPY requirements.txt fetch /build/
+RUN pip install --quiet --disable-pip-version-check --no-deps --require-hashes \
+        -r /build/requirements.txt \
+    && python /build/fetch /opt/corpus \
+    && rm -r /build

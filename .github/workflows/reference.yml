@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [c, cmake, dockerfile, fish, java, javascript, llvm, lua, python, racket, rust, sh, shrubbery, swift, typescript, yaml, zig]
+        name: [c, cmake, dockerfile, fish, java, javascript, llvm, lua, python, racket, rust, sh, shrubbery, swift, typescript, verilog, yaml, zig]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

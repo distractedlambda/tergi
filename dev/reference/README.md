@@ -78,6 +78,11 @@ that each check runs in a minute or two once its image is built.
   TypeScript files of a few npm packages, such as effect, rxjs, zod
   and type-fest. It also checks where TypeScript's own words, such as
   `type` and `readonly`, are keywords.
+- `verilog`: the lexer of slang 12.2, through its Python bindings, on
+  random texts and the Verilog and SystemVerilog files of sv-tests,
+  Ibex, the UVM library, Icarus Verilog's tests and PicoRV32. It
+  follows slang's preprocessor and parser where they read tokens
+  differently, such as the digits after `'h`.
 - `yaml`: saphyr-parser on the YAML test suite and the YAML files of a
   few large projects. Its property test in `src/highlight/yaml.rs`
   covers random documents.
