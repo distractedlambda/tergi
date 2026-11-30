@@ -1,0 +1,34 @@
+# Swift 6.4.3 and swift-syntax 604.0.0, the parser that the compiler of
+# that release uses, in a small program that checks tergi's colors, and
+# the sources of a few popular Swift packages to check them on.
+FROM docker.io/library/swift:6.4.3-noble
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# The packages in corpus.txt, each at a release, with the sums of
+# GitHub's archives. swift-syntax's tests hold odd code in strings,
+# string-processing's hold many regex literals, and SwiftLint's rules
+# hold examples in multi-line strings. This comes before the program, so
+# that changing the program doesn't download them again.
+COPY corpus.txt /tmp/corpus.txt
+RUN set -eu; \
+    mkdir /opt/corpus; \
+    while read -r sum repo tag; do \
+        name=$(basename "$repo"); \
+        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
+        mkdir "/opt/corpus/$name"; \
+        tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 --wildcards '*.swift'; \
+        rm /tmp/p.tar.gz; \
+    done < /tmp/corpus.txt
+
+# Package.resolved pins swift-syntax to the commit of its tag.
+COPY Package.swift Package.resolved /build/
+RUN cd /build && swift package resolve
+COPY Sources /build/Sources
+RUN cd /build \
+    && swift build -c release \
+    && cp .build/release/swift-check /usr/local/bin/ \
+    && rm -rf /build

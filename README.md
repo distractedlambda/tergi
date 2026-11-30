@@ -321,13 +321,13 @@ symlink, tergi writes to the file the link points to.
 
 Each theme uses the colors that a popular color scheme publishes, and
 syntax colors that follow the scheme's own. For now, only C, C++,
-CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, shell scripts, fish scripts,
+CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts, fish scripts,
 Dockerfiles, Zig, LLVM IR, Lua, Racket, Rhombus, Scribble, TOML, YAML,
 Markdown and `.gitignore` files get syntax colors. To try them out, press Ctrl+P and run "Choose theme…". The
 theme changes as you move through the list. Press Enter to keep one
 and save it to the config file, or Esc to go back.
 
-Names in C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, shell, fish,
+Names in C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish,
 Dockerfile, Zig, LLVM IR, Lua, Racket, Rhombus and Scribble code get a color picked from
 the name itself, so each use of a variable has the same color. So do the keys in JSON, TOML
 and YAML files. Keywords keep their own color. Each

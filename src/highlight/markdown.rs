@@ -1915,6 +1915,10 @@ Setext
             assert_eq!(kinds_of(&text, Keyword), ["type"]);
         }
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
+        assert_eq!(
+            kinds_of("```swift\nvar x: Int { get }\n```", Keyword),
+            ["var", "get"]
+        );
         for lang in ["py", "python", "python3"] {
             let text = format!("```{lang}\nmatch x:\n```");
             assert_eq!(kinds_of(&text, Keyword), ["match"]);

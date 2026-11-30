@@ -447,7 +447,7 @@ in the background, in a worker that `Highlighter::new` returns.
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
 `cmake.rs` for CMake, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
-JSON, `python.rs` for Python, `rust.rs` for Rust, `racket.rs` for
+JSON, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
 `llvm.rs` for LLVM IR, `lua.rs` for Lua,
@@ -1598,6 +1598,125 @@ Fish has some surprises that the lexer copies:
 Command substitutions can nest, and each level takes some stack, so
 beyond 64 levels the lexer reads them as plain text.
 
+### Swift
+
+`swift.rs` follows the lexer of swift-syntax 604.0.0, the parser that
+the Swift 6.4 compiler uses, in `Sources/SwiftParser/Lexer`. Files
+ending in `.swift` are Swift, such as `Package.swift`, and so are
+scripts with a `#!` line that runs `swift`, and Markdown code blocks
+marked `swift`.
+
+The lexer works in two passes. The first one finds the tokens the way
+swift-syntax's lexer does. That lexer has a stack of states for
+strings and the interpolations in them, so `"a \(f("b")) c"` nests.
+A string between single `"`s ends with its line, and so do the
+interpolations in it. A raw string such as `#"a\n"#` only has escapes
+and interpolations with as many `#`s after the backslash, as in
+`\#n` and `\#(x)`. The lexer's check for those `#`s takes one more
+than it needs if there is one, so in a string that starts with `#"`,
+`\##(` starts an interpolation too, and the closing quote takes all the
+`#`s after it. We do the same. In a multi-line string, a backslash at
+the end of a line leaves out the line break, and gets the escape color.
+Escapes such as `\n` and `\u{1F600}` get the escape color, and ones the
+lexer rejects, such as `\q` or `\u{110000}`, are plain string. The
+`\(` and `)` of an interpolation get the punctuation color, and the code
+between them is lexed like the rest of the file.
+
+A `/` can start a regex literal, and the lexer decides from the token
+before it and from whether white space comes before and after it, as
+it does for operators. `Lexer::operator_regex` follows
+`tryScanOperatorAsRegexLiteral`. A `/` that touches the token before it
+divides. One with white space on both sides divides after an operand,
+such as a name or a `)`. After an operator or most keywords, it starts
+a literal, even one that the lexer has to report. After `(`, `[`, `,`
+or `:`, where it can be an operator passed as an argument, as in
+`reduce(0, /)`, and wherever the `/` touches the token after it, it
+only starts a literal that is valid enough: one without a `)` that
+closes no group, a space at its start, or a space right before its
+closing `/`. A `/` ends a literal even in a character class such as
+`[/]`, as it does in swift-syntax. An extended literal such as `#/a/#` can go on for several
+lines. Regex literals get the string color, and a backslash and the
+character after it get the escape color.
+
+Operators are any run of operator characters, which include symbols
+such as `≥` and `→`. A `.` can only go on with an operator that starts
+with one, as in `..<`, and a `//` or `/*` after the first character
+starts a comment. A `!` or `?` that touches the token before it is a
+postfix operator on its own, so `a!=b` is `a!`, `=` and `b`, as it is
+to Swift. Operators get the operator color, and `.` on its own gets the
+punctuation color. In a key path such as `\.a!.b`, the parser reads
+each `.` of `.!` and `.?` on its own, so those get the punctuation
+color too. Numbers take any letters and digits after them, as the
+lexer does to report them, so `1abc` is one number, but `1.5x` is a
+number and a name. In `x.0.1`, `0` and `1` are numbers on their own.
+
+The second pass, `Words`, decides what each word means. Swift reserves
+only a few words, such as `func`, `let` and `self`, which the lexer
+always reads as keywords. Most of its keywords are contextual: `get`,
+`some`, `override`, `async` and many others are keywords only where the
+parser reads them as such, and names elsewhere. So `Words` looks at
+the tokens around each word, following the parser's rules as far as it
+can without a parser:
+
+- Modifiers such as `override`, `final`, `lazy` and `nonisolated` are
+  keywords where a declaration starts, before other modifiers and a
+  word that starts a declaration, such as `func` or `var`, as in
+  `atStartOfDeclaration`. So in `let lazy = 1` or `open(url)`, they're
+  names. A declaration starts at the start of a line or after `{`,
+  `}`, `;`, attributes and modifiers, unless the line before ends with
+  something that goes on, such as an infix operator or a `,`.
+- The braces after a `var` or `let` with a type, or after a
+  `subscript`, can hold accessors such as `get`, `set`, `willSet` and
+  `didSet`. The parser reads them as accessors as long as each one
+  starts with the name of one, after attributes and modifiers such as
+  `mutating`. Otherwise the braces hold a getter's body. After an
+  initial value, as in `var x = 0 { didSet { } }`, only observers can
+  follow, and other braces are a trailing closure.
+- `some`, `any`, `each` and specifiers such as `borrowing` and
+  `sending` are keywords before a type, where one comes, as after `:`,
+  `->`, `as` or `(`. So `case some(Wrapped)` and `f(sending x: Int)`
+  have names. `Type` and `Protocol` after a `.` make metatypes in a
+  type, as in `x: T.Type`, but in an expression such as `T.Type.self`
+  they're names of members.
+- `await` is a keyword where an expression can start. `copy`,
+  `consume`, `unsafe`, `each`, `yield` and `discard` are keywords before
+  an expression on the same line, which `prefixes` checks the way
+  `atContextualKeywordPrefixedSyntax` does. `async` is a keyword after
+  the `)` of parameters, or before `in`, `throws` or `->`.
+- `weak` and `unowned` are keywords in a closure's capture list, as in
+  `[weak self]`.
+- The words of an availability list, such as `deprecated` and
+  `message`, are keywords in `@available` and `#available`, and the
+  periods in a version such as `macOS 10.15` get the punctuation color,
+  because the parser reads the version as numbers. A few other
+  attributes, such as `@_documentation(visibility:)`, have keywords of
+  their own, and so do `precedencegroup` declarations.
+
+Reserved words can name things too. After a `.`, a reserved word is the
+name of a member, as in `.default`, except for `init`, `self` and
+`Self`. An argument label, as in `f(for: x)` or `d[k, default: 0]`, the
+label of a trailing closure, as in `} catch: {`, and the name of a
+parameter, as in `func f(_ in: Int)`, are names. But the labels of a
+compound name, as in `f(for:)`, stay keywords. `true`, `false` and
+`nil` get the constant color, and `_` the keyword color.
+
+An attribute gets the attribute color from its `@` to the end of its
+name, as in `@objc` or `@Foo.Bar`. A `#` and the name after it get the
+keyword color, both for directives such as `#if` and for macros such as
+`#selector` and `#Preview`. Nobody can define a directive, and macros
+in Swift stand out the way builtins do in Zig. Every other name is an
+identifier, including names in backquotes such as `` `class` ``, and
+`$0`.
+
+swift-syntax only reads some contextual words with experimental
+features turned on, such as `then` and the accessors `read` and
+`modify`. We read them as names, as swift-syntax does without those
+features.
+
+`Words` keeps the bracket that each token is inside of, and for each
+`{`, the declaration before it. Those are found in one pass, so that
+long literals don't make the lexer slow.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -1608,7 +1727,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
 Lua, Racket, Scribble and Rhombus lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -1946,6 +2065,23 @@ leave that column blank.
   TypeScript's own words is a keyword exactly where the parser reads it
   as one. The lexer agrees on all of the files, and on all of the
   127,160 words.
+- `src/highlight/swift.rs` has examples for each kind of Swift token,
+  such as raw strings, interpolations, regex literals and numbers, and
+  for the words that are only keywords in some places.
+  `dev/reference/swift` parses the 5,294 `.swift` files of 13
+  packages, such as swift-syntax, swift-nio, swift-collections,
+  Alamofire and SwiftLint, with swift-syntax 604.0.0. It checks the
+  color of each byte, escapes included, and where each identifier
+  starts and ends, so it checks each contextual keyword and each
+  reserved word used as a name too. It also checks random texts
+  against swift-syntax's lexer alone, since the parser's keywords mean
+  little in them. The lexer agrees on all of the files, and on 100,000
+  random texts with seed 12. Before we followed the parser's rules for
+  contextual keywords, 55,870 bytes disagreed. The random texts found
+  the extra `#` that the lexer takes after a backslash in a raw
+  string, that a tab doesn't count as a space before the closing `/`
+  of a regex literal, that `#if_x` is a `#` and a name, and that a
+  `#!` after a NUL is a shebang line.
 - `src/highlight/json.rs` has examples for each kind of JSON token,
   such as keys, escapes, comments and words that only start like
   values. Its property test builds random valid documents, with
@@ -2018,7 +2154,7 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, shell scripts,
+- Only C, C++, CMake, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Racket, Rhombus, Scribble,
   TOML, YAML, Markdown and `.gitignore` files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
@@ -2038,6 +2174,16 @@ leave that column blank.
   keyword color. It does the same in JavaScript class bodies. The `{`
   of an old type assertion, `<T>{ ... }`, opens a block rather than an
   object literal.
+- The Swift lexer guesses which words are contextual keywords from the
+  tokens around them. It agrees with the parser on the files that
+  `dev/reference/swift` checks, but code laid out differently can fool
+  it. For example, in `let t = [Int.Type].self`, the parser reads
+  `[Int.Type]` as an expression, where `Type` is a name, but the lexer
+  sees a type in brackets and colors `Type` as a keyword.
+- swift-syntax skips a merge conflict, from `<<<<<<< ` at the start of
+  a line to the line that starts with `>>>>>>> `, as if it were a
+  comment. We lex both sides of a conflict as code, so that a
+  conflicted file keeps its colors.
 - The frontmatter of a cargo script, which is still unstable in Rust,
   is lexed as Rust code.
 - In Markdown, named entities such as `&foo;` get the escape color

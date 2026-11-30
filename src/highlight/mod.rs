@@ -26,6 +26,7 @@ mod racket;
 mod rust;
 mod sh;
 mod shrubbery;
+mod swift;
 mod toml;
 mod yaml;
 mod zig;
@@ -130,6 +131,7 @@ pub enum Language {
     Rust,
     Scribble,
     Shell,
+    Swift,
     Toml,
     /// TypeScript, which is JavaScript with types.
     TypeScript,
@@ -211,6 +213,7 @@ impl Language {
             "rs" => Some(Language::Rust),
             "scrbl" => Some(Language::Scribble),
             "sh" | "bash" => Some(Language::Shell),
+            "swift" => Some(Language::Swift),
             "toml" => Some(Language::Toml),
             // Declaration files such as `index.d.ts` hold TypeScript too.
             // `.tsx` files hold JSX, which the lexer doesn't read.
@@ -256,6 +259,7 @@ impl Language {
             }
             "fish" => return Some(Language::Fish),
             "node" | "nodejs" => return Some(Language::JavaScript),
+            "swift" => return Some(Language::Swift),
             // Deno runs JavaScript too, which the TypeScript lexer reads
             // as well.
             "ts-node" | "ts-node-esm" | "tsx" | "deno" => return Some(Language::TypeScript),
@@ -316,6 +320,7 @@ impl Language {
             }
             Language::Rust => rust::lex(text, &mut out),
             Language::Shell => sh::lex(text, &mut out),
+            Language::Swift => swift::lex(text, &mut out),
             Language::Toml => toml::lex(text, &mut out),
             Language::Yaml => yaml::lex(text, &mut out),
             Language::Zig => zig::lex(text, &mut out),
@@ -533,6 +538,7 @@ mod tests {
         "a.rs",
         "a.scrbl",
         "a.sh",
+        "a.swift",
         "a.toml",
         "a.yaml",
         "a.zig",
@@ -804,6 +810,28 @@ mod tests {
             "# escape=`",
             "# syntax=x",
         ]);
+        // Pieces of Swift, such as raw strings, interpolations, regex
+        // literals and the words that are only keywords in some places.
+        pieces.extend([
+            "#\"",
+            "\"#",
+            "##\"",
+            "\\(",
+            "\\#(",
+            "#/",
+            "/#",
+            "x = /a/",
+            "var x: Int {",
+            " get set ",
+            "didSet",
+            "some ",
+            "override func",
+            "f(for: x)",
+            "@objc",
+            "#selector",
+            "<#a#>",
+            "“",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -925,6 +953,8 @@ mod tests {
         assert_eq!(Language::for_path("a-1.0-1.rockspec"), Some(Language::Lua));
         assert_eq!(Language::for_path(".luacheckrc"), Some(Language::Lua));
         assert_eq!(Language::for_path("a/b.py"), Some(Language::Python));
+        assert_eq!(Language::for_path("Sources/a.swift"), Some(Language::Swift));
+        assert_eq!(Language::for_path("Package.swift"), Some(Language::Swift));
         assert_eq!(Language::for_path("a.pyi"), Some(Language::Python));
         assert_eq!(Language::for_path("x/a.sh"), Some(Language::Shell));
         assert_eq!(Language::for_path("a.bash"), Some(Language::Shell));
@@ -1008,6 +1038,8 @@ mod tests {
                 "#!/usr/bin/env -S deno run --allow-net",
                 Some(Language::TypeScript),
             ),
+            ("#!/usr/bin/env swift", Some(Language::Swift)),
+            ("#!/usr/bin/swift", Some(Language::Swift)),
             ("#!/usr/bin/env racket", Some(Language::Racket)),
             ("#! /usr/local/bin/racket -u", Some(Language::Racket)),
             ("#!/usr/bin/racketcs", Some(Language::Racket)),
@@ -1257,7 +1289,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 22] = [
+    const LANGUAGES: [Language; 23] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1276,6 +1308,7 @@ mod reference {
         Language::Rust,
         Language::Scribble,
         Language::Shell,
+        Language::Swift,
         Language::Toml,
         Language::TypeScript,
         Language::Yaml,

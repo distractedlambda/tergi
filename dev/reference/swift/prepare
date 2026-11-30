@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copies the .swift files of the packages in the image into the work
+# directory, where the dev image can read them, writes random texts next
+# to them, and lists them all in files.txt.
+#
+# Usage: prepare <work>. CASES sets the number of random texts (default
+# 3000), and SEED the random seed (default 7).
+
+set -eu
+work=$1
+corpus=$work/corpus
+
+# The image has the files already, so this only saves the copy on reruns.
+if [ ! -d "$corpus" ]; then
+    rm -rf "$corpus.tmp"
+    # Not -a, which would keep the label that SELinux gives the image's files,
+    # so the dev image couldn't read the copy.
+    cp -R --preserve=mode,timestamps /opt/corpus "$corpus.tmp"
+    mv "$corpus.tmp" "$corpus"
+fi
+
+cases=${CASES:-3000}
+seed=${SEED:-7}
+rm -rf "$work/texts"
+swift-check generate "$work/texts" "$cases" "$seed"
+
+{
+    find "$corpus" -type f -name '*.swift' | LC_ALL=C sort
+    i=0
+    while [ "$i" -lt "$cases" ]; do
+        echo "$work/texts/$i.swift"
+        i=$((i + 1))
+    done
+} | sed 's/^/Swift\t/' > "$work/files.txt"
+echo "$(wc -l < "$work/files.txt") files, $cases of them random texts with seed $seed"

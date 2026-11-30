@@ -1,0 +1,5 @@
+#!/bin/sh
+# Compares tergi's tokens with swift-syntax's parser. The work is done by
+# Sources/swift-check/main.swift, which the Containerfile builds.
+# Usage: compare <work>
+exec swift-check compare "$1"

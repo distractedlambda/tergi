@@ -65,6 +65,11 @@ that each check runs in a minute or two once its image is built.
   source and bash-completion.
 - `shrubbery`: the shrubbery lexer that DrRacket uses, on random texts
   and the Rhombus files in the Rhombus repository.
+- `swift`: the parser of swift-syntax 604.0.0, from Swift 6.4.3, on
+  the Swift files of a few packages, such as swift-syntax, swift-nio,
+  Alamofire and SwiftLint, and its lexer on random texts. It also
+  checks where Swift's contextual words, such as `get` and `some`, are
+  keywords.
 - `typescript`: the parser of the TypeScript compiler 6.0.3 on the
   TypeScript files of a few npm packages, such as effect, rxjs, zod
   and type-fest. It also checks where TypeScript's own words, such as
