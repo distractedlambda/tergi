@@ -1946,6 +1946,10 @@ Setext
             let text = format!("```{lang}\ndata class A(val x: Int)\n```");
             assert_eq!(kinds_of(&text, Keyword), ["data", "class", "val"]);
         }
+        for lang in ["scala", "sbt", "sc", "mill"] {
+            let text = format!("```{lang}\ndef f(using x: A)\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["def", "using"]);
+        }
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),
             ["var", "get"]

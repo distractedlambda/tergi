@@ -447,7 +447,7 @@ in the background, in a worker that `Highlighter::new` returns.
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
 `cmake.rs` for CMake, `groovy.rs` for Groovy, `java.rs` for Java, `javascript.rs` for JavaScript, HipHop.js and TypeScript, `json.rs` for
-JSON, `kotlin.rs` for Kotlin, `python.rs` for Python, `rust.rs` for Rust, `swift.rs` for Swift, `racket.rs` for
+JSON, `kotlin.rs` for Kotlin, `python.rs` for Python, `rust.rs` for Rust, `scala.rs` for Scala, `swift.rs` for Swift, `racket.rs` for
 Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
@@ -528,8 +528,8 @@ spans are cut at the end of the diff's line.
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
 name doesn't give a language, `Language::for_shebang` looks for a `#!`
-line that runs Python, a shell in the sh family, Node, Groovy, Java, Kotlin,
-Racket or Emacs.
+line that runs Python, a shell in the sh family, Node, Groovy, Java,
+Kotlin, Scala, Racket or Emacs.
 Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
@@ -1969,6 +1969,111 @@ Fish has some surprises that the lexer copies:
 Command substitutions can nest, and each level takes some stack, so
 beyond 64 levels the lexer reads them as plain text.
 
+### Scala
+
+`scala.rs` follows the scanner of the Scala 3.10 compiler,
+`Scanners.scala`, and the parts of its parser, `Parsers.scala`, that
+decide where a soft keyword is a keyword. It reads Scala 2 code too,
+as Scala 3 does. Files ending in `.scala` are Scala, and so are sbt
+builds in `.sbt` files, Mill builds in `.mill` files, and worksheets
+and scripts in `.sc` files, which older Mill builds use too.
+SuperCollider's classes are in `.sc` files as well, but we read those
+as Scala. Scripts whose `#!` line runs `scala`, `scala-cli` or `amm`
+are Scala, and so are Markdown code blocks marked `scala`, `sbt`, `sc`
+or `mill`. scala-cli and Ammonite leave out a `#!` line at the top, and it
+gets the comment color.
+
+Comments nest. A string between `"`s ends with its line, but a
+backslash takes in the character after it, even a line break, as the
+scanner does to report it. Escapes such as `\n`, `\s` and `\u00e9` get
+the escape color. Octal escapes, which Scala 3 rejects, and other
+backslashes are plain string. A string between `"""`s can go on over
+several lines and has no escapes, and its closing quotes take in any
+more quotes right after them, so `""""` ends with a quote in the
+string.
+
+A name right before a `"` is an interpolator, as in `s"..."` or
+`sql"..."`, unless it's reserved, and it gets the color of a name. In
+the string, `$x` and `${...}` hold code, which nests, so the braces
+can hold strings of their own. The `$` and the braces get the
+punctuation color, and `$$` and `$"`, which stand for `$` and `"`, get
+the escape color. What escapes mean is up to the interpolator. Most of
+them read escapes as `s` does, so escapes get the escape color, even
+between `"""`s, but not after `raw`. On one line, a backslash keeps a
+`"` after it from ending the string, as the scanner reads it. The
+scanner reads a name before a single `'` as an interpolator too, which
+the parser then rejects, and so do we.
+
+A `'` starts a character literal, such as `'a'` or `'\n'`, unless a
+name or an operator follows that the next character doesn't close. So
+`'x` and `'+` quote a name in a macro, or were symbol literals in Scala
+2, and `'{` and `'[` quote code and types. The `'` gets the keyword
+color, and so does the `$` of a splice such as `${x}`. Three or more
+`'`s start a dedented string, which an experimental language feature
+adds. They're an error without it, so we always read them that way.
+
+Numbers follow `getNumber`, with `0x` and `0b`, `_` between digits, a
+suffix `L`, and a fraction, an exponent or a suffix `f` or `d`. Letters
+after an integer start a name, so `1.toString` is a number, a `.` and
+a name, and so is `1.` before a name, but `1.5` is one number.
+
+Names start with a letter, `$` or `_`, and go on with letters, digits,
+`$` and `_`. After a `_`, operator characters end a name, as in
+`foo_+` and `x_=`. Operators are runs of symbols, including math and
+other symbols such as `≤`, but a `/` that starts a comment ends one.
+Names in backquotes are identifiers. Reserved words get the keyword
+color, and `true`, `false` and `null` get the constant color. Reserved
+symbols such as `=>`, `<-`, `<:` and `#`, and operators, get the
+operator color. `:` gets the punctuation color, as brackets, `,`, `;`
+and `.` do, and `_` gets the keyword color.
+
+A `<` after white space, `{`, `(` or `>`, and before a letter, `_`,
+`!` or `?`, starts an XML literal, as the scanner decides. The lexer
+reads it as the compiler's `MarkupParsers` does: tags and their
+attributes, text, comments, `<![CDATA[...]]>`, entities such as
+`&amp;`, and Scala code in braces, which `{{` and `}}` don't start or
+end. Tags get the colors that Markdown gives HTML, and text is plain.
+Another element can follow the first after white space.
+
+Scala 3's soft keywords are names to the scanner, and the parser
+decides from the tokens around them whether they're keywords. So
+`Words` looks at the tokens around each one, the way the parser does,
+as far as it can without a parser. A soft keyword after a `.` names a
+member, and one after `def`, `val` and the like names what they
+define. Otherwise:
+
+- `inline`, `opaque`, `open`, `transparent`, `infix`, `into`, `erased`
+  and `tracked` are modifiers before a reserved modifier or a word that
+  starts a definition, maybe after other soft modifiers, as in
+  `transparent inline def`, unless a blank line comes between. They are
+  at the start of a parameter too, as in `(inline x: Int)` or
+  `(tracked val x: Int)`. `inline` is a keyword before an expression,
+  as in `inline if` and `inline x match`, unless an operand comes
+  before it on its line, as in `a inline b`, or it's in a pattern.
+- `using` is a keyword right after the `(` of parameters or arguments,
+  as in `(using ctx: Context)` and `f(using ctx)`, unless `)`, `,`, `:`
+  or `=` follows it.
+- `extension` is a keyword at the start of a statement, before `(` or
+  `[`.
+- `derives` is a keyword in the header of a class, trait, object or
+  enum, between a parent and the type class it derives.
+- `as` is a keyword where it renames something in an import or an
+  export, as in `import a.{b as c}`, and where it names a context
+  bound, in brackets or in a `type` definition, as in
+  `[T: Ord as ord]`.
+- `end` is a keyword in an end marker, as the scanner's `isEndMarker`
+  decides: it starts a line, and a name or one of a few reserved words
+  such as `if` or `val` follows it on the same line, which nothing
+  follows.
+
+The `@` of an annotation and its name, as in `@main` or `@a.b.C`, get
+the attribute color. In a pattern, an `@` after a name binds the name
+to a pattern, as in `case x @ Some(_)`, and gets the operator color,
+unless it's in a type in the pattern, as in `case x: (T @unchecked)` or
+`List[T @unchecked]`. A pattern starts after `case`, `val` and `var`,
+and at each generator of a `for`. The pattern of a `case` ends at its
+`=>` or `if`. The others end at `=` or `<-`, or with their line.
+
 ### Swift
 
 `swift.rs` follows the lexer of swift-syntax 604.0.0, the parser that
@@ -2257,7 +2362,7 @@ uses the hash to pick one of the colors in `Theme::identifiers`.
 The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
-The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
+The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Python, Rust, Scala, Swift, shell, fish, Zig, LLVM IR,
 Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
@@ -2684,6 +2789,29 @@ leave that column blank.
   of the files and on 100,000 random texts with seed 11. When we added
   the check, 21 files differed: the context receivers that a script
   gives up on, and `#!` lines without a line break after them.
+- `src/highlight/scala.rs` has examples for each kind of Scala token,
+  such as interpolated strings, quotes, numbers and XML literals, for
+  each soft keyword where it's a keyword and where it's a name, and for
+  annotations and binders. `dev/reference/scala` parses the 30,227
+  `.scala` files in the sources and tests of Scala 3.10.1 and Scala
+  2.13.18, cats 2.13.0, ZIO 2.1.27 and scala-xml 2.5.0 with the
+  compiler of Scala 3.10.1, and records the tokens that its scanner
+  gives the parser. Scala 2's files are parsed with
+  `-source:3.0-migration`. It checks the color of each byte, escapes
+  included, and where each identifier starts and ends. A soft keyword
+  has to be a keyword exactly where no tree of the parser names it, and
+  an `@` has to start an annotation exactly where a tree has one. Only
+  where XML literals end is checked, since the parser reads them
+  itself. The parser rejects 1,673 of the files, mostly tests of its
+  errors and code that needs options. The lexer agrees on all of the
+  28,553 others, and on the 34,233 soft words in them, except 76 that
+  use capture checking, which `Known gaps` lists, and one that uses the
+  experimental `magic` feature. The check also reads random texts with
+  the scanner alone, up to its first error, and the lexer agrees on
+  100,000 of them with seed 11. They found that the scanner reads a
+  name before a single `'` as an interpolator, that `':` quotes an
+  operator, and that the compiler looks at one UTF-16 unit for the
+  first character of an XML tag.
 - `src/highlight/swift.rs` has examples for each kind of Swift token,
   such as raw strings, interpolations, regex literals and numbers, and
   for the words that are only keywords in some places.
@@ -2773,7 +2901,7 @@ leave that column blank.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
-- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Swift, shell scripts,
+- Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
@@ -2794,6 +2922,21 @@ leave that column blank.
   keyword color. It does the same in JavaScript class bodies. The `{`
   of an old type assertion, `<T>{ ... }`, opens a block rather than an
   object literal.
+- The Scala lexer guesses which words are soft keywords, and which `@`s
+  bind names in patterns, from the tokens around them. It agrees with
+  the parser on the files that `dev/reference/scala` checks, but code
+  laid out differently can fool it. For example, `x derives y` in the
+  header of a class, after its parents, gets the keyword color, and so
+  does `using` in a parenthesized expression such as `(using + 1)`. A
+  pattern that goes on to the next line after `val`, or after a
+  generator of a `for` without brackets, ends there, so an `@` that
+  binds a name on that line gets the attribute color.
+- Capture checking, an experimental feature of Scala 3, changes the
+  syntax: it adds `^` after types, capture sets in braces, and soft
+  keywords such as `update` and `consume`. The lexer doesn't read it,
+  so those words are names, and `dev/reference/scala` leaves out the
+  76 files where that shows. A file turns it on with a language import,
+  or a build with an option.
 - The Swift lexer guesses which words are contextual keywords from the
   tokens around them. It agrees with the parser on the files that
   `dev/reference/swift` checks, but code laid out differently can fool

@@ -76,6 +76,10 @@ that each check runs in a minute or two once its image is built.
 - `rust`: rustc's lexer, from the crate `ra-ap-rustc_lexer` 0.183.0,
   and its escapes, from `rustc-literal-escaper` 0.0.8, on random texts
   and the `.rs` files in Rust 1.100.0's source.
+- `scala`: the scanner and parser of Scala 3.10.1 on the sources and
+  tests of Scala 3 and Scala 2.13, cats, ZIO and scala-xml, and the
+  scanner on random texts. It also checks where soft keywords, such as
+  `using` and `inline`, are keywords.
 - `sh`: bash 5.3, patched to report where its tokens are, on random
   texts, bash's own tests and examples, and the shell scripts in git's
   source and bash-completion.

@@ -1,0 +1,46 @@
+# The compiler of Scala 3.10.1, whose scanner and parser
+# src/highlight/scala.rs is checked against, and the Scala files that it's
+# checked on: the sources and tests of Scala 3 and Scala 2.13, cats, ZIO
+# and scala-xml. The JDK image has no curl, so a Debian image downloads
+# them, and coursier, which fetches the compiler.
+FROM docker.io/library/debian:trixie-slim AS corpus
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    curl -fsSL -o /opt/coursier \
+        https://github.com/coursier/coursier/releases/download/v2.1.27/coursier; \
+    echo "3ca246c74dd46225cc9c1e708a06a50529aa0b554cd5bff93324bf5e6fe065a6  /opt/coursier" \
+        | sha256sum -c -
+
+# The repositories in corpus.txt, each at a release, with the sums of
+# GitHub's archives. Only their .scala files.
+COPY corpus.txt /tmp/corpus.txt
+RUN set -eu; \
+    mkdir /opt/corpus; \
+    while read -r sum repo tag name; do \
+        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
+        mkdir "/opt/corpus/$name"; \
+        tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 --wildcards '*.scala'; \
+        rm /tmp/p.tar.gz; \
+    done < /tmp/corpus.txt
+
+FROM docker.io/library/eclipse-temurin:27.0.1.0-jdk
+
+COPY --from=corpus /opt/corpus /opt/corpus
+COPY --from=corpus /opt/coursier /opt/coursier
+
+# The compiler and the libraries it needs, in coursier's cache in the
+# image, and their class path.
+RUN mkdir /opt/scala \
+    && sh /opt/coursier fetch --classpath org.scala-lang:scala3-compiler_3:3.10.1 \
+       > /opt/scala/classpath
+
+# Compare.scala reads the compiler's tokens and trees.
+COPY Compare.scala /src/Compare.scala
+RUN mkdir /opt/compare \
+    && java -cp "$(cat /opt/scala/classpath)" dotty.tools.dotc.Main \
+       -classpath "$(cat /opt/scala/classpath)" -d /opt/compare /src/Compare.scala

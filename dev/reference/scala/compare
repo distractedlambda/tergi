@@ -1,0 +1,6 @@
+#!/bin/sh
+# Compares tergi's tokens with those of the Scala 3 compiler. The work is
+# done by Compare.scala, which the Containerfile builds.
+# Usage: compare <work>
+cp=$(cat /opt/scala/classpath)
+exec java -Xss16m -cp "/opt/compare:$cp" dotty.tools.dotc.tergicheck.Compare "$cp" "$1"

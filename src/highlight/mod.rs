@@ -28,6 +28,7 @@ mod markdown;
 mod python;
 mod racket;
 mod rust;
+mod scala;
 mod sh;
 mod shrubbery;
 mod swift;
@@ -139,6 +140,7 @@ pub enum Language {
     Racket,
     Rhombus,
     Rust,
+    Scala,
     Scribble,
     Shell,
     Swift,
@@ -242,6 +244,10 @@ impl Language {
             "rkt" | "rktl" | "rktd" => Some(Language::Racket),
             "rhm" => Some(Language::Rhombus),
             "rs" => Some(Language::Rust),
+            // sbt and Mill builds, and worksheets and scripts in `.sc`
+            // files, which older Mill builds use too. SuperCollider's
+            // classes end in `.sc` as well, but they're rarer.
+            "scala" | "sbt" | "sc" | "mill" => Some(Language::Scala),
             "scrbl" => Some(Language::Scribble),
             "sh" | "bash" => Some(Language::Shell),
             "swift" => Some(Language::Swift),
@@ -305,6 +311,9 @@ impl Language {
             // runs Kotlin scripts too.
             "kotlin" | "kotlinc" | "kotlinc-jvm" | "kscript" => return Some(Language::Kotlin),
             "node" | "nodejs" => return Some(Language::JavaScript),
+            // scala-cli runs scripts, and so do the `scala` command that
+            // wraps it and Ammonite.
+            "scala" | "scala-cli" | "amm" => return Some(Language::Scala),
             "swift" => return Some(Language::Swift),
             // Deno runs JavaScript too, which the TypeScript lexer reads
             // as well.
@@ -369,6 +378,7 @@ impl Language {
                 racket::lex(text, self, &mut out);
             }
             Language::Rust => rust::lex(text, &mut out),
+            Language::Scala => scala::lex(text, &mut out),
             Language::Shell => sh::lex(text, &mut out),
             Language::Swift => swift::lex(text, &mut out),
             Language::SystemVerilog | Language::Verilog => verilog::lex(text, self, &mut out),
@@ -596,6 +606,7 @@ mod tests {
         "a.rkt",
         "a.rhm",
         "a.rs",
+        "a.scala",
         "a.scrbl",
         "a.sh",
         "a.swift",
@@ -943,6 +954,35 @@ mod tests {
             "<#a#>",
             "“",
         ]);
+        // Pieces of Scala, such as interpolations, quotes, XML and soft
+        // keywords.
+        pieces.extend([
+            "s\"",
+            "s\"\"\"",
+            "$x",
+            "${",
+            "$$",
+            "'a'",
+            "'{",
+            "'x",
+            "'''",
+            "`a`",
+            "foo_+",
+            " <a ",
+            "</a>",
+            "/>",
+            "<!--",
+            "&amp;",
+            "@a ",
+            "x @ ",
+            "\nend f",
+            "using ",
+            "inline ",
+            "extension (",
+            " derives ",
+            " as ",
+            "1.0f",
+        ]);
         // Pieces of Verilog and SystemVerilog, such as numbers with bases,
         // directives, macro strings and attributes.
         pieces.extend([
@@ -1155,6 +1195,10 @@ mod tests {
         assert_eq!(Language::for_path("a-1.0-1.rockspec"), Some(Language::Lua));
         assert_eq!(Language::for_path(".luacheckrc"), Some(Language::Lua));
         assert_eq!(Language::for_path("a/b.py"), Some(Language::Python));
+        assert_eq!(Language::for_path("src/A.scala"), Some(Language::Scala));
+        assert_eq!(Language::for_path("build.sbt"), Some(Language::Scala));
+        assert_eq!(Language::for_path("build.sc"), Some(Language::Scala));
+        assert_eq!(Language::for_path("build.mill"), Some(Language::Scala));
         assert_eq!(Language::for_path("Sources/a.swift"), Some(Language::Swift));
         assert_eq!(Language::for_path("Package.swift"), Some(Language::Swift));
         assert_eq!(Language::for_path("a.pyi"), Some(Language::Python));
@@ -1263,6 +1307,9 @@ mod tests {
                 "#!/usr/bin/env -S deno run --allow-net",
                 Some(Language::TypeScript),
             ),
+            ("#!/usr/bin/env -S scala-cli shebang", Some(Language::Scala)),
+            ("#!/usr/bin/env amm", Some(Language::Scala)),
+            ("#!/usr/bin/env -S scala run", Some(Language::Scala)),
             ("#!/usr/bin/env swift", Some(Language::Swift)),
             ("#!/usr/bin/swift", Some(Language::Swift)),
             ("#!/usr/bin/env racket", Some(Language::Racket)),
@@ -1530,7 +1577,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 30] = [
+    const LANGUAGES: [Language; 31] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1551,6 +1598,7 @@ mod reference {
         Language::Racket,
         Language::Rhombus,
         Language::Rust,
+        Language::Scala,
         Language::Scribble,
         Language::Shell,
         Language::Swift,
