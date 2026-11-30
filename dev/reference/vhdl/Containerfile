@@ -1,0 +1,40 @@
+# libghdl 5.0.1 from Debian trixie, the library form of the VHDL compiler
+# GHDL, whose scanner src/highlight/vhdl.rs is checked against, and the
+# VHDL files that it's checked on: GHDL's tests and libraries, OSVVM,
+# UVVM, VUnit, NEORV32 and Open Logic. The scripts here are in Python and
+# call libghdl through ctypes, so they only need its standard library.
+FROM docker.io/library/debian:trixie-slim
+
+# The version glob keeps GHDL's own version fixed while letting Debian's
+# build number differ between architectures.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        'libghdl-5-0-1=5.0.1+dfsg-*' python3 ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Only the VHDL files of each archive are kept, and from GHDL's source
+# the list of its tokens, which compare reads to know their numbers.
+RUN set -eu; \
+    mkdir /opt/corpus /opt/ghdl; \
+    cd /opt/corpus; \
+    get() { \
+        curl -fsSL -o /tmp/corpus.tar.gz "$2"; \
+        echo "$1  /tmp/corpus.tar.gz" | sha256sum -c -; \
+        tar xzf /tmp/corpus.tar.gz; \
+        rm /tmp/corpus.tar.gz; \
+    }; \
+    get a4cef27312a158c28498eeb62a470007354755b267adb62005a04b66143a1f92 \
+        https://github.com/ghdl/ghdl/archive/refs/tags/v5.0.1.tar.gz; \
+    cp ghdl-5.0.1/pyGHDL/libghdl/vhdl/tokens.py /opt/ghdl/; \
+    get 2062fd1045c8c2ac41cfd4b11087a143055af2bacaa77df421a65d45ddd23cd0 \
+        https://github.com/OSVVM/OSVVM/archive/refs/tags/2026.09.tar.gz; \
+    get 01ba6c1d4f584a7975d99c397360815bb4e39dd630db4f4f6799f5b3eaa3eb9b \
+        https://github.com/UVVM/UVVM/archive/refs/tags/v2024.07.04.tar.gz; \
+    get c5b0f7d95e22526f484a09bfbe8ee2e6be570184f72d054a0a85a3b0d5295f9d \
+        https://github.com/VUnit/vunit/archive/refs/tags/v5.0.0-dev.16.tar.gz; \
+    get 8bb22a11c2de3767bcd9672dec97a22175858346071c2a1f0aa29d9788e19129 \
+        https://github.com/stnolting/neorv32/archive/refs/tags/v1.13.8.tar.gz; \
+    get 0f15e0c4f7183966a141d2b991aff432e8458fa377d985b8c7a04bfe4c76d40d \
+        https://github.com/open-logic/open-logic/archive/refs/tags/4.8.0.tar.gz; \
+    find . ! -type d ! \( -type f \( -iname '*.vhd' -o -iname '*.vhdl' \) \) -delete; \
+    find . -type d -empty -delete

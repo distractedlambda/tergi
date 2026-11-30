@@ -1931,6 +1931,10 @@ Setext
             let text = format!("```{lang}\n(f :k)\n```");
             assert_eq!(kinds_of(&text, Keyword), [":k"]);
         }
+        for lang in ["vhdl", "vhd"] {
+            let text = format!("```{lang}\nSIGNAL x : bit;\n```");
+            assert_eq!(kinds_of(&text, Keyword), ["SIGNAL"]);
+        }
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         assert_eq!(
             kinds_of("```swift\nvar x: Int { get }\n```", Keyword),

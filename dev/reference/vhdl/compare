@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Checks tergi's VHDL lexer against GHDL's scanner.
+
+GHDL's scanner, from libghdl, reads each file as VHDL-2019 and gives its
+tokens. From those, this works out the color that each byte should get
+and checks it against tergi's colors. It also checks that each
+identifier starts and ends in the same place, since identifiers get
+their colors from their names.
+
+GHDL reads Latin-1, and tergi reads UTF-8 but takes each character as
+Latin-1 where it fits. So each file goes to GHDL in Latin-1, with each
+character past Latin-1 written as an inverted question mark, which is a
+symbol that has no meaning outside strings and comments, as tergi reads
+those characters. Offsets are mapped back to the UTF-8 file.
+
+The scanner skips comments, along with what isn't VHDL, such as the
+rest of the line after a tool directive or a Git conflict marker. This
+finds the comments between the tokens as the scanner does. Whatever
+else it skipped may get any color.
+
+A tick that a name or a keyword follows, as in x'length, gets the
+attribute color, along with that name. Other ticks are operators.
+
+Usage: compare <work> [how many disagreements to show]
+"""
+
+import ctypes
+import glob
+import os
+import pathlib
+import re
+import sys
+import tempfile
+
+work = pathlib.Path(sys.argv[1])
+LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+
+# Bytes whose color doesn't matter. Every other expected color is one of
+# tergi's kinds.
+ANY = "anything"
+
+# The numbers of GHDL's tokens, from the enumeration in its Python
+# bindings.
+TOK = {
+    m[1]: int(m[2])
+    for m in re.finditer(r"^\s+(\w+) = (\d+)$", pathlib.Path("/opt/ghdl/tokens.py").read_text(), re.M)
+}
+PUNCTUATION = {
+    TOK[n]
+    for n in (
+        "Left_Paren", "Right_Paren", "Left_Bracket", "Right_Bracket", "Left_Curly",
+        "Right_Curly", "Colon", "Semi_Colon", "Comma", "Dot",
+    )
+}
+NUMBERS = {TOK[n] for n in ("Integer", "Real", "Integer_Letter", "Bit_String")}
+WORD = re.compile(rb"[A-Za-z_]+")
+# What ends a line for GHDL, and the spaces it skips.
+EOL = b"\r\n\x0b\x0c\x04"
+SPACES = b" \t\xa0\r\n\x0b\x0c"
+
+
+class Ghdl:
+    """GHDL's scanner, through libghdl."""
+
+    def __init__(self):
+        lib = ctypes.CDLL(glob.glob("/usr/lib/*/libghdl-5_0_1.so")[0])
+        lib.libghdl_init()
+        lib.libghdl__set_hooks_for_analysis()
+        lib.errorout__console__install_handler()
+        opt = b"--std=19"
+        if lib.libghdl__set_option(ctypes.c_char_p(opt), len(opt)) != 0:
+            sys.exit("libghdl doesn't take --std=19")
+        lib.name_table__get_identifier_with_len.restype = ctypes.c_uint32
+        lib.name_table__get_identifier_with_len.argtypes = [ctypes.c_char_p, ctypes.c_uint32]
+        lib.files_map__read_source_file.restype = ctypes.c_uint32
+        lib.files_map__read_source_file.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        lib.files_map__free_source_file.argtypes = [ctypes.c_uint32]
+        lib.vhdl__scanner__set_file.argtypes = [ctypes.c_uint32]
+        lib.vhdl__scanner__get_token_position.restype = ctypes.c_uint32
+        lib.vhdl__scanner__get_position.restype = ctypes.c_uint32
+        self.lib = lib
+        self.token = ctypes.c_int.in_dll(lib, "vhdl__scanner__current_token")
+        self.dir = tempfile.mkdtemp()
+        self.n = 0
+
+    def tokens(self, data):
+        """The kind, start and end of each token of data, which is in
+        Latin-1, as GHDL scans it."""
+        lib = self.lib
+        self.n += 1
+        name = f"{self.n}.vhd".encode()
+        pathlib.Path(self.dir, name.decode()).write_bytes(data)
+        os.chdir(self.dir)
+        sfe = lib.files_map__read_source_file(0, lib.name_table__get_identifier_with_len(name, len(name)))
+        os.unlink(name)
+        lib.vhdl__scanner__set_file(sfe)
+        out = []
+        scan = lib.vhdl__scanner__scan
+        start = lib.vhdl__scanner__get_token_position
+        end = lib.vhdl__scanner__get_position
+        eof = TOK["Eof"]
+        while True:
+            scan()
+            k = self.token.value
+            if k == eof:
+                break
+            out.append((k, start(), end()))
+        lib.vhdl__scanner__close_file()
+        lib.files_map__free_source_file(sfe)
+        return out
+
+
+def to_latin1(text):
+    """text in Latin-1, as tergi reads it, and the offset in its UTF-8 of
+    each character, and of its end, or None when they're the same."""
+    data = text.encode()
+    if data.isascii():
+        return data, None
+    latin = bytes(ord(c) if ord(c) < 256 else 0xBF for c in text)
+    offs = [0]
+    for c in text:
+        offs.append(offs[-1] + len(c.encode()))
+    return latin, offs
+
+
+def expect(ghdl, text):
+    """The color that each byte of text should get, and its identifiers."""
+    data, offs = to_latin1(text)
+    want = [None] * len(data)
+    idents = []
+
+    def fill(s, e, kind):
+        want[s:e] = [kind] * (e - s)
+
+    def gap(i, end):
+        """Fill in what GHDL skipped between two tokens."""
+        while i < end:
+            c = data[i]
+            if data.startswith(b"--", i):
+                j = i + 2
+                while j < end and data[j] not in EOL:
+                    j += 1
+                fill(i, j, "Comment")
+            elif data.startswith(b"/*", i):
+                j = data.find(b"*/", i + 2, end)
+                j = end if j < 0 else j + 2
+                fill(i, j, "Comment")
+            elif c == 0x60 or (
+                c in b"<>="
+                and (i == 0 or data[i - 1] in b"\r\n")
+                and data[i:i + 4] == bytes([c]) * 4
+            ):
+                # A tool directive or a conflict marker, and the rest of
+                # its line.
+                j = i
+                while j < end and data[j] not in EOL:
+                    j += 1
+                fill(i, j, ANY)
+            elif c in SPACES:
+                j = i + 1
+            else:
+                j = i + 1
+                fill(i, j, ANY)
+            i = j
+
+    toks = ghdl.tokens(data)
+    pos = 0
+    attribute = False  # whether a tick came right before
+    for n, (k, s, e) in enumerate(toks):
+        gap(pos, s)
+        pos = e
+        raw = data[s:e]
+        word = k != TOK["Identifier"] and WORD.fullmatch(raw)
+        if k == TOK["Identifier"] or word:
+            if attribute:
+                fill(s, e, "Attribute")
+            elif word:
+                fill(s, e, "Constant" if raw.lower() == b"null" else "Keyword")
+            else:
+                fill(s, e, "Identifier")
+                idents.append((s, e))
+        elif k == TOK["Tick"]:
+            nk, ns, ne = toks[n + 1] if n + 1 < len(toks) else (None, 0, 0)
+            name = nk == TOK["Identifier"] or (nk is not None and WORD.fullmatch(data[ns:ne]))
+            fill(s, e, "Attribute" if name else "Operator")
+            attribute = bool(name)
+            continue
+        elif k == TOK["Character"]:
+            fill(s, e, "String")
+        elif k in NUMBERS:
+            fill(s, e, "Number")
+        elif k == TOK["String"]:
+            fill(s, e, "String")
+            mark = raw[0]
+            i = 1
+            while i < len(raw):
+                if raw[i] == mark:
+                    if i + 1 < len(raw) and raw[i + 1] == mark:
+                        fill(s + i, s + i + 2, "Escape")
+                        i += 1
+                    else:
+                        break
+                i += 1
+        elif k in PUNCTUATION:
+            fill(s, e, "Punctuation")
+        elif k == TOK["Rem"] and raw != b"%":
+            # A bit string that `%` opens and doesn't end, which GHDL
+            # reads as `rem`, from its base to the `%`.
+            fill(s, e, ANY)
+        else:
+            fill(s, e, "Operator")
+        attribute = False
+    gap(pos, len(data))
+
+    if offs is None:
+        return want, idents
+    # Back to UTF-8.
+    out = [None] * offs[-1]
+    for i, kind in enumerate(want):
+        out[offs[i]:offs[i + 1]] = [kind] * (offs[i + 1] - offs[i])
+    return out, [(offs[s], offs[e]) for s, e in idents]
+
+
+def got(work, n, size):
+    colors = [None] * size
+    idents = []
+    for line in (work / "tokens" / f"{n}.tok").read_text().splitlines():
+        s, e, kind = line.split()
+        s, e = int(s), int(e)
+        colors[s:e] = [kind] * (e - s)
+        if kind == "Identifier":
+            idents.append((s, e))
+    return colors, idents
+
+
+def main():
+    ghdl = Ghdl()
+    # GHDL reports errors and warnings on the standard output and error,
+    # and the files of random texts are full of them.
+    report = os.fdopen(os.dup(1), "w", buffering=1)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.dup2(null, 2)
+
+    lines = (work / "files.txt").read_text().splitlines()
+    files = skipped = total = bad = bad_files = 0
+    for n, line in enumerate(lines):
+        _, path = line.split("\t", 1)
+        data = pathlib.Path(path).read_bytes()
+        try:
+            text = data.decode()
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        files += 1
+        total += len(data)
+        want, want_idents = expect(ghdl, text)
+        colors, got_idents = got(work, n, len(data))
+        # Bytes that may get any color may hold identifiers too.
+        got_idents = [r for r in got_idents if want[r[0]] != ANY]
+        bad_before = bad
+        i = 0
+        while i < len(data):
+            if want[i] == colors[i] or want[i] == ANY:
+                i += 1
+                continue
+            bad += 1
+            ls = data.rfind(b"\n", 0, i) + 1
+            le = data.find(b"\n", i)
+            le = len(data) if le < 0 else le
+            if bad <= LIMIT:
+                line_no = data.count(b"\n", 0, ls) + 1
+                print(
+                    f"{path}:{line_no}:{i - ls + 1}: GHDL wants {want[i] or 'nothing'}, "
+                    f"tergi has {colors[i] or 'nothing'}\n    {data[ls:le].decode()!r}",
+                    file=report,
+                )
+            # One disagreement on each line is enough.
+            i = le + 1
+        if want_idents != got_idents:
+            bad += 1
+            if bad <= LIMIT:
+                first = next(
+                    (a, b) for a, b in zip(want_idents + [None], got_idents + [None]) if a != b
+                )
+                where = first[0] or first[1]
+                line_no = data.count(b"\n", 0, where[0]) + 1
+                show = lambda r: "nothing" if r is None else repr(data[r[0]:r[1]].decode())
+                print(
+                    f"{path}:{line_no}: identifiers differ, GHDL has {show(first[0])} "
+                    f"and tergi {show(first[1])}",
+                    file=report,
+                )
+        if bad > bad_before:
+            bad_files += 1
+    print(
+        f"{files} files ({total} bytes) compared, {skipped} skipped because they aren't UTF-8",
+        file=report,
+    )
+    print(f"{bad} disagreements in {bad_files} files", file=report)
+    sys.exit(1 if bad else 0)
+
+
+main()

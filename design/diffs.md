@@ -452,6 +452,7 @@ Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
 `llvm.rs` for LLVM IR, `lua.rs` for Lua, `verilog.rs` for Verilog and SystemVerilog,
+`vhdl.rs` for VHDL,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
 `Keyword` or `Escape`. Plain text has no token. An identifier that gets
@@ -1946,6 +1947,85 @@ as `\bus[0]` takes in everything up to the next space. Brackets,
 symbols, such as `<=`, `|->`, `##` and the `'` of a cast, get the
 operator color. `:/` is one token unless a comment starts at its `/`.
 
+### VHDL
+
+`vhdl.rs` follows the scanner of GHDL, a VHDL compiler, in
+`src/vhdl/vhdl-scanner.adb`, as it reads VHDL-2019. Files ending in
+`.vhd` and `.vhdl` are VHDL, and so are the `.vho` netlists and `.vht`
+testbench templates that Quartus writes. Markdown code blocks marked
+`vhdl` or `vhd` get colors too.
+
+Keywords are those of VHDL-2019, which added `private` and `view`, and
+case doesn't matter, so `ENTITY` and `Entity` are keywords too. Words
+such as `and` and `mod` are operators, but they get the keyword color
+as the keywords they are. `null` gets the constant color, as in
+Verilog. `true`, `false` and the names of types such as `std_logic` are
+names that a package declares, so they're identifiers. VHDL-2008 made
+PSL's directives and declarations, such as `assert`, `property` and
+`vunit`, keywords. Its other words, such as `always` and `next`, are
+only keywords in those, and GHDL's parser tells its scanner when it's
+in one. We don't follow the parser, so they're names.
+
+VHDL's text is Latin-1. We read each character of a file as Latin-1
+where it fits, so `é` is a letter that can be in a name, and a no-break
+space is a space. A character past Latin-1, such as `中` or a curly
+quote, is a symbol that has no meaning outside strings and comments,
+as `×` is.
+
+Comments start with `--` and end with their line, or at a vertical
+tab, a form feed or an EOT character, which GHDL takes as ends of
+lines too. Comments between `/*` and `*/`, which VHDL-2008 added, don't
+nest.
+
+A string ends with its closing quote, and two quotes in a row stand
+for one, which gets the escape color. One without its closing quote
+ends with its line, or at a tab. Before VHDL-2008, strings and bit
+strings could use `%` rather than quotes. GHDL still reads them, and
+so do we. A `%` whose string doesn't end on its line is an operator,
+since GHDL reads it as `rem`. Character literals such as `'a'` get the
+string color too.
+
+Bit strings, such as `x"FF"`, `B"1010_1010"` and VHDL-2008's
+`12UX"F"` and `D"255"`, get the number color, as Verilog's `8'hFF`
+does. Their base can be `B`, `O`, `X`, `D`, or `U` or `S` before one of
+the first three, and a width such as `12` can come before it, as a
+number of its own. Since VHDL-2008, any graphic character can be in
+one, so a bit string ends with its closing quote, or at a `"` or `%`
+for other bases than `D`, or before a control character.
+
+Numbers are integers such as `1_000`, reals such as `1.5e-3`, and
+based literals such as `16#FF#` or `2#1.1#e4`, whose `#` can be `:`
+when a digit follows it. As GHDL does, we read on through mistakes,
+such as an exponent without digits or a digit beyond the base. A
+period needs a digit after it, so `1.e5` is the real `1.` and the name
+`e5`. Units are names, so `10ns` is a number and a name.
+
+A `'` is a tick after a name or a character literal, as in
+`x'length`, and otherwise starts a character literal when the
+character after the next one is a `'`. So `t'('a')` holds a tick and
+the character literal `'a'`. A tick that a name or a keyword follows
+names an attribute, as in `clk'event` or `x'range`, and it and the
+name get the attribute color, even with a comment between them. Other
+ticks, as in the qualified expression `t'(x)`, get the operator color.
+
+An extended identifier such as `\a b\` is an identifier, and a doubled
+backslash in one stands for one. One without its closing backslash
+ends before a tab, a line break or a control character.
+
+GHDL only knows the tool directive `` `protect ``, and skips the rest
+of the line after a `` ` ``. The name of a directive, such as
+`` `if `` in VHDL-2019's conditional analysis, gets the keyword color.
+The rest of its line gets the colors of its tokens, but nothing in it,
+such as a `/*` comment, goes on past the line, and it doesn't change
+how a tick reads. GHDL also skips a line that starts with a Git
+conflict marker such as `<<<<<<<`, which gets no color.
+
+Brackets, `,`, `;`, `:` and `.` get the punctuation color. Other
+symbols, such as `<=`, `=>`, `?=` and `<<`, get the operator color.
+GHDL reads `..`, `!`, `!=`, `==` and `~` as the operators they look
+like, though they aren't VHDL, and so do we. Characters that aren't
+VHDL, such as `#` and `$`, get no color.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -1957,7 +2037,7 @@ The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
 The C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, Python, Rust, Swift, shell, fish, Zig, LLVM IR,
-Lua, Verilog, SystemVerilog, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
+Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
@@ -2152,6 +2232,19 @@ leave that column blank.
   later line, and two bugs. One lost the base of a hexadecimal number
   after its first token of digits, and the other didn't mark a macro
   whose escaped name is only a backslash.
+- `src/highlight/vhdl.rs` has examples for each kind of VHDL token,
+  such as bit strings, based literals, character literals and ticks,
+  extended identifiers and tool directives. `dev/reference/vhdl` runs
+  the scanner of GHDL 5.0.1, from libghdl through ctypes, over the
+  11,389 VHDL files of GHDL's tests and libraries, OSVVM, UVVM, VUnit,
+  NEORV32 and Open Logic, and over random texts. GHDL reads Latin-1,
+  so each file goes to it in Latin-1, with a `¿` for each character
+  past Latin-1, and its offsets are mapped back. The check finds the
+  comments between GHDL's tokens as its scanner skips them, and lets
+  whatever else it skipped, such as a tool directive's line, get any
+  color. It checks the color of each byte and where each identifier
+  starts and ends. The lexer agrees with it on the 11,328 files that
+  are UTF-8, and on 200,000 random texts, when we added the check.
 - `src/highlight/python.rs` has examples for each kind of Python
   token, such as strings with prefixes, f-strings with fields and
   format specs, and soft keywords. `dev/reference/python` runs the
@@ -2422,7 +2515,7 @@ leave that column blank.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
-  Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
+  VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
@@ -2480,6 +2573,17 @@ leave that column blank.
   `` `include `` goes on past its `>`.
 - The encrypted code in a `` `pragma protect `` block, and in Verilog-XL's
   `` `protected `` blocks, gets colors as if it were Verilog.
+- The VHDL lexer reads PSL's words, such as `always` and `next`, as
+  names, and its operators, such as `|->` and `[*`, as VHDL's, even in
+  the PSL declarations and directives where GHDL's parser has its
+  scanner read them as PSL. It reads `-- psl` comments and the code
+  between `-- pragma translate_off` and `translate_on` as GHDL does by
+  default, as a comment and as code. The encrypted code after a
+  `` `protect data_block `` gets colors as if it were VHDL.
+- GHDL, and so the VHDL lexer, reads a `'` after a `)` as the start
+  of a character literal when the character after the next one is a
+  `'`. So in `f(x)'('a')`, `'('` is a character literal, though a
+  tick follows a `)` in VHDL.
 - Python only reads `case` as a keyword in the body of a `match`
   statement. The lexer doesn't keep track of those, so it reads the
   annotation `case[x]: int` as the start of a `case`.

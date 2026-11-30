@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Copies the corpus into the work directory and writes random texts.
+
+The dev image can't see inside this one, so the corpus has to be in the
+work directory. Every file is read as VHDL, whatever case its extension
+has.
+
+Each random text is a string of pieces that are likely to start or end
+tokens, or to change how the tokens after them read: quotes, comment
+markers, backslashes, bases of bit strings, parts of based literals,
+ticks, tool directives, conflict markers, and characters that GHDL
+treats in their own ways, such as format effectors, a no-break space,
+EOT and characters past Latin-1.
+
+Usage: prepare <work>. CASES sets the number of texts (default 5000),
+and SEED the random seed (default 7).
+"""
+
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+
+PIECES = [
+    '"', '""', "%", "'", "''", "\\", "\\\\", "--", "/*", "*/", "\n", "\r\n", "\r", "\t",
+    " ", " ", "\x0b", "\x0c", "\xa0", "\x04", "\x85", "\x00", "é", "×", "ª", "中", "x", "X",
+    "b", "o", "d", "D", "ux", "SB", "s", "u", "e", "E", "F", "a", "_", "1", "0", "9",
+    "12", "16", "2", "#", ":", ".", "..", "+", "-", "*", "**", "/", "/=", "=", "==", "=>",
+    "<", "<=", "<>", "<<", ">", ">=", ">>", "?", "?=", "?/=", "??", "?<", "!", "!=", "~",
+    "^", "@", "&", "|", "(", ")", "[", "]", "{", "}", ",", ";", ":=", "$", "`", "`if",
+    "` protect", "<<<<", "====", ">>>>", "'a'", "x'length", "'('", "entity", "END", "null",
+    "range", "rem", "view", "\\a b\\", "16#FF#", 'x"FF"', "e+3", "1.5", "ns",
+]
+
+work = pathlib.Path(sys.argv[1])
+cases = int(os.environ.get("CASES") or 5000)
+seed = int(os.environ.get("SEED") or 7)
+
+corpus = work / "corpus"
+if not corpus.is_dir():
+    tmp = work / "corpus.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    # Not -a, which would keep the label that SELinux gives the image's
+    # files, so the dev image couldn't read the copy.
+    subprocess.run(["cp", "-R", "--preserve=mode,timestamps", "/opt/corpus", tmp], check=True)
+    tmp.rename(corpus)
+
+lines = [f"Vhdl\t{p}\n" for p in sorted(corpus.rglob("*")) if p.is_file()]
+files = len(lines)
+
+texts = work / "texts"
+shutil.rmtree(texts, ignore_errors=True)
+texts.mkdir()
+rng = random.Random(seed)
+for i in range(cases):
+    text = "".join(rng.choice(PIECES) for _ in range(rng.randint(1, 30)))
+    path = texts / f"{i}.txt"
+    # Write bytes so that "\r\n" stays as it is.
+    path.write_bytes(text.encode())
+    lines.append(f"Vhdl\t{path}\n")
+(work / "files.txt").write_text("".join(lines))
+print(f"{files} files, and {cases} random texts with seed {seed}")

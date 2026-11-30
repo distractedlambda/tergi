@@ -85,6 +85,9 @@ that each check runs in a minute or two once its image is built.
   Ibex, the UVM library, Icarus Verilog's tests and PicoRV32. It
   follows slang's preprocessor and parser where they read tokens
   differently, such as the digits after `'h`.
+- `vhdl`: the scanner of GHDL 5.0.1, from libghdl through ctypes, on
+  random texts and the VHDL files of GHDL's tests and libraries,
+  OSVVM, UVVM, VUnit, NEORV32 and Open Logic.
 - `yaml`: saphyr-parser on the YAML test suite and the YAML files of a
   few large projects. Its property test in `src/highlight/yaml.rs`
   covers random documents.

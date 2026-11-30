@@ -31,6 +31,7 @@ mod shrubbery;
 mod swift;
 mod toml;
 mod verilog;
+mod vhdl;
 mod yaml;
 mod zig;
 
@@ -143,6 +144,7 @@ pub enum Language {
     /// TypeScript, which is JavaScript with types.
     TypeScript,
     Verilog,
+    Vhdl,
     Yaml,
     Zig,
 }
@@ -237,6 +239,9 @@ impl Language {
             // `.v` files can be Coq or Rocq too, so `language` reads them
             // first.
             "vh" => Some(Language::Verilog),
+            // Quartus writes netlists to `.vho` files, and testbench
+            // templates to `.vht` files.
+            "vhd" | "vhdl" | "vho" | "vht" => Some(Language::Vhdl),
             "yaml" | "yml" => Some(Language::Yaml),
             // `.zon` files, such as `build.zig.zon`, hold Zig values.
             "zig" | "zon" => Some(Language::Zig),
@@ -348,6 +353,7 @@ impl Language {
             Language::Swift => swift::lex(text, &mut out),
             Language::SystemVerilog | Language::Verilog => verilog::lex(text, self, &mut out),
             Language::Toml => toml::lex(text, &mut out),
+            Language::Vhdl => vhdl::lex(text, &mut out),
             Language::Yaml => yaml::lex(text, &mut out),
             Language::Zig => zig::lex(text, &mut out),
         }
@@ -574,6 +580,7 @@ mod tests {
         "a.sv",
         "a.toml",
         "a.vh",
+        "a.vhd",
         "a.yaml",
         "a.zig",
     ];
@@ -916,6 +923,28 @@ mod tests {
             "bit",
             "endmodule",
         ]);
+        // Pieces of VHDL, such as bit strings, based literals, character
+        // literals and ticks, and tool directives.
+        pieces.extend([
+            "x\"F\"",
+            "12UX\"F_F\"",
+            "D%9%",
+            "16#FF#",
+            "2:1:",
+            "e-1",
+            "'a'",
+            "x'length",
+            "''",
+            "\\a\\",
+            "\\\\",
+            "--",
+            "`if",
+            "%",
+            "<<<<",
+            "NULL",
+            "é",
+            "\u{a0}",
+        ]);
         // Pieces of Emacs Lisp, such as characters, escapes and the
         // syntax after `#`.
         pieces.extend([
@@ -1096,6 +1125,10 @@ mod tests {
         assert_eq!(Language::for_path("a.svh"), Some(Language::SystemVerilog));
         assert_eq!(Language::for_path("a.vh"), Some(Language::Verilog));
         assert_eq!(Language::for_path("a.v"), None);
+        assert_eq!(Language::for_path("rtl/top.vhd"), Some(Language::Vhdl));
+        assert_eq!(Language::for_path("a.vhdl"), Some(Language::Vhdl));
+        assert_eq!(Language::for_path("a.vho"), Some(Language::Vhdl));
+        assert_eq!(Language::for_path("tb.vht"), Some(Language::Vhdl));
         assert_eq!(Language::for_path("a.lock"), None);
         assert_eq!(Language::for_path("a.b/c"), None);
         assert_eq!(Language::for_path("rs"), None);
@@ -1422,7 +1455,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 27] = [
+    const LANGUAGES: [Language; 28] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1448,6 +1481,7 @@ mod reference {
         Language::Toml,
         Language::TypeScript,
         Language::Verilog,
+        Language::Vhdl,
         Language::Yaml,
         Language::Zig,
     ];
