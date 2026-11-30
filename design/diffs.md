@@ -2422,7 +2422,7 @@ leave that column blank.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, Java, JavaScript, HipHop.js, TypeScript, JSON, Python, Rust, Swift, shell scripts,
   fish scripts, Dockerfiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
-  Racket, Rhombus, Scribble, TOML, YAML, Markdown and `.gitignore`
+  Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
