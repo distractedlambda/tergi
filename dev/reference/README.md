@@ -108,6 +108,12 @@ that each check runs in a minute or two once its image is built.
 - `vhdl`: the scanner of GHDL 5.0.1, from libghdl through ctypes, on
   random texts and the VHDL files of GHDL's tests and libraries,
   OSVVM, UVVM, VUnit, NEORV32 and Open Logic.
+- `xml`: expat 2.10.0, patched to report where its tokens are and to
+  take the names of the fifth edition of XML 1.0, on random texts,
+  documents and DTDs, the W3C's XML conformance tests, and the XML of
+  a few projects, such as DocBook's DTD and stylesheets, XHTML's DTDs,
+  SVG icons, Maven, Ant, MSBuild, Tomcat, Android resources, feeds and
+  libxml2's tests.
 - `yaml`: saphyr-parser on the YAML test suite and the YAML files of a
   few large projects. Its property test in `src/highlight/yaml.rs`
   covers random documents.

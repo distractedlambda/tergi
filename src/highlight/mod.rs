@@ -36,6 +36,7 @@ mod swift;
 mod toml;
 mod verilog;
 mod vhdl;
+mod xml;
 mod yaml;
 mod zig;
 
@@ -123,6 +124,8 @@ pub enum Language {
     Cmake,
     Cpp,
     Dockerfile,
+    /// An XML DTD, as in a `.dtd` file, which is an external subset.
+    Dtd,
     EmacsLisp,
     Fish,
     Gitignore,
@@ -153,6 +156,7 @@ pub enum Language {
     TypeScript,
     Verilog,
     Vhdl,
+    Xml,
     Yaml,
     Zig,
 }
@@ -184,6 +188,23 @@ impl Language {
         }
         if matches!(name, "composer.lock" | "flake.lock" | "Pipfile.lock") {
             return Some(Language::Json);
+        }
+        // .NET's configuration files, MSBuild's filters of Visual Studio's
+        // projects, and templates such as PHPUnit's `phpunit.xml.dist` and
+        // Autotools' `foo.xml.in`.
+        if [
+            "app.config",
+            "web.config",
+            "packages.config",
+            "nuget.config",
+        ]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+            || [".vcxproj.filters", ".xml.dist", ".xml.in"]
+                .iter()
+                .any(|e| name.ends_with(e))
+        {
+            return Some(Language::Xml);
         }
         if matches!(
             name,
@@ -221,6 +242,10 @@ impl Language {
         }
         match name.rsplit_once('.')?.1 {
             "c" => Some(Language::C),
+            // DTDs, and the sets of entities that they read, such as
+            // DocBook's and XHTML's `.ent` files. An external entity that
+            // holds content instead reads as content from its first tag.
+            "dtd" | "ent" => Some(Language::Dtd),
             "el" => Some(Language::EmacsLisp),
             "fish" => Some(Language::Fish),
             "cmake" => Some(Language::Cmake),
@@ -270,6 +295,23 @@ impl Language {
             // Quartus writes netlists to `.vho` files, and testbench
             // templates to `.vht` files.
             "vhd" | "vhdl" | "vho" | "vht" => Some(Language::Vhdl),
+            // XML, and the formats built on it: schemas, stylesheets and
+            // RELAX NG grammars, SVG, XHTML, feeds, WSDL, Apple's property
+            // lists, entitlements, storyboards and xibs, Xcode's schemes
+            // and workspaces, XAML, MSBuild's projects, props and targets,
+            // Visual Studio's `.slnx` solutions, NuGet's specs, .NET's
+            // resources, WiX's sources, includes and localizations, KML,
+            // GPX, XUL, the `.ui` files of Qt Designer and GtkBuilder,
+            // Glade's, IntelliJ's modules, XLIFF, Maven's `.pom` files,
+            // JSP's tag libraries, Java Web Start's `.jnlp` files, RDF,
+            // OPML, XSPF playlists, MusicXML, and TMX, which is both a
+            // translation memory and a map of the Tiled editor.
+            "xml" | "xsd" | "xsl" | "xslt" | "rng" | "svg" | "xhtml" | "rss" | "atom" | "wsdl"
+            | "plist" | "entitlements" | "storyboard" | "xib" | "xcscheme" | "xcworkspacedata"
+            | "xaml" | "axaml" | "csproj" | "vbproj" | "fsproj" | "vcxproj" | "proj" | "props"
+            | "targets" | "slnx" | "nuspec" | "resx" | "wxs" | "wxi" | "wxl" | "kml" | "gpx"
+            | "xul" | "ui" | "glade" | "iml" | "xlf" | "xliff" | "pom" | "tld" | "jnlp" | "rdf"
+            | "opml" | "xspf" | "musicxml" | "tmx" => Some(Language::Xml),
             "yaml" | "yml" => Some(Language::Yaml),
             // `.zon` files, such as `build.zig.zon`, hold Zig values.
             "zig" | "zon" => Some(Language::Zig),
@@ -382,6 +424,7 @@ impl Language {
             Language::C | Language::Cpp => c::lex(text, self, &mut out),
             Language::Cmake => cmake::lex(text, &mut out),
             Language::Dockerfile => dockerfile::lex(text, &mut out),
+            Language::Dtd | Language::Xml => xml::lex(text, self, &mut out),
             Language::EmacsLisp => elisp::lex(text, &mut out),
             Language::Fish => fish::lex(text, &mut out),
             Language::Gitignore => gitignore::lex(text, &mut out),
@@ -638,6 +681,8 @@ mod tests {
         "a.toml",
         "a.vh",
         "a.vhd",
+        "a.xml",
+        "a.dtd",
         "a.yaml",
         "a.zig",
     ];
@@ -1064,6 +1109,52 @@ mod tests {
             "?a", "?\\", "\\C-", "\\N{", "\\M-", "#@", "#@00", "#@3 ", "#x", "#24r", "#1=", "#1#",
             "#s(", "#^[", "#&", "#:", "#_", ",@", ". ", ":k", "nil", "1.e+INF",
         ]);
+        // Pieces of XML, such as tags, references, declarations of DTDs
+        // and conditional sections.
+        pieces.extend([
+            "<a",
+            "</a",
+            "<a:b ",
+            " x='1'",
+            "=\"",
+            "/>",
+            ">",
+            "&amp;",
+            "&#x41;",
+            "&#9;",
+            "&",
+            "<![CDATA[",
+            "]]>",
+            "<?xml version=\"1.0\"?>",
+            "<?xml ",
+            "<?pi ",
+            "?>",
+            "<!DOCTYPE a [",
+            "<!DOCTYPE a SYSTEM 'a.dtd'>",
+            "]>",
+            "<!ELEMENT a (#PCDATA|b)*>",
+            "<!ELEMENT ",
+            "<!ATTLIST a b CDATA #IMPLIED>",
+            "<!ATTLIST ",
+            " ID ",
+            " NOTATION (",
+            " #FIXED ",
+            "<!ENTITY % e 'IGNORE'>",
+            "<!ENTITY ",
+            " SYSTEM ",
+            " NDATA ",
+            "%e;",
+            "% ",
+            "<![%e;[",
+            "<![IGNORE[",
+            "<![INCLUDE[",
+            "<!NOTATION ",
+            "<![",
+            "\u{FEFF}",
+            "·",
+            "\u{301}",
+            "𐀀",
+        ]);
         // Pieces of Makefiles, such as rules, recipes, references,
         // conditionals and the lines that only some state makes special.
         pieces.extend([
@@ -1335,6 +1426,45 @@ mod tests {
         );
         assert_eq!(Language::for_path("a.make"), Some(Language::Makefile));
         assert_eq!(Language::for_path("makefile.rs"), Some(Language::Rust));
+        assert_eq!(Language::for_path("pom.xml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a/b.xsd"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xsl"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xslt"), Some(Language::Xml));
+        assert_eq!(Language::for_path("icons/a.svg"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xhtml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("Info.plist"), Some(Language::Xml));
+        assert_eq!(Language::for_path("feed.rss"), Some(Language::Xml));
+        assert_eq!(Language::for_path("feed.atom"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.wsdl"), Some(Language::Xml));
+        assert_eq!(Language::for_path("App.xaml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("x/A.csproj"), Some(Language::Xml));
+        assert_eq!(Language::for_path("A.vbproj"), Some(Language::Xml));
+        assert_eq!(Language::for_path("A.fsproj"), Some(Language::Xml));
+        assert_eq!(Language::for_path("A.vcxproj"), Some(Language::Xml));
+        assert_eq!(Language::for_path("A.vcxproj.filters"), Some(Language::Xml));
+        assert_eq!(
+            Language::for_path("Directory.Build.props"),
+            Some(Language::Xml)
+        );
+        assert_eq!(Language::for_path("a.targets"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.nuspec"), Some(Language::Xml));
+        assert_eq!(Language::for_path("Strings.resx"), Some(Language::Xml));
+        assert_eq!(Language::for_path("x/Web.config"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.kml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.gpx"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xul"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.glade"), Some(Language::Xml));
+        assert_eq!(Language::for_path("form.ui"), Some(Language::Xml));
+        assert_eq!(Language::for_path("Main.storyboard"), Some(Language::Xml));
+        assert_eq!(Language::for_path("View.xib"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.iml"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xlf"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.xliff"), Some(Language::Xml));
+        assert_eq!(Language::for_path("phpunit.xml.dist"), Some(Language::Xml));
+        assert_eq!(Language::for_path("a.dist"), None);
+        assert_eq!(Language::for_path("x/docbookx.dtd"), Some(Language::Dtd));
+        assert_eq!(Language::for_path("isolat1.ent"), Some(Language::Dtd));
+        assert_eq!(Language::for_path("xml.rs"), Some(Language::Rust));
         assert_eq!(Language::for_path("a.lock"), None);
         assert_eq!(Language::for_path("a.b/c"), None);
         assert_eq!(Language::for_path("rs"), None);
@@ -1671,11 +1801,12 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 32] = [
+    const LANGUAGES: [Language; 34] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
         Language::Dockerfile,
+        Language::Dtd,
         Language::EmacsLisp,
         Language::Fish,
         Language::Gitignore,
@@ -1702,6 +1833,7 @@ mod reference {
         Language::TypeScript,
         Language::Verilog,
         Language::Vhdl,
+        Language::Xml,
         Language::Yaml,
         Language::Zig,
     ];

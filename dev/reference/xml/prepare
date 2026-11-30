@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Copies the corpus into the work directory and writes random files.
+
+The dev image can't see inside this one, so the corpus has to be in the
+work directory. DTDs, and the modules and sets of entities that DocBook
+and XHTML read into theirs, are marked Dtd in files.txt, and everything
+else Xml, so that tergi doesn't depend on its rules for file names. The
+`.ent` files of the conformance tests are left out, since most of them
+are external entities that hold content, and only make sense as part of
+their tests.
+
+There are three kinds of random files, in equal numbers:
+
+- texts: strings of pieces that are likely to start or end markup, or to
+  change how what follows reads, such as quotes, `<!--`, `]]>`, keywords
+  of DTDs and characters that can or can't be in names;
+- documents: well-formed documents from a small grammar, with a prolog,
+  a DTD, elements, attributes, references, comments, PIs and CDATA, each
+  with up to two random pieces put in at random places, so that expat
+  stops at errors in all sorts of places;
+- DTDs: external subsets from the same grammar, with conditional
+  sections and parameter entities, read as Dtd, and changed in the same
+  way.
+
+Usage: prepare <work>. CASES sets the number of random files (default
+6000), and SEED the random seed (default 7).
+"""
+
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+
+# The extensions of the files of the corpus that are XML documents.
+XML = {
+    "xml", "xsd", "xsl", "xslt", "rng", "svg", "xhtml", "rss", "atom", "wsdl", "plist",
+    "xaml", "csproj", "vbproj", "fsproj", "vcxproj", "proj", "props", "targets", "nuspec",
+    "resx", "xlf", "xliff", "kml", "gpx", "ui", "glade", "iml", "pom", "tld", "jnlp", "rdf",
+}
+# The directories of the corpus whose `.ent` and `.mod` files belong to
+# DTDs.
+DTD_SETS = ("docbook-xml-4.5", "xhtml1", "xhtml-modularization")
+
+PIECES = [
+    "<", ">", "</", "/>", "<a", "<a:b", "</a>", "<a>", "<b/>", " ", "  ", "\n", "\t", "\r\n",
+    "\r", "=", '"', "'", '="v"', "='v'", "&", ";", "&amp;", "&#x41;", "&#65;", "&#X41;",
+    "&#xZ;", "&e;", "&e", "%", "%e;", "% ", "#", "<!--", "-->", "--", "-", "<![CDATA[", "]]>",
+    "]", "[", "]>", "<?", "?>", "<?xml", "<?xml ", ' version="1.0"', " encoding='UTF-8'",
+    "<?xml-stylesheet ", "<!DOCTYPE", "<!DOCTYPE a", "<!ELEMENT", "<!ATTLIST", "<!ENTITY",
+    "<!NOTATION", "<!", "<![", "<![INCLUDE[", "<![IGNORE[", "<![%e;[", "INCLUDE", "IGNORE",
+    "SYSTEM", "PUBLIC", "NDATA", "CDATA", "ID", "IDREFS", "NMTOKEN", "NOTATION", "EMPTY", "ANY",
+    "#PCDATA", "#REQUIRED", "#IMPLIED", "#FIXED", "(", ")", "|", ",", "?", "*", "+", ")*",
+    "a", "b", "x", "1", "-1", ".", ":", "_", "é", "·", "\u0301", "中", "\U00010000",
+    "\U000F0000", "×", "\u037e", "\u00a0", "\u200c", "\u203f", "\ufeff", "\x01", "xml",
+    "xmlns", "xmlns:a", "x:y:z",
+]
+NAMES = [
+    "a", "b", "c", "a:b", "x-y.z", "_1", "é", "中文", "a\u0301", "n·m", "\U00010000x",
+    "\u037fa", "ID", "CDATA", "EMPTY", "ANY", "SYSTEM", "NOTATION", "xmlns", "xml-x", "A1",
+]
+NMTOKENS = NAMES + ["1", "-x", ".5", "·", "1a"]
+S = [" ", "\n", "\t", "  ", "\r\n", " \n "]
+
+
+class Gen:
+    def __init__(self, rng):
+        self.r = rng
+
+    def pick(self, xs):
+        return self.r.choice(xs)
+
+    def chance(self, p):
+        return self.r.random() < p
+
+    def s(self):
+        return self.pick(S)
+
+    def s0(self):
+        return self.s() if self.chance(0.3) else ""
+
+    def name(self):
+        return self.pick(NAMES)
+
+    def ref(self, pe=False):
+        r = self.r.random()
+        if pe and r < 0.3:
+            return "%" + self.pick(["e", "p", "a.b"]) + ";"
+        if r < 0.5:
+            return "&" + self.pick(["amp", "lt", "gt", "quot", "apos", "e"]) + ";"
+        if r < 0.75:
+            return f"&#{self.r.randint(32, 0x2FFFF)};"
+        return f"&#x{self.r.randint(32, 0x2FFFF):X};"
+
+    def chars(self, forbid):
+        text = self.pick(["text", " a b ", "é中", "1 > 0", "]", "]]", "\n", "x\ty", "'", '"',
+                          "-", "--", "?", "%", "#", "\U00010000", "a=b", "/"])
+        return "".join(c for c in text if c not in forbid)
+
+    def text(self, forbid, pe=False, n=3):
+        out = []
+        for _ in range(self.r.randint(0, n)):
+            if self.chance(0.25):
+                out.append(self.ref(pe))
+            else:
+                out.append(self.chars(forbid))
+        return "".join(out)
+
+    def att_value(self):
+        q = self.pick(['"', "'"])
+        return q + self.text(q + "<&") + q
+
+    def entity_value(self):
+        q = self.pick(['"', "'"])
+        if self.chance(0.2):
+            return q + self.pick(["INCLUDE", "IGNORE", " IGNORE "]) + q
+        return q + self.text(q + "&%", pe=True) + q
+
+    def system_literal(self):
+        q = self.pick(['"', "'"])
+        return q + self.pick(["a.dtd", "http://x/a b.dtd", "", "&%<>", "x?y=1&z"]) + q
+
+    def pubid_literal(self):
+        q = self.pick(['"', "'"])
+        return q + self.pick(["-//A//DTD B//EN", "", "a +:=/?;!*#@$_%"]) + q
+
+    def external_id(self):
+        if self.chance(0.5):
+            return "SYSTEM" + self.s() + self.system_literal()
+        return "PUBLIC" + self.s() + self.pubid_literal() + self.s() + self.system_literal()
+
+    def comment(self):
+        return "<!--" + self.pick(["", " c ", "-a-", "<a>&b;", "\n"]) + "-->"
+
+    def pi(self):
+        target = self.pick(["pi", "xml-stylesheet", "a:b", "é"])
+        body = self.pick(["", self.s() + "x='1'", self.s() + "a ? > b", self.s()])
+        return "<?" + target + body + "?>"
+
+    def misc(self):
+        return self.pick([self.comment, self.pi, self.s])()
+
+    def content_particle(self, depth):
+        if depth > 2 or self.chance(0.5):
+            cp = self.name()
+        else:
+            sep = self.pick(["|", ","])
+            cp = "(" + self.s0() + (self.s0() + sep + self.s0()).join(
+                self.content_particle(depth + 1) for _ in range(self.r.randint(1, 3))
+            ) + self.s0() + ")"
+        return cp + self.pick(["", "", "?", "*", "+"])
+
+    def content_spec(self):
+        r = self.r.random()
+        if r < 0.2:
+            return self.pick(["EMPTY", "ANY"])
+        if r < 0.5:
+            names = "".join(self.s0() + "|" + self.s0() + self.name() for _ in range(self.r.randint(0, 3)))
+            return "(" + self.s0() + "#PCDATA" + names + self.s0() + (")*" if names else ")")
+        return "(" + self.content_particle(0) + ")" + self.pick(["", "?", "*", "+"])
+
+    def att_type(self):
+        r = self.r.random()
+        if r < 0.5:
+            return self.pick(["CDATA", "ID", "IDREF", "IDREFS", "ENTITY", "ENTITIES", "NMTOKEN",
+                              "NMTOKENS"])
+        if r < 0.7:
+            return "NOTATION" + self.s() + "(" + "|".join(
+                self.name() for _ in range(self.r.randint(1, 3))) + ")"
+        return "(" + self.s0() + (self.s0() + "|" + self.s0()).join(
+            self.pick(NMTOKENS) for _ in range(self.r.randint(1, 3))) + self.s0() + ")"
+
+    def default_decl(self):
+        r = self.r.random()
+        if r < 0.4:
+            return self.pick(["#REQUIRED", "#IMPLIED"])
+        if r < 0.6:
+            return "#FIXED" + self.s() + self.att_value()
+        return self.att_value()
+
+    def markup_decl(self, external):
+        r = self.r.random()
+        pe = (lambda: self.s() + "%e;") if external and self.chance(0.2) else (lambda: "")
+        if r < 0.25:
+            return f"<!ELEMENT{self.s()}{self.name()}{self.s()}{self.content_spec()}{self.s0()}>"
+        if r < 0.5:
+            defs = "".join(
+                self.s() + self.name() + self.s() + self.att_type() + self.s() + self.default_decl()
+                for _ in range(self.r.randint(0, 3))
+            )
+            return f"<!ATTLIST{self.s()}{self.name()}{defs}{pe()}{self.s0()}>"
+        if r < 0.8:
+            if self.chance(0.4):
+                name = "%" + self.s() + self.pick(["e", "p", "a.b", "x"])
+                value = self.entity_value() if self.chance(0.6) else self.external_id()
+            else:
+                name = self.pick(["e", "f", "g"])
+                value = self.entity_value() if self.chance(0.5) else (
+                    self.external_id() + (self.s() + "NDATA" + self.s() + self.name()
+                                          if self.chance(0.3) else ""))
+            return f"<!ENTITY{self.s()}{name}{self.s()}{value}{self.s0()}>"
+        ext = self.external_id() if self.chance(0.7) else "PUBLIC" + self.s() + self.pubid_literal()
+        return f"<!NOTATION{self.s()}{self.name()}{self.s()}{ext}{self.s0()}>"
+
+    def decls(self, external, depth=0):
+        out = []
+        for _ in range(self.r.randint(0, 6)):
+            r = self.r.random()
+            if r < 0.5:
+                out.append(self.markup_decl(external))
+            elif r < 0.65:
+                out.append(self.misc())
+            elif r < 0.75:
+                out.append("%" + self.pick(["e", "p", "a.b"]) + ";")
+            elif external and r < 0.9 and depth < 2:
+                key = self.pick(["INCLUDE", "IGNORE", "%e;", "%p;"])
+                if key == "IGNORE" and self.chance(0.5):
+                    body = self.pick(["<!ELEMENT a ANY>", "x <![ y ]]> z", "]", "<a>"])
+                else:
+                    body = self.decls(external, depth + 1)
+                out.append(f"<![{self.s0()}{key}{self.s0()}[{body}]]>")
+            else:
+                out.append(self.s())
+        return "".join(out)
+
+    def element(self, depth):
+        name = self.name()
+        atts = "".join(self.s() + self.pick(NAMES[:12] + ["xmlns", "xmlns:a"]) + self.s0() + "="
+                       + self.s0() + self.att_value() for _ in range(self.r.randint(0, 2)))
+        if depth > 3 or self.chance(0.3):
+            return f"<{name}{atts}{self.s0()}/>"
+        return f"<{name}{atts}{self.s0()}>{self.content(depth + 1)}</{name}{self.s0()}>"
+
+    def content(self, depth):
+        out = []
+        for _ in range(self.r.randint(0, 4)):
+            r = self.r.random()
+            if r < 0.3:
+                out.append(self.element(depth))
+            elif r < 0.6:
+                out.append(self.text("<&"))
+            elif r < 0.7:
+                out.append(self.ref())
+            elif r < 0.8:
+                out.append("<![CDATA[" + self.pick(["", "<a>&b;", "]", "]]", "x\ny"]) + "]]>")
+            else:
+                out.append(self.misc())
+        return "".join(out)
+
+    def xml_decl(self):
+        out = "<?xml" + self.s() + "version" + self.s0() + "=" + self.s0() + self.pick(['"1.0"', "'1.0'", '"1.1"'])
+        if self.chance(0.5):
+            out += self.s() + "encoding" + self.s0() + "=" + self.s0() + self.pick(['"UTF-8"', "'utf-8'"])
+        if self.chance(0.3):
+            out += self.s() + "standalone=" + self.pick(['"yes"', "'no'"])
+        return out + self.s0() + "?>"
+
+    def document(self):
+        out = self.xml_decl() if self.chance(0.6) else ""
+        out += "".join(self.misc() for _ in range(self.r.randint(0, 2)))
+        if self.chance(0.6):
+            out += "<!DOCTYPE" + self.s() + self.name()
+            if self.chance(0.4):
+                out += self.s() + self.external_id()
+            if self.chance(0.8):
+                out += self.s0() + "[" + self.decls(False) + "]"
+            out += self.s0() + ">"
+            out += "".join(self.misc() for _ in range(self.r.randint(0, 2)))
+        out += self.element(0)
+        out += "".join(self.misc() for _ in range(self.r.randint(0, 2)))
+        return out
+
+    def dtd(self):
+        out = ""
+        if self.chance(0.4):
+            out = "<?xml" + self.pick(["", " version='1.0'"]) + " encoding='UTF-8'" + self.s0() + "?>"
+        return out + self.decls(True)
+
+    def random_text(self):
+        return "".join(self.pick(PIECES) for _ in range(self.r.randint(1, 30)))
+
+    def mutate(self, text):
+        for _ in range(self.r.randint(0, 2)):
+            i = self.r.randint(0, len(text))
+            r = self.r.random()
+            if r < 0.6:
+                text = text[:i] + self.pick(PIECES) + text[i:]
+            elif r < 0.8:
+                text = text[:i] + text[i + self.r.randint(1, 3):]
+            else:
+                text = text[:i]
+        return text
+
+
+def main():
+    work = pathlib.Path(sys.argv[1])
+    cases = int(os.environ.get("CASES") or 6000)
+    seed = int(os.environ.get("SEED") or 7)
+
+    corpus = work / "corpus"
+    if not corpus.is_dir():
+        tmp = work / "corpus.tmp"
+        shutil.rmtree(tmp, ignore_errors=True)
+        # Not -a, which would keep the label that SELinux gives the image's
+        # files, so the dev image couldn't read the copy.
+        subprocess.run(["cp", "-R", "--preserve=mode,timestamps", "/opt/corpus", tmp], check=True)
+        tmp.rename(corpus)
+
+    lines = []
+    for p in sorted(corpus.rglob("*")):
+        if not p.is_file():
+            continue
+        ext = p.suffix[1:].lower()
+        top = p.relative_to(corpus).parts[0]
+        if ext == "dtd" or (ext in ("ent", "mod") and top in DTD_SETS):
+            lines.append(f"Dtd\t{p}\n")
+        elif ext in XML:
+            lines.append(f"Xml\t{p}\n")
+    files = len(lines)
+
+    random_dir = work / "random"
+    shutil.rmtree(random_dir, ignore_errors=True)
+    random_dir.mkdir()
+    rng = random.Random(seed)
+    gen = Gen(rng)
+    for i in range(cases):
+        kind = i % 3
+        if kind == 0:
+            text, lang = gen.random_text(), "Xml" if rng.random() < 0.7 else "Dtd"
+        elif kind == 1:
+            text, lang = gen.mutate(gen.document()), "Xml"
+        else:
+            text, lang = gen.mutate(gen.dtd()), "Dtd"
+        path = random_dir / f"{i}.txt"
+        # Write bytes so that "\r\n" stays as it is.
+        path.write_bytes(text.encode())
+        lines.append(f"{lang}\t{path}\n")
+    (work / "files.txt").write_text("".join(lines))
+    print(f"{files} files, and {cases} random ones with seed {seed}")
+
+
+main()

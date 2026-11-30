@@ -1,0 +1,99 @@
+# expat 2.10.0, which src/highlight/xml.rs is checked against, patched by
+# instrument.py to log where its tokens are and to take the names of the
+# fifth edition of XML 1.0, and built as a shared library that compare
+# loads through ctypes. The corpus is the W3C's XML conformance tests and
+# the XML of a few projects: DocBook's DTD and XSL stylesheets, XHTML's
+# DTDs, the SVG icons of Bootstrap, Simple Icons and Adwaita, Maven's,
+# Ant's, MSBuild's and Tomcat's sources, AntennaPod's Android resources,
+# feedparser's feeds, and libxml2's tests.
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
+        python3 xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    curl -fsSL -o /tmp/expat.tar.xz \
+        https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz; \
+    echo "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f  /tmp/expat.tar.xz" \
+        | sha256sum -c -; \
+    mkdir /opt/expat-src; \
+    tar xJf /tmp/expat.tar.xz -C /opt/expat-src --strip-components=1; \
+    rm /tmp/expat.tar.xz
+
+# Only the files that prepare reads are kept.
+RUN set -eu; \
+    mkdir /opt/corpus; \
+    cd /opt/corpus; \
+    get() { \
+        curl -fsSL -o "/tmp/corpus.$3" "$2"; \
+        echo "$1  /tmp/corpus.$3" | sha256sum -c -; \
+        if [ "$3" = zip ]; then \
+            mkdir "$4"; \
+            python3 -I -m zipfile -e /tmp/corpus.zip "$4"; \
+        elif [ -n "${4:-}" ]; then \
+            mkdir "$4"; \
+            tar xf "/tmp/corpus.$3" -C "$4"; \
+        else \
+            tar xf "/tmp/corpus.$3"; \
+        fi; \
+        rm "/tmp/corpus.$3"; \
+    }; \
+    get 9b61db9f5dbffa545f4b8d78422167083a8568c59bd1129f94138f936cf6fc1f \
+        https://www.w3.org/XML/Test/xmlts20130923.tar.gz tar.gz; \
+    get 4e4e037a2b83c98c6c94818390d4bdd3f6e10f6ec62dd79188594e26190dc7b4 \
+        https://www.oasis-open.org/docbook/xml/4.5/docbook-xml-4.5.zip zip docbook-xml-4.5; \
+    get 966188d7c05fc76eaca115a55893e643dd01a3486f6368733c9ad974fcee7a26 \
+        https://github.com/docbook/xslt10-stylesheets/releases/download/release%2F1.79.2/docbook-xsl-1.79.2.tar.gz \
+        tar.gz; \
+    get 148e9eccb5c91222b5f0c07359174ca0df1bd74834a2bae4c6e57c10136a2067 \
+        https://www.w3.org/TR/xhtml1/xhtml1.tgz tar.gz xhtml1; \
+    get bb754bb0b4c3a726f6eff6fba4c048f4763c4c1d3d58add912c05324af6c843b \
+        https://www.w3.org/TR/xhtml-modularization/xhtml-modularization.tgz tar.gz \
+        xhtml-modularization; \
+    get 2e79f3a5d6561f68eedbb53d946fe280eb11dde9e29879554b53cbf5fbe05397 \
+        https://github.com/twbs/icons/archive/refs/tags/v1.11.3.tar.gz tar.gz; \
+    get ae9048a32c24c1ac0ccff3378bfb275500e48049899d659a95ee1b8c189ef0fe \
+        https://github.com/simple-icons/simple-icons/archive/refs/tags/13.21.0.tar.gz tar.gz; \
+    get ad088a22958cb8469e41d9f1bba0efb27e586a2102213cd89cc26db2e002bdfe \
+        https://download.gnome.org/sources/adwaita-icon-theme/47/adwaita-icon-theme-47.0.tar.xz \
+        tar.xz; \
+    get 31e0a9c296bc0b3cd43a85fbf770b68b9052c9cf0483450b76bec4e53aed8efe \
+        https://github.com/apache/maven/archive/refs/tags/maven-3.9.9.tar.gz tar.gz; \
+    get ec9db6ab5d812b803ec82421f7e95527657def3bbc52f9f2da6e0cf22345db85 \
+        https://github.com/apache/ant/archive/refs/tags/rel/1.10.15.tar.gz tar.gz; \
+    get 96e99e3a30170b57cd941c70888053c6506bfc762c6b4ce617b542c0ee6f40ac \
+        https://github.com/dotnet/msbuild/archive/refs/tags/v17.14.8.tar.gz tar.gz; \
+    get 64a66837a321990e012f7013eae7e6cb7d3dd4dfaf6a896a1baf22f367e329fa \
+        https://github.com/apache/tomcat/archive/refs/tags/11.0.14.tar.gz tar.gz; \
+    get ff46569008d67fbe5e860c44666225cb574b09218b84e708cd30dec9e16f718c \
+        https://github.com/AntennaPod/AntennaPod/archive/refs/tags/3.7.0.tar.gz tar.gz; \
+    get 7474d23c879a4a7a2367801b417e2797c4abf25449e516d1b9139a3873af7ade \
+        https://github.com/kurtmckee/feedparser/archive/refs/tags/6.0.11.tar.gz tar.gz; \
+    get 98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821 \
+        https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz tar.xz; \
+    find . ! -type d ! \( -type f \( -iname '*.xml' -o -iname '*.xsd' -o -iname '*.xsl' \
+        -o -iname '*.xslt' -o -iname '*.rng' -o -iname '*.svg' -o -iname '*.xhtml' \
+        -o -iname '*.rss' -o -iname '*.atom' -o -iname '*.wsdl' -o -iname '*.plist' \
+        -o -iname '*.xaml' -o -iname '*.*proj' -o -iname '*.props' -o -iname '*.targets' \
+        -o -iname '*.nuspec' -o -iname '*.resx' -o -iname '*.xlf' -o -iname '*.xliff' \
+        -o -iname '*.kml' -o -iname '*.gpx' -o -iname '*.ui' -o -iname '*.glade' \
+        -o -iname '*.iml' -o -iname '*.pom' -o -iname '*.tld' -o -iname '*.jnlp' \
+        -o -iname '*.rdf' -o -iname '*.dtd' -o -iname '*.ent' -o -iname '*.mod' \) \) -delete; \
+    find . -type d -empty -delete
+
+# Debian's python3 links the system's expat, so the library binds the calls
+# between its own functions with -Bsymbolic, rather than to that one's.
+COPY instrument.py /src/
+RUN set -eu; \
+    cp -a /opt/expat-src /tmp/build; \
+    python3 /src/instrument.py /tmp/build/lib; \
+    cd /tmp/build; \
+    ./configure --without-docbook --without-examples --without-tests --without-xmlwf \
+        LDFLAGS=-Wl,-Bsymbolic; \
+    make -C lib -j"$(nproc)"; \
+    mkdir /opt/expat; \
+    cp lib/.libs/libexpat.so /opt/expat/libexpat.so; \
+    cp lib/xmltok.h lib/xmlrole.h /opt/expat/; \
+    rm -rf /tmp/build

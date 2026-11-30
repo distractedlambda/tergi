@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Checks tergi's XML lexer against expat.
+
+expat, patched by instrument.py, parses each file and logs where each of
+its tokens is, the role that its prolog's grammar gives each token of a
+DTD, and where the name and value of each attribute are. From those, this
+works out the color that each byte should get and checks it against
+tergi's colors. It also checks that each identifier starts and ends in
+the same place, since identifiers get their colors from their names.
+
+A file in files.txt marked Xml is parsed as a document, and one marked
+Dtd as the external subset of a document, as a DTD in a file of its own
+is. expat reads every file as UTF-8, as tergi does, whatever encoding it
+declares, and reads no other files, so it doesn't expand entities
+declared outside the file. When expat finds an error, only the tokens
+before it are compared.
+
+expat ends an ignored conditional section at the wrong place when a
+`]` comes right before its `]]>`, as in `<![IGNORE[]]]>`: it takes
+`]]` and then finds no `>`. Such a file is compared up to the section,
+as if expat had stopped there with an error.
+
+A reference to a parameter entity that the file doesn't declare, in a
+declaration, could stand for any part of it, so what expat makes of
+the rest of the declaration is no better than tergi's guess. The rest
+of such a declaration isn't compared.
+
+Usage: compare <work> [how many disagreements to show]
+"""
+
+import array
+import ctypes
+import pathlib
+import re
+import sys
+
+work = pathlib.Path(sys.argv[1])
+LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+
+# The numbers of expat's tokens and of the roles in its prolog.
+TOK = {
+    m[1]: int(m[2])
+    for m in re.finditer(
+        r"^#\s*define XML_TOK_(\w+)\s+(?:\\\n\s*)?(-?\d+)",
+        pathlib.Path("/opt/expat/xmltok.h").read_text(),
+        re.M,
+    )
+}
+_roles = pathlib.Path("/opt/expat/xmlrole.h").read_text()
+_roles = _roles[_roles.index("XML_ROLE_ERROR = -1") :]
+ROLE = {
+    name: n - 1
+    for n, name in enumerate(re.findall(r"XML_ROLE_(\w+)", _roles[: _roles.index("};")]))
+}
+assert ROLE["NONE"] == 0 and ROLE["PARAM_ENTITY_REF"] > ROLE["INNER_PARAM_ENTITY_REF"]
+
+# The roles of names that a declaration declares or refers to, which are
+# identifiers. Every other name in a DTD is a keyword.
+NAME_ROLES = {
+    ROLE[r]
+    for r in (
+        "DOCTYPE_NAME", "GENERAL_ENTITY_NAME", "PARAM_ENTITY_NAME", "ENTITY_NOTATION_NAME",
+        "NOTATION_NAME", "ATTRIBUTE_NAME", "ATTRIBUTE_ENUM_VALUE", "ATTRIBUTE_NOTATION_VALUE",
+        "ATTLIST_ELEMENT_NAME", "ELEMENT_NAME", "CONTENT_ELEMENT", "CONTENT_ELEMENT_REP",
+        "CONTENT_ELEMENT_OPT", "CONTENT_ELEMENT_PLUS",
+    )
+}
+KEYWORDS = {
+    b"SYSTEM", b"PUBLIC", b"NDATA", b"EMPTY", b"ANY", b"CDATA", b"ID", b"IDREF", b"IDREFS",
+    b"ENTITY", b"ENTITIES", b"NMTOKEN", b"NMTOKENS", b"NOTATION", b"INCLUDE", b"IGNORE",
+}
+# The literals that can hold references: entity values, which can hold
+# parameter-entity references too, and attributes' defaults.
+ENTITY_VALUE = ROLE["ENTITY_VALUE"]
+ATT_VALUES = {ROLE["DEFAULT_ATTRIBUTE_VALUE"], ROLE["FIXED_ATTRIBUTE_VALUE"]}
+
+KINDS = ["nothing", "Comment", "String", "Escape", "Keyword", "Attribute", "Punctuation",
+         "Operator", "Identifier"]
+CODE = {k: i for i, k in enumerate(KINDS)}
+NOTHING, C, S, E, K, A, P, O, I = range(9)
+# Bytes that no token covers, after an error, and bytes that aren't
+# compared, after a parameter entity that expat doesn't know.
+UNKNOWN = 255
+SKIPPED = 254
+
+# NameStartChar and NameChar of XML 1.0 (Fifth Edition).
+NAME_START = (
+    r":A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF"
+    r"\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\U00010000-\U000EFFFF"
+)
+NAME = f"[{NAME_START}][{NAME_START}\\-.0-9\u00B7\u0300-\u036F\u203F-\u2040]*"
+REF = re.compile(r"&(?:#x[0-9a-fA-F]+|#[0-9]+|" + NAME + r");")
+PE_REF = re.compile(r"%" + NAME + r";")
+# What ends a name in a tag, a processing instruction's target, and the
+# whitespace of XML.
+NAME_END = re.compile(rb"[ \t\r\n/>?]")
+# What starts or ends a section inside an ignored one.
+SECTION = re.compile(rb"<!\[|\]\]>")
+PSEUDO = re.compile(rb"([A-Za-z]+)[ \t\r\n]*(=)[ \t\r\n]*(\"[^\"]*\"|'[^']*')")
+
+
+class Expat:
+    def __init__(self):
+        lib = ctypes.CDLL("/opt/expat/libexpat.so")
+        p = ctypes.c_void_p
+        lib.XML_ParserCreate.restype = p
+        lib.XML_ParserCreate.argtypes = [ctypes.c_char_p]
+        lib.XML_ExternalEntityParserCreate.restype = p
+        lib.XML_ExternalEntityParserCreate.argtypes = [p, p, ctypes.c_char_p]
+        lib.XML_GetBuffer.restype = p
+        lib.XML_GetBuffer.argtypes = [p, ctypes.c_int]
+        lib.XML_ParseBuffer.argtypes = [p, ctypes.c_int, ctypes.c_int]
+        lib.XML_Parse.argtypes = [p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        lib.XML_GetErrorCode.argtypes = [p]
+        lib.XML_GetCurrentByteIndex.restype = ctypes.c_long
+        lib.XML_GetCurrentByteIndex.argtypes = [p]
+        lib.XML_ErrorString.restype = ctypes.c_char_p
+        lib.XML_ParserFree.argtypes = [p]
+        lib.XML_SetParamEntityParsing.argtypes = [p, ctypes.c_int]
+        self.handler_type = ctypes.CFUNCTYPE(ctypes.c_int, p, p, p, p, p)
+        lib.XML_SetExternalEntityRefHandler.argtypes = [p, self.handler_type]
+        lib.tergi_reset.argtypes = [p, ctypes.c_size_t]
+        lib.tergi_log.restype = ctypes.POINTER(ctypes.c_int)
+        lib.tergi_count.restype = ctypes.c_size_t
+        self.lib = lib
+
+    def _parse(self, parser, data):
+        """Parse data with parser, and return its events and the code and
+        offset of its error, if it has one."""
+        lib = self.lib
+        buf = lib.XML_GetBuffer(parser, max(len(data), 1))
+        ctypes.memmove(buf, data, len(data))
+        lib.tergi_reset(buf, len(data))
+        ok = lib.XML_ParseBuffer(parser, len(data), 1)
+        n = lib.tergi_count()
+        events = array.array("i")
+        events.frombytes(ctypes.string_at(lib.tergi_log(), n * 5 * 4))
+        lib.tergi_reset(None, 0)
+        if ok:
+            return events, None
+        code = lib.XML_GetErrorCode(parser)
+        at = min(max(lib.XML_GetCurrentByteIndex(parser), 0), len(data))
+        return events, (lib.XML_ErrorString(code).decode(), at)
+
+    def document(self, data):
+        lib = self.lib
+        p = lib.XML_ParserCreate(b"UTF-8")
+        # Parameter entities in the internal subset are expanded, and
+        # external ones are read as empty.
+        callback = self.handler_type(lambda *_: 1)
+        try:
+            lib.XML_SetParamEntityParsing(p, 2)  # XML_PARAM_ENTITY_PARSING_ALWAYS
+            lib.XML_SetExternalEntityRefHandler(p, callback)
+            return self._parse(p, data)
+        finally:
+            lib.XML_ParserFree(p)
+
+    def dtd(self, data):
+        """Parse data as the external subset of a document."""
+        lib = self.lib
+        result = []
+
+        def handler(parser, context, base, system, public):
+            # Only the subset itself is read, and the entities it names
+            # are empty.
+            if result:
+                return 1
+            result.append(None)
+            ext = lib.XML_ExternalEntityParserCreate(parser, context, b"UTF-8")
+            try:
+                result[0] = self._parse(ext, data)
+            finally:
+                lib.XML_ParserFree(ext)
+            return 1
+
+        callback = self.handler_type(handler)
+        p = lib.XML_ParserCreate(b"UTF-8")
+        try:
+            lib.XML_SetParamEntityParsing(p, 2)  # XML_PARAM_ENTITY_PARSING_ALWAYS
+            lib.XML_SetExternalEntityRefHandler(p, callback)
+            doc = b'<!DOCTYPE d SYSTEM "d.dtd"><d/>'
+            lib.XML_Parse(p, doc, len(doc), 1)
+        finally:
+            lib.XML_ParserFree(p)
+        if not result or result[0] is None:
+            sys.exit("expat didn't ask for the external subset")
+        return result[0]
+
+
+class Expect:
+    """The colors that each byte of a text should get, from expat's
+    events, and where its identifiers are."""
+
+    def __init__(self, data, events, cutoff):
+        self.data = data
+        self.want = bytearray([UNKNOWN]) * len(data)
+        self.idents = []
+        self.odd = []  # things that the mapping below doesn't expect
+        self.cut = False  # whether expat's mistake cut the file short
+        self.unknown_refs = 0
+        # expat skips a byte order mark at the start of an external
+        # subset without a token.
+        if data.startswith(b"\xef\xbb\xbf"):
+            self.fill(0, 3, NOTHING)
+        ev = [events[i : i + 5] for i in range(0, len(events), 5)]
+        i = 0
+        # Where the rest of a declaration that is left out starts.
+        skip = None
+        while i < len(ev):
+            what, tok, role, s, e = ev[i]
+            i += 1
+            if what == 8:
+                if role == ROLE["INNER_PARAM_ENTITY_REF"] and e <= cutoff and skip is None:
+                    skip = e
+                    self.unknown_refs += 1
+                continue
+            if skip is not None and what == 1:
+                if tok != TOK["DECL_CLOSE"] or e > cutoff:
+                    continue
+                self.fill(skip, s, SKIPPED)
+                skip = None
+            # The attributes of a start tag come right after it.
+            atts = []
+            while what == 2 and i + 1 < len(ev) and ev[i][0] == 6:
+                atts.append((ev[i][3:5], ev[i + 1][3:5]))
+                i += 2
+            if e > cutoff or e < s:
+                continue
+            if what == 4 and tok == TOK["IGNORE_SECT"] and self.ignore_end(s) != e:
+                self.cut = True
+                break
+            if what == 1:
+                self.prolog(tok, role, s, e)
+            elif what == 2:
+                self.content(tok, s, e, atts)
+            elif what == 3:
+                if tok > 0:
+                    self.fill(s, e, S)
+            elif what == 4:
+                if tok == TOK["IGNORE_SECT"]:
+                    self.fill(s, e - 3, C)
+                    self.fill(e - 3, e, P)
+            elif what == 5:
+                self.misc(tok, s, e)
+
+    def ignore_end(self, s):
+        """Where the ignored section whose contents start at s ends, as
+        the grammar of XML says, after the `]]>` that matches its start."""
+        data = self.data
+        depth = 0
+        i = s
+        while True:
+            m = SECTION.search(data, i)
+            if not m:
+                return None
+            i = m.end()
+            if m[0] == b"<![":
+                depth += 1
+            elif depth == 0:
+                return i
+            else:
+                depth -= 1
+
+    def fill(self, s, e, k):
+        if e > s:
+            self.want[s:e] = bytes([k]) * (e - s)
+
+    def refs(self, s, e, pattern):
+        """Color the references that pattern finds between s and e."""
+        text = self.data[s:e].decode()
+        if "&" not in text and "%" not in text:
+            return
+        for m in pattern.finditer(text):
+            rs = s + len(text[: m.start()].encode())
+            self.fill(rs, rs + len(m[0].encode()), E)
+
+    def name_end(self, s):
+        m = NAME_END.search(self.data, s)
+        return m.start() if m else len(self.data)
+
+    def misc(self, tok, s, e):
+        """Tokens that can come anywhere outside a tag."""
+        if tok in (TOK["PROLOG_S"], -TOK["PROLOG_S"], TOK["BOM"]):
+            self.fill(s, e, NOTHING)
+        elif tok == TOK["COMMENT"]:
+            self.fill(s, e, C)
+        elif tok == TOK["PI"]:
+            self.fill(s, e, NOTHING)
+            self.fill(s, s + 2, P)
+            self.fill(s + 2, self.name_end(s + 2), K)
+            self.fill(e - 2, e, P)
+        elif tok == TOK["XML_DECL"]:
+            self.fill(s, e, NOTHING)
+            self.fill(s, s + 2, P)
+            self.fill(s + 2, s + 5, K)
+            self.fill(e - 2, e, P)
+            for m in PSEUDO.finditer(self.data, s + 5, e - 2):
+                self.fill(m.start(1), m.end(1), A)
+                self.fill(m.start(2), m.end(2), P)
+                self.fill(m.start(3), m.end(3), S)
+        elif tok > 0 and tok != TOK["INSTANCE_START"]:
+            self.odd.append(f"token {tok} at {s}")
+
+    def content(self, tok, s, e, atts):
+        if tok in (TOK["START_TAG_WITH_ATTS"], TOK["START_TAG_NO_ATTS"],
+                   TOK["EMPTY_ELEMENT_WITH_ATTS"], TOK["EMPTY_ELEMENT_NO_ATTS"]):
+            self.fill(s, e, NOTHING)
+            self.fill(s, s + 1, P)
+            self.fill(s + 1, self.name_end(s + 1), K)
+            for (ns, ne), (vs, ve) in atts:
+                self.fill(ns, ne, A)
+                eq = self.data.index(b"=", ne, vs)
+                self.fill(eq, eq + 1, P)
+                self.fill(vs - 1, ve + 1, S)
+                self.refs(vs, ve, REF)
+            if self.data[e - 2 : e] == b"/>":
+                self.fill(e - 2, e, P)
+            else:
+                self.fill(e - 1, e, P)
+        elif tok == TOK["END_TAG"]:
+            self.fill(s, e, NOTHING)
+            self.fill(s, s + 2, P)
+            self.fill(s + 2, self.name_end(s + 2), K)
+            self.fill(e - 1, e, P)
+        elif tok in (TOK["DATA_CHARS"], TOK["DATA_NEWLINE"], TOK["TRAILING_CR"],
+                     TOK["TRAILING_RSQB"]):
+            self.fill(s, e, NOTHING)
+        elif tok == TOK["CDATA_SECT_OPEN"]:
+            self.fill(s, e, S)
+        elif tok in (TOK["ENTITY_REF"], TOK["CHAR_REF"]):
+            self.fill(s, e, E)
+        else:
+            self.misc(tok, s, e)
+
+    def prolog(self, tok, role, s, e):
+        T = TOK
+        if tok == T["INSTANCE_START"]:
+            pass
+        elif tok == T["DECL_OPEN"]:
+            self.fill(s, s + 2, P)
+            self.fill(s + 2, e, K)
+        elif tok in (T["NAME"], T["PREFIXED_NAME"], T["NMTOKEN"]):
+            if role in NAME_ROLES:
+                self.fill(s, e, I)
+                self.idents.append((s, e))
+            else:
+                if self.data[s:e] not in KEYWORDS:
+                    self.odd.append(f"{self.data[s:e]!r} with role {role} at {s}")
+                self.fill(s, e, K)
+        elif tok == T["POUND_NAME"]:
+            self.fill(s, e, K)
+        elif tok in (T["NAME_QUESTION"], T["NAME_ASTERISK"], T["NAME_PLUS"]):
+            self.fill(s, e - 1, I)
+            self.idents.append((s, e - 1))
+            self.fill(e - 1, e, O)
+        elif tok in (T["CLOSE_PAREN_QUESTION"], T["CLOSE_PAREN_ASTERISK"],
+                     T["CLOSE_PAREN_PLUS"]):
+            self.fill(s, s + 1, P)
+            self.fill(s + 1, e, O)
+        elif tok in (T["OR"], T["COMMA"], T["OPEN_PAREN"], T["CLOSE_PAREN"], T["OPEN_BRACKET"],
+                     T["CLOSE_BRACKET"], T["DECL_CLOSE"], T["PERCENT"], T["COND_SECT_OPEN"],
+                     T["COND_SECT_CLOSE"]):
+            self.fill(s, e, P)
+        elif tok == T["LITERAL"]:
+            self.fill(s, e, S)
+            if role == ENTITY_VALUE or role in ATT_VALUES:
+                self.refs(s + 1, e - 1, REF)
+            if role == ENTITY_VALUE:
+                self.refs(s + 1, e - 1, PE_REF)
+        elif tok == T["PARAM_ENTITY_REF"]:
+            self.fill(s, e, E)
+        else:
+            self.misc(tok, s, e)
+
+
+def got(n, size):
+    colors = bytearray(size)
+    idents = []
+    path = work / "tokens" / f"{n}.tok"
+    for line in path.read_text().splitlines():
+        s, e, kind = line.split()
+        s, e = int(s), int(e)
+        colors[s:e] = bytes([CODE[kind]]) * (e - s)
+        if kind == "Identifier":
+            idents.append((s, e))
+    return colors, idents
+
+
+def main():
+    expat = Expat()
+    lines = (work / "files.txt").read_text().splitlines()
+    files = skipped = utf16 = total = compared = bad = bad_files = errors = cut = 0
+    unknown_refs = unknown_files = 0
+    odd = 0
+    for n, line in enumerate(lines):
+        lang, path = line.split("\t", 1)
+        data = pathlib.Path(path).read_bytes()
+        try:
+            data.decode()
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        # expat reads a file that starts with these as UTF-16, even
+        # without a byte order mark.
+        if data[:2] in (b"\x00<", b"<\x00"):
+            utf16 += 1
+            continue
+        files += 1
+        total += len(data)
+        events, err = expat.dtd(data) if lang == "Dtd" else expat.document(data)
+        cutoff = err[1] if err else len(data)
+        if err:
+            errors += 1
+        exp = Expect(data, events, cutoff)
+        want = exp.want
+        if exp.odd:
+            odd += 1
+            if odd <= 10:
+                print(f"{path}: unexpected {exp.odd[:3]}")
+        if not err and not exp.cut and UNKNOWN in want:
+            odd += 1
+            if odd <= 10:
+                print(f"{path}: no token covers byte {want.index(UNKNOWN)}")
+        colors, got_idents = got(n, len(data))
+        mask = bytearray(colors)
+        for m in re.finditer(rb"[\xfe\xff]+", want):
+            mask[m.start() : m.end()] = want[m.start() : m.end()]
+        compared += len(data) - want.count(UNKNOWN) - want.count(SKIPPED)
+        got_idents = [r for r in got_idents if want[r[0]] < SKIPPED]
+        cut += exp.cut
+        unknown_refs += exp.unknown_refs
+        unknown_files += exp.unknown_refs > 0
+        if mask == want and got_idents == exp.idents:
+            continue
+        bad_files += 1
+        i = 0
+        while i < len(data):
+            if mask[i] == want[i]:
+                i += 1
+                continue
+            bad += 1
+            ls = data.rfind(b"\n", 0, i) + 1
+            le = data.find(b"\n", i)
+            le = len(data) if le < 0 else le
+            if bad <= LIMIT:
+                line_no = data.count(b"\n", 0, ls) + 1
+                col = len(data[ls:i].decode(errors="replace")) + 1
+                print(
+                    f"{path}:{line_no}:{col}: expat wants {KINDS[want[i]]}, "
+                    f"tergi has {KINDS[colors[i]]}\n    {data[ls:le].decode()[:200]!r}"
+                )
+            # One disagreement on each line is enough.
+            i = le + 1
+        if got_idents != exp.idents:
+            bad += 1
+            if bad <= LIMIT:
+                first = next(
+                    (a, b) for a, b in zip(exp.idents + [None], got_idents + [None]) if a != b
+                )
+                where = first[0] or first[1]
+                line_no = data.count(b"\n", 0, where[0]) + 1
+                show = lambda r: "nothing" if r is None else repr(data[r[0] : r[1]].decode())
+                print(
+                    f"{path}:{line_no}: identifiers differ, expat has {show(first[0])} "
+                    f"and tergi {show(first[1])}"
+                )
+    print(
+        f"{files} files ({total} bytes), and {skipped} skipped because they aren't UTF-8 "
+        f"and {utf16} because they're UTF-16 without a byte order mark; expat found an error "
+        f"in {errors}, and {compared} bytes were compared"
+    )
+    if unknown_refs:
+        print(
+            f"{unknown_refs} references to parameter entities that expat doesn't know, "
+            f"in {unknown_files} files, left the rest of their declarations out"
+        )
+    if cut:
+        print(f"{cut} files were compared only up to where expat ends an ignored section early")
+    if odd:
+        print(f"{odd} files had tokens that the check doesn't expect")
+    print(f"{bad} disagreements in {bad_files} files")
+    sys.exit(1 if bad or odd else 0)
+
+
+main()

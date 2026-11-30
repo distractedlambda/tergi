@@ -327,14 +327,14 @@ Each theme uses the colors that a popular color scheme publishes, and
 syntax colors that follow the scheme's own. For now, only C, C++,
 CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts, fish scripts,
 Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog, VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML,
-Markdown and `.gitignore` files get syntax colors. To try them out, press Ctrl+P and run "Choose theme…". The
+XML, Markdown and `.gitignore` files get syntax colors, and so do XML DTDs. To try them out, press Ctrl+P and run "Choose theme…". The
 theme changes as you move through the list. Press Enter to keep one
 and save it to the config file, or Esc to go back.
 
 Names in C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Python, Rust, Scala, Swift, shell, fish,
 Dockerfile, Makefile, Zig, LLVM IR, Lua, Verilog, SystemVerilog, VHDL, Racket, Rhombus, Scribble and Emacs Lisp code get a color picked from
 the name itself, so each use of a variable has the same color. So do the keys in JSON, TOML
-and YAML files. Keywords keep their own color. Each
+and YAML files, and the names that the declarations of an XML DTD declare or use. Keywords keep their own color. Each
 theme has its own set of these colors. To draw the other names in the
 text color instead, set `rainbow_identifiers = false`.
 

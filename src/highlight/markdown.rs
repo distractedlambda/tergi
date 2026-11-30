@@ -1946,6 +1946,15 @@ Setext
             let text = format!("```{lang}\nSIGNAL x : bit;\n```");
             assert_eq!(kinds_of(&text, Keyword), ["SIGNAL"]);
         }
+        for lang in ["xml", "svg", "xsd", "xslt", "plist", "xhtml"] {
+            let text = format!("```{lang}\n<a b='c'/>\n```");
+            // The info string gets the attribute color too.
+            assert_eq!(kinds_of(&text, Attribute), [lang, "b"]);
+        }
+        assert_eq!(
+            kinds_of("```dtd\n<!ELEMENT a EMPTY>\n```", Keyword),
+            ["ELEMENT", "EMPTY"]
+        );
         assert_eq!(kinds_of("```json\n{\"a\": 1}\n```", Number), ["1"]);
         for lang in ["kotlin", "kt", "kts"] {
             let text = format!("```{lang}\ndata class A(val x: Int)\n```");

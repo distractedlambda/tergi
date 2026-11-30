@@ -452,7 +452,7 @@ Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
 `llvm.rs` for LLVM IR, `lua.rs` for Lua, `makefile.rs` for Makefiles, `verilog.rs` for Verilog and SystemVerilog,
-`vhdl.rs` for VHDL,
+`vhdl.rs` for VHDL, `xml.rs` for XML and XML DTDs,
 `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
 `Keyword` or `Escape`. Plain text has no token. An identifier that gets
@@ -2470,6 +2470,98 @@ knows, such as `python3`, its recipes are lexed in that language. When
 every `SHELL` names a program that tergi doesn't know, such as
 `cmd.exe`, recipes only get the colors of their references.
 
+### XML
+
+`xml.rs` follows the grammar of XML 1.0 (Fifth Edition). Files ending
+in `.xml` are XML, and so are the many formats built on it, such as
+schemas in `.xsd` and `.rng` files, XSLT in `.xsl` and `.xslt` files,
+SVG, XHTML in `.xhtml` files, RSS and Atom feeds, WSDL, Apple's
+property lists, storyboards and xibs, XAML, MSBuild's projects, props
+and targets, NuGet's specs, .NET's `.resx` resources, XLIFF, KML, GPX,
+XUL, the `.ui` files of Qt Designer and GtkBuilder, Glade's files,
+IntelliJ's modules and Maven's `.pom` files. `Language::for_path` lists
+the rest. .NET's `App.config`, `Web.config`, `packages.config` and
+`NuGet.config` are XML too, and so are templates such as
+`phpunit.xml.dist`. A DTD in a `.dtd` file is read as the external
+subset of a document, and so are the sets of entities that DTDs such as
+DocBook's and XHTML's read from `.ent` files. Markdown code blocks
+marked `dtd` are DTDs, and blocks marked with one of the extensions of
+XML, such as `xml` or `svg`, are XML.
+
+Tags get the colors that Markdown gives raw HTML, and that Scala gives
+its XML literals. `<`, `</`, `>`, `/>` and `=` get the punctuation
+color, the name of an element the keyword color, and the names of its
+attributes the attribute color, `xmlns` and `xmlns:p` among them.
+Namespaces change none of that, since a qualified name such as
+`xsl:template` is one name, prefix and all. A value gets the string
+color, quotes included, and the character and entity references in it,
+such as `&#x41;` and `&amp;`, get the escape color, as they do in text.
+Text is plain, and so is a `&` that doesn't start a whole reference.
+Comments get the comment color, and CDATA sections the string color,
+from `<![CDATA[` to `]]>`. Names follow the fifth edition's
+`NameStartChar` and `NameChar`, which take most characters past ASCII,
+even outside the BMP. The names of earlier editions are a subset of
+those.
+
+The `<?` and `?>` of a processing instruction get the punctuation color
+and its target the keyword color. What comes between them is up to the
+program that reads them, so it's plain, even where it looks like
+attributes, as in `<?xml-stylesheet href="a.xsl"?>`. The XML
+declaration and the text declaration at the top of an external entity,
+`<?xml ...?>`, have a grammar of their own, and their pseudo-attributes,
+such as `version="1.0"`, get the colors of attributes.
+
+A DTD, in a DOCTYPE's internal subset or in a file of its own, is all
+markup, so coloring its names as keywords, as in tags, would color
+most of it the same. Instead, its keywords, such as `DOCTYPE`,
+`ELEMENT`, `SYSTEM`, `CDATA`, `NDATA`, `#PCDATA` and `#REQUIRED`, get
+the keyword color, and the names that a declaration declares or refers
+to are identifiers. These are the names of the root element, elements,
+attributes, entities and notations, and the values of an enumerated
+type. So an element's name has the same color in each declaration that
+uses it. The lexer follows the grammar of each declaration to tell a
+keyword from a name, since an attribute can be called `ID` or `CDATA`
+too. `<!`, `>`, brackets, parentheses, `|`, `,` and the `%` of a
+parameter entity's declaration get the punctuation color, and `?`, `*`
+and `+` in a content model the operator color. Literals get the string
+color. In an entity's value, character, entity and parameter-entity
+references get the escape color, and in an attribute's default,
+character and entity references do. A system or public identifier is a
+URI or a name, so a `&` or `%` in one is plain. A parameter-entity
+reference such as `%draft;`, between declarations or in one, gets the
+escape color too. A conditional section's `<![`, `[` and `]]>` get the
+punctuation color and its `INCLUDE` or `IGNORE` the keyword color, and
+an ignored section's contents, which nest, get the comment color.
+
+The lexer doesn't expand parameter entities. In a declaration, it
+guesses what a reference stands for. One where the declaration names
+what it declares, as in XHTML's `<!ELEMENT %br.qname; EMPTY>`, stands
+for that name. One where an attribute's name or type goes, followed by
+a type, as in `<!ATTLIST a %name; CDATA #IMPLIED>`, stands for the
+attribute's name. Anywhere else, the lexer reads on as if the reference
+weren't there, which fits the many entities that hold whole
+attributes, such as DocBook's `%common.attrib;`, or a type, as in
+`href %URI; #IMPLIED`. Which conditional sections are ignored matters
+more, because an ignored one is colored as a comment. So for a section
+such as `<![%draft;[`, the lexer looks up the value of `draft` among
+the parameter entities that the text declares before it. The first
+declaration of an entity counts, as in XML, and references in the value
+are replaced by the values they name. A section whose entity we can't
+find, such as one that another file declares, is most likely
+included.
+
+Diffs often show files that aren't well-formed, so the lexer keeps a
+mistake from changing the colors of much more than the markup it's in.
+A value can't hold a `<`, so a value ends before one, even without its
+closing quote, and so does its tag. A declaration ends at a `<` that
+isn't in a literal. Then the `<` starts new markup, and a missing quote
+or `>` doesn't swap the colors of names and values in the tags after
+it. A tag can't be in a DTD, so one ends an internal subset that hasn't
+ended, and a `.ent` file that holds content reads as content from its
+first tag. Comments, CDATA sections, processing instructions and
+literals in declarations without their ends go on to the end of the
+text.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -2481,7 +2573,8 @@ The lexers only mark identifiers that get no other color, so keywords,
 and words such as `AND` in a CMake `if`, keep their usual colors.
 
 The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Python, Rust, Scala, Swift, shell, fish, Zig, LLVM IR,
-Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The Dockerfile
+Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The XML lexer
+marks the names in the declarations of DTDs, but not in tags. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
 and images and stages. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
@@ -2711,6 +2804,42 @@ leave that column blank.
   100,000 random texts with seed 7 that make read. The random texts
   found how make treats parentheses that don't match in a reference,
   and the `;` that it finds after it takes the backslash out of `\;`.
+- `src/highlight/xml.rs` has examples for tags, references,
+  comments, CDATA sections, processing instructions, the XML
+  declaration, each kind of declaration in a DTD, conditional sections
+  and the guesses about parameter entities, and for text that isn't
+  well-formed. `dev/reference/xml` builds expat 2.10.0, patched so that
+  it reports where each of its tokens is, the role that the grammar of
+  its prolog gives each token of a DTD, and where the name and the value
+  of each attribute are. The patch also gives it the names of the fifth
+  edition, which tergi follows, where expat has the fourth's. From
+  those, the check works out the color of each byte and where each
+  identifier starts and ends, and compares them with tergi's. It reads
+  the W3C's conformance tests, xmlts20130923, the XML of DocBook's DTD
+  4.5 and XSL stylesheets 1.79.2, XHTML's DTDs, the SVG icons of
+  Bootstrap, Simple Icons and Adwaita, Maven, Ant, MSBuild, Tomcat,
+  AntennaPod's Android resources, feedparser's tests and libxml2's
+  tests, and random texts, documents and DTDs. expat reads every file
+  as UTF-8, as tergi does, expands the parameter entities that a file
+  declares, and reads every other file as empty. The patch also has it
+  go on storing declarations after a reference to an entity that it
+  doesn't read, which XML says a processor must stop doing, so that it
+  expands the entities that a file declares after one, as the lexer
+  looks them up. When expat finds an error, only what comes before it
+  is compared. A reference to a parameter entity that the file doesn't
+  declare, inside a declaration, could stand for any part of it, so the
+  check leaves out the rest of that declaration. expat 2.10.0 has a bug
+  in ignored sections: it doesn't see the `]]>` in `]]]>`, which ends a
+  section in XML's grammar, so the check stops comparing a file at a
+  section where expat and the grammar disagree. When we added the
+  check, expat read 13,290 of the 13,691 files of the projects that
+  are UTF-8 to the end, and 2,083 of the 3,130 files of the
+  conformance tests, which test errors too. The lexer agreed with it on
+  every byte and identifier of all of them, up to expat's first error,
+  and on 100,000 random files with seed 11, of which expat read 20,730
+  to the end. XHTML's modules showed that the lexer has to replace the
+  references in an entity's value to find which sections are ignored,
+  and the random files found expat's bug.
 - `src/highlight/python.rs` has examples for each kind of Python
   token, such as strings with prefixes, f-strings with fields and
   format specs, and soft keywords. `dev/reference/python` runs the
@@ -3043,7 +3172,7 @@ leave that column blank.
 - A merge commit is diffed against its first parent only.
 - Only C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
   fish scripts, Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
-  VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, Markdown and `.gitignore`
+  VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, XML, XML DTDs, Markdown and `.gitignore`
   files are highlighted. That leaves out JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
@@ -3159,6 +3288,14 @@ leave that column blank.
   while it reads the rule, so the commands it runs there have the
   values of their references expanded twice. The lexer reads them as
   any other recipe.
+- The XML lexer doesn't expand entities. A general entity that holds
+  markup, such as `&chapter1;`, gets the escape color, and the markup
+  in its value the string color. In a DTD, a parameter entity that
+  stands for part of a declaration, such as an attribute's name and
+  type, can make the lexer read the rest of the declaration wrongly, as
+  `dev/reference/xml` finds with the entities that other files declare.
+- Text before the first tag of a `.ent` file that holds content is
+  read as part of a DTD, so its references are plain.
 - Python only reads `case` as a keyword in the body of a `match`
   statement. The lexer doesn't keep track of those, so it reads the
   annotation `case[x]: int` as the start of a `case`.
