@@ -178,6 +178,7 @@ toggles amend.
 | `.i` | Open the rebase planner from this commit |
 | `.b` / `.T` | New branch or tag here |
 | `.B` | The menu of the branch whose head is the commit, as in the sidebar. With several, a menu of them, each with its own. |
+| `.t` | The same for the tags at the commit |
 | `.C` / `.V` | Cherry-pick or revert |
 | `.F` | Fast-forward the current branch to here, if the commit is ahead of it |
 | `.X` | Reset the current branch to here |

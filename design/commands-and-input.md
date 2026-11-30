@@ -147,10 +147,11 @@ otherwise, so a menu has to have been drawn once (`Menu::area`) before
 a submenu of it is placed well. Esc, `h` or the left arrow closes only
 the submenu. Choosing anything else in it closes it and the menus it
 is a submenu of (`close_menus`) before the command runs. The history
-uses submenus for the branches at the selected commit
-(`branches_action`): one branch gets one submenu with the same actions
-as its row in the sidebar, and several get a `Branches` submenu with
-one submenu for each. Run from anywhere else, such as the palette,
+uses submenus for the branches and the tags at the selected commit
+(`branches_action` and `tags_action`, through `ref_submenu`): one
+branch gets one submenu with the same actions as its row in the
+sidebar, and several get a `Branches` submenu with one submenu for
+each. Tags work the same way, under `Tags`. Run from anywhere else, such as the palette,
 `Cmd::Submenu` opens an ordinary menu.
 
 Only the top menu records hits, as for any other overlay. A click that
@@ -256,8 +257,9 @@ above:
   `moving_by_lines_opens_folded_files`, for the levels.
 - `right_click_selects_without_activating` and
   `right_click_in_the_planner_opens_one_menu`.
-- `a_branch_at_a_commit_has_a_submenu` and
-  `several_branches_at_a_commit_have_a_submenu_each`, for submenus.
+- `a_branch_at_a_commit_has_a_submenu`,
+  `several_branches_at_a_commit_have_a_submenu_each` and
+  `tags_at_a_commit_have_submenus`, for submenus.
 - `the_theme_menu_previews_themes` and
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at

@@ -23,7 +23,7 @@ use crate::git::commit::FileTexts;
 use crate::git::diff::FileDiff;
 use crate::git::ops::{self, ApplyMode, ResetMode};
 use crate::git::rebase::{self, Action, Outcome, RepoState};
-use crate::git::refs::{Branch, Refs, RemoteBranch};
+use crate::git::refs::{Branch, Refs, RemoteBranch, Tag};
 use crate::ui::textarea::TextArea;
 use crate::util::{fs_path, os_str};
 
@@ -1007,6 +1007,7 @@ impl App {
             act(Some(Key::ch('T')), "New tag here…", Cmd::NewTag(id)),
         ];
         v.extend(self.branches_action(id));
+        v.extend(self.tags_action(id));
         v.extend([
             act(
                 Some(Key::ch('c')),
@@ -1287,23 +1288,7 @@ impl App {
             ],
             SideRow::Branch(i) => self.branch_actions(&refs.branches[*i]),
             SideRow::RemoteBranch(i) => self.remote_branch_actions(&refs.remote_branches[*i]),
-            SideRow::Tag(i) => {
-                let t = &refs.tags[*i];
-                vec![
-                    act(
-                        Some(Key::ch('d')),
-                        "Delete tag",
-                        Cmd::DeleteTag(t.name.clone()),
-                    )
-                    .hint(),
-                    act(Some(Key::ch('P')), "Push tag", Cmd::PushTag(t.name.clone())),
-                    act(
-                        Some(Key::ch('n')),
-                        "New branch from here…",
-                        Cmd::NewBranch(t.name.clone()),
-                    ),
-                ]
-            }
+            SideRow::Tag(i) => tag_actions(&refs.tags[*i]),
             SideRow::Stash(i) => {
                 let id = refs.stashes[*i].id;
                 vec![
@@ -1418,8 +1403,7 @@ impl App {
     }
 
     /// The submenu for the branches whose head is the commit `id`, if
-    /// there are any. With one, it holds that branch's actions. With more,
-    /// it holds a submenu for each of them, local branches first.
+    /// there are any, local branches first (`ref_submenu`).
     fn branches_action(&self, id: ObjectId) -> Option<ActionDef> {
         let refs = &self.refs;
         let mut subs: Vec<(String, String, Vec<ActionDef>)> = Vec::new();
@@ -1435,28 +1419,23 @@ impl App {
                 self.remote_branch_actions(rb),
             ));
         }
-        let key = Some(Key::ch('B'));
-        if subs.len() > 1 {
-            let items = subs
-                .into_iter()
-                .enumerate()
-                .map(|(i, (_, name, items))| {
-                    // The first nine get the keys 1 to 9.
-                    let key = char::from_digit(i as u32 + 1, 10).map(Key::ch);
-                    act(key, name.clone(), Cmd::Submenu { title: name, items })
-                })
-                .collect();
-            return Some(act(
-                key,
-                "Branches",
-                Cmd::Submenu {
-                    title: "Branches".into(),
-                    items,
-                },
-            ));
-        }
-        let (label, title, items) = subs.pop()?;
-        Some(act(key, label, Cmd::Submenu { title, items }))
+        ref_submenu(Key::ch('B'), "Branches", subs)
+    }
+
+    /// The submenu for the tags at the commit `id`, if there are any
+    /// (`ref_submenu`).
+    fn tags_action(&self, id: ObjectId) -> Option<ActionDef> {
+        let subs = self
+            .refs
+            .tags
+            .iter()
+            .filter(|t| t.target == id)
+            .map(|t| {
+                let name = t.name.to_string();
+                (format!("Tag {name}"), name, tag_actions(t))
+            })
+            .collect();
+        ref_submenu(Key::ch('t'), "Tags", subs)
     }
 
     /// Hide the branch with this full name from the history, or show it
@@ -2705,6 +2684,58 @@ fn discard_what(sec: Section, paths: &[BString]) -> String {
     } else {
         format!("unstaged changes to {list} will be lost")
     }
+}
+
+/// The actions on a tag, in the sidebar and in its submenu in the
+/// history.
+fn tag_actions(t: &Tag) -> Vec<ActionDef> {
+    vec![
+        act(
+            Some(Key::ch('d')),
+            "Delete tag",
+            Cmd::DeleteTag(t.name.clone()),
+        )
+        .hint(),
+        act(Some(Key::ch('P')), "Push tag", Cmd::PushTag(t.name.clone())),
+        act(
+            Some(Key::ch('n')),
+            "New branch from here…",
+            Cmd::NewBranch(t.name.clone()),
+        ),
+    ]
+}
+
+/// A menu item, with the key `key`, for the refs at a commit, given as
+/// their labels, names and actions. With one ref, it opens a submenu of
+/// that ref's actions, labelled as given. With more, it is labelled
+/// `plural` and opens a submenu with a submenu for each of them, named
+/// by their names.
+fn ref_submenu(
+    key: Key,
+    plural: &str,
+    mut subs: Vec<(String, String, Vec<ActionDef>)>,
+) -> Option<ActionDef> {
+    if subs.len() > 1 {
+        let items = subs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, name, items))| {
+                // The first nine get the keys 1 to 9.
+                let key = char::from_digit(i as u32 + 1, 10).map(Key::ch);
+                act(key, name.clone(), Cmd::Submenu { title: name, items })
+            })
+            .collect();
+        return Some(act(
+            Some(key),
+            plural,
+            Cmd::Submenu {
+                title: plural.into(),
+                items,
+            },
+        ));
+    }
+    let (label, title, items) = subs.pop()?;
+    Some(act(Some(key), label, Cmd::Submenu { title, items }))
 }
 
 /// "1 commit" or "3 commits".

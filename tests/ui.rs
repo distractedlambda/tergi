@@ -512,6 +512,43 @@ fn several_branches_at_a_commit_have_a_submenu_each() {
 }
 
 #[test]
+fn tags_at_a_commit_have_submenus() {
+    let s = two_commits();
+    s.sh(&["tag", "v0", "HEAD~"]);
+    s.sh(&["tag", "v1"]);
+    s.sh(&["tag", "-a", "v2", "-m", "Second"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.wait("the tags", |u| u.app.refs.tags.len() == 3);
+
+    ui.select_commit(2);
+    ui.key(KeyCode::Char('.'));
+    assert!(menu_labels(&ui).contains(&"Tag v0"));
+    ui.key(KeyCode::Char('t'));
+    assert_eq!(ui.app.overlays.len(), 2);
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("v0"));
+    assert!(menu_labels(&ui).contains(&"Push tag"));
+    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Esc);
+
+    // An annotated tag counts as being at the commit it points at.
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('.'));
+    ui.key(KeyCode::Char('t'));
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("Tags"));
+    assert_eq!(menu_labels(&ui), ["v1", "v2"]);
+    ui.key(KeyCode::Char('2'));
+    assert_eq!(top_menu(&ui).title.as_deref(), Some("v2"));
+    // Deleting asks first, in place of all three menus.
+    ui.key(KeyCode::Char('d'));
+    assert_eq!(ui.app.overlays.len(), 1);
+    assert!(matches!(
+        ui.app.overlays.last(),
+        Some(Overlay::Confirm { .. })
+    ));
+}
+
+#[test]
 fn folds_do_not_carry_over_to_other_commits() {
     let s = Scratch::new();
     s.write("big.txt", "start\n");
