@@ -153,8 +153,9 @@ Files are sorted by path. The full text of both sides is kept in
 ### Comparing two commits
 
 While several commits are selected in the history, the pane shows the
-changes between the two ends of the selection, from the commit lower
-down in the list to the one above it. The source is then
+changes between the two ends of the selection, from the commit lowest
+down in the list to the one at the top. The commits in between don't
+matter, so a selection with gaps shows the same as a range. The source is then
 `Source::Compare`. `commit::compare` loads the upper commit with `base`
 set to the lower one, and diffs their trees instead of diffing against
 the parent. The two commits needn't be related, so this is how the
@@ -163,8 +164,9 @@ are selected. The lower commit's own changes aren't in the diff, which
 can surprise someone who selected a run of commits on one branch.
 
 `App::show_selected` works out what the pane should show from the
-history's selection. Everything that moves the selection or its anchor
-goes through it. `on_history` calls it again when a walk ends while the
+history's selection. While exactly one commit is selected, it shows
+that commit, even when the selected row has moved away from it.
+Everything that changes the selection goes through it. `on_history` calls it again when a walk ends while the
 pane shows a comparison, because the ends may have gone or swapped
 places.
 

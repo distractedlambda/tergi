@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use super::doc::{Depth, Row, Section, Source};
 use super::input::Target;
 use super::planner::{PlanAction, Planner};
-use super::{After, App, Focus, HISTORY_ROW_HEIGHT, Level, Suspend};
+use super::{After, App, Focus, HISTORY_ROW_HEIGHT, Level, Selected, Suspend};
 use crate::config;
 use crate::git::ObjectId;
 use crate::git::commit::FileTexts;
@@ -156,8 +156,14 @@ pub enum Cmd {
     Reset(ObjectId, ResetMode),
     CopyHash(ObjectId),
     AmendInto(ObjectId),
-    /// Start or end a selection of several commits in the history.
+    /// Start a range of commits in the history, or cancel the one that
+    /// has started.
     SelectCommits,
+    /// Add the selected commit to the selection of commits or take it
+    /// out, or keep the range that has started.
+    ToggleCommit,
+    /// End the selection of commits.
+    StopSelecting,
     // These act on several commits, which are listed newest first.
     SquashCommits(Vec<ObjectId>),
     FixupCommits(Vec<ObjectId>),
@@ -949,7 +955,13 @@ impl App {
                 act(Some(Key::ch('g')), "Pop stash", Cmd::StashApply(id, true)).hint(),
                 act(Some(Key::ch('d')), "Drop stash", Cmd::StashDrop(id)).hint(),
                 self.hide_stash_action(id),
-                act(Some(Key::ch('v')), "Select commits", Cmd::SelectCommits).direct(),
+                act(
+                    Some(Key::ch('v')),
+                    "Select a range of commits",
+                    Cmd::SelectCommits,
+                )
+                .direct(),
+                act(Some(Key::ch(' ')), "Select commit", Cmd::ToggleCommit).direct(),
                 act(Some(Key::ch('y')), "Copy commit hash", Cmd::CopyHash(id)),
             ];
         }
@@ -990,9 +1002,14 @@ impl App {
             )
             .hint()
             .enabled(!merge),
-            act(Some(Key::ch('v')), "Select commits", Cmd::SelectCommits)
-                .hint()
-                .direct(),
+            act(
+                Some(Key::ch('v')),
+                "Select a range of commits",
+                Cmd::SelectCommits,
+            )
+            .hint()
+            .direct(),
+            act(Some(Key::ch(' ')), "Select commit", Cmd::ToggleCommit).direct(),
             act(
                 Some(Key::ch('A')),
                 "Amend staged changes into this commit",
@@ -1029,9 +1046,22 @@ impl App {
         v
     }
 
-    /// The actions on the commits selected with `v`, newest first.
+    /// The actions on the selected commits, `ids`, newest first.
     fn marked_actions(&self, ids: Vec<ObjectId>) -> Vec<ActionDef> {
         let h = &self.history;
+        let range = if h.anchor.is_some() {
+            act(Some(Key::ch('v')), "Cancel the range", Cmd::SelectCommits)
+        } else {
+            act(Some(Key::ch('v')), "Select a range", Cmd::SelectCommits)
+        };
+        let row = h.current_row();
+        let toggle = match h.anchor {
+            Some(_) => act(Some(Key::ch(' ')), "Keep the range", Cmd::ToggleCommit),
+            None if h.is_marked(row) => {
+                act(Some(Key::ch(' ')), "Unselect commit", Cmd::ToggleCommit)
+            }
+            None => act(Some(Key::ch(' ')), "Select commit", Cmd::ToggleCommit).enabled(row > 0),
+        };
         // The history shows a stash with one parent, but git rebases it as
         // the merge it is.
         let merge = ids.iter().any(|id| {
@@ -1044,9 +1074,15 @@ impl App {
         let n = ids.len();
         let commits = commits_noun(n);
         vec![
-            act(Some(Key::ch('v')), "Stop selecting", Cmd::SelectCommits)
-                .hint()
-                .direct(),
+            act(
+                Some(Key::code(KeyCode::Esc)),
+                "Stop selecting",
+                Cmd::StopSelecting,
+            )
+            .hint()
+            .direct(),
+            range.hint().direct(),
+            toggle.hint().direct(),
             act(
                 Some(Key::ch('s')),
                 format!("Squash {commits} together…"),
@@ -1691,16 +1727,16 @@ impl App {
                     self.sidebar_visible = Some(true);
                 }
                 if f == Focus::Message && self.detail.source != Source::Workdir {
-                    self.select_history(0);
+                    self.select_workdir();
                 }
                 self.focus = f;
             }
             Cmd::ShowWorkdir => {
-                self.select_history(0);
+                self.select_workdir();
             }
             Cmd::FocusMessage => {
                 if self.detail.source != Source::Workdir {
-                    self.select_history(0);
+                    self.select_workdir();
                 }
                 self.focus = Focus::Message;
             }
@@ -1892,11 +1928,18 @@ impl App {
             Cmd::CopyHash(id) => self.copy_to_clipboard(&id.to_string()),
             Cmd::SelectCommits => {
                 if self.history.anchor.is_some() {
-                    self.stop_marking();
+                    self.drop_range();
                 } else {
                     self.start_marking();
+                    self.show_selected();
                 }
             }
+            Cmd::ToggleCommit => match (self.history.anchor, self.history.selected) {
+                (Some(_), _) => self.keep_range(),
+                (None, Selected::Commit(id)) => self.toggle_marked(id),
+                (None, Selected::Workdir) => {}
+            },
+            Cmd::StopSelecting => self.stop_marking(),
             Cmd::SquashCommits(ids) => {
                 let shown = self.detail.source;
                 self.spawn_read(
@@ -1986,7 +2029,7 @@ impl App {
                     self.set_status("Write a commit message first", Level::Warn);
                     self.focus = Focus::Message;
                     if self.detail.source != Source::Workdir {
-                        self.select_history(0);
+                        self.select_workdir();
                     }
                     return;
                 }

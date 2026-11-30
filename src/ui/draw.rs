@@ -768,7 +768,6 @@ fn draw_history(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         .unwrap_or(1)
         .min(usize::from(a.width / 3)) as u16;
     let selected = h.selected_row();
-    let marked = h.marked_rows();
 
     for i in start..end {
         // Either row of the entry may be outside the pane.
@@ -777,7 +776,7 @@ fn draw_history(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             continue;
         };
         let rr = Rect::new(a.x, top, a.width, last + 1 - top);
-        let is_marked = marked.is_some_and(|(lo, hi)| (lo..=hi).contains(&i));
+        let is_marked = h.is_marked(i);
         let bg = if is_marked && selected != Some(i) {
             t.line_sel
         } else {

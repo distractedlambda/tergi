@@ -274,9 +274,9 @@ enum Op {
     Reword(usize, u8),
     /// `rebase::single` with a drop, edit, fixup or squash.
     Single(usize, PlanAction, u8),
-    /// `rebase::several` with a drop, fixup or squash of the commits from
-    /// the first to the second.
-    Several(usize, usize, PlanAction, u8),
+    /// `rebase::several` with a drop, fixup or squash of some commits,
+    /// oldest first. They needn't follow one another.
+    Several(Vec<usize>, PlanAction, u8),
     /// Move a commit towards HEAD, or away from it.
     Move(usize, bool),
     /// Stage a change to a slot and a new file, and fix up a commit with
@@ -349,17 +349,16 @@ fn op(n: usize) -> impl Strategy<Value = Op> {
         PlanAction::Squash,
     ]);
     // Melding needs at least two commits.
-    let several = (1..=n)
-        .prop_flat_map(move |lo| (Just(lo), lo..=n))
-        .prop_flat_map(|(lo, hi)| {
-            let actions = if lo < hi {
+    let several = prop::sample::subsequence((1..=n).collect::<Vec<_>>(), 1..=n)
+        .prop_flat_map(|ks| {
+            let actions = if ks.len() > 1 {
                 vec![PlanAction::Drop, PlanAction::Fixup, PlanAction::Squash]
             } else {
                 vec![PlanAction::Drop]
             };
-            (Just(lo), Just(hi), prop::sample::select(actions), 0u8..2)
+            (Just(ks), prop::sample::select(actions), 0u8..2)
         })
-        .prop_map(|(lo, hi, a, v)| Op::Several(lo, hi, a, v));
+        .prop_map(|(ks, a, v)| Op::Several(ks, a, v));
     prop_oneof![
         4 => plan,
         2 => several,
@@ -469,18 +468,23 @@ fn rows(case: &Case) -> Option<(usize, Vec<(usize, Action)>)> {
             set(&mut rows, *k, action);
             (start, rows)
         }
-        Op::Several(lo, hi, action, v) => {
-            let mut rows = picks(*lo);
-            for k in *lo..=*hi {
+        Op::Several(ks, action, v) => {
+            let (lo, hi) = (ks[0], ks[ks.len() - 1]);
+            let mut rows = picks(lo);
+            // Melding moves the chosen commits down to the oldest.
+            if *action != PlanAction::Drop {
+                rows.sort_by_key(|r| !ks.contains(&r.0));
+            }
+            for &k in ks {
                 let a = match action {
                     PlanAction::Drop => Action::Drop,
-                    _ if k == *lo => Action::Pick,
-                    PlanAction::Squash if k == *hi => Action::Squash(new_message(k, *v)),
+                    _ if k == lo => Action::Pick,
+                    PlanAction::Squash if k == hi => Action::Squash(new_message(k, *v)),
                     _ => Action::Fixup,
                 };
                 set(&mut rows, k, a);
             }
-            (*lo, rows)
+            (lo, rows)
         }
         Op::Move(k, newer) => {
             let start = if *newer { *k } else { k - 1 };
@@ -731,14 +735,14 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
             };
             rt.block_on(rebase::single(&s.git, &exe, id(&ids[*k]), action))
         }
-        Op::Several(lo, hi, action, v) => {
+        Op::Several(ks, action, v) => {
             let action = match action {
                 PlanAction::Drop => Action::Drop,
                 PlanAction::Fixup => Action::Fixup,
-                _ => Action::Squash(new_message(*hi, *v)),
+                _ => Action::Squash(new_message(ks[ks.len() - 1], *v)),
             };
             // Newest first, as the history lists them.
-            let chosen: Vec<ObjectId> = (*lo..=*hi).rev().map(|k| id(&ids[k])).collect();
+            let chosen: Vec<ObjectId> = ks.iter().rev().map(|&k| id(&ids[k])).collect();
             rt.block_on(rebase::several(&s.git, &exe, &chosen, action))
         }
         Op::Move(k, newer) => rt.block_on(rebase::move_commit(&s.git, &exe, id(&ids[*k]), *newer)),

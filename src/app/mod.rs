@@ -240,9 +240,14 @@ pub struct History {
     /// isn't loaded, moving with the keys starts from here. If the commit
     /// is gone after a reload, the row stays selected instead.
     pub last_row: usize,
-    /// Where a selection of several commits started, while there is one.
-    /// The selection runs from here to the selected row.
+    /// Where a range of commits started, while one is being selected
+    /// with `v`, Shift or the mouse. The range runs from here to the
+    /// selected row, and follows it as it moves.
     pub anchor: Option<ObjectId>,
+    /// Commits selected one at a time, with Space or Ctrl and the mouse,
+    /// and the commits of ranges that were kept. The selection of
+    /// commits is these and the range together.
+    pub picked: HashSet<ObjectId>,
     /// How far the list is scrolled, in screen rows rather than entries.
     /// The top entry can be cut off.
     pub scroll: usize,
@@ -314,31 +319,78 @@ impl History {
         self.selected_row().unwrap_or(self.last_row)
     }
 
-    /// The first and last row of the commits selected with the anchor, if
+    /// The first and last row of the range that runs from the anchor, if
     /// there is one. The working directory row is never part of it.
-    pub fn marked_rows(&self) -> Option<(usize, usize)> {
+    pub fn range_rows(&self) -> Option<(usize, usize)> {
         let a = self.index.get(&self.anchor?)? + 1;
         let c = self.current_row();
         Some((a.min(c).max(1), a.max(c)))
     }
 
-    /// The two ends of the selection of commits, older first, if they
-    /// differ. Only the row lower down in the list counts as older. The
-    /// commits may be on different branches.
-    pub fn compared(&self) -> Option<(ObjectId, ObjectId)> {
-        let Selected::Commit(id) = self.selected else {
-            return None;
-        };
-        let (a, c) = (*self.index.get(&self.anchor?)?, *self.index.get(&id)?);
-        let (newer, older) = (self.commits.get(a.min(c))?, self.commits.get(a.max(c))?);
-        (a != c).then_some((older.id, newer.id))
+    /// Whether some commits are selected, or a range has started. The
+    /// selected commits may not be loaded yet.
+    pub fn marking(&self) -> bool {
+        self.anchor.is_some() || !self.picked.is_empty()
     }
 
-    /// The commits selected with the anchor, newest first.
+    /// Whether the commit in `row` is selected.
+    pub fn is_marked(&self, row: usize) -> bool {
+        if self
+            .range_rows()
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&row))
+        {
+            return true;
+        }
+        let c = row.checked_sub(1).and_then(|i| self.commits.get(i));
+        c.is_some_and(|c| self.picked.contains(&c.id))
+    }
+
+    /// The rows of the selected commits that are loaded, from the top.
+    pub fn marked_rows(&self) -> Vec<usize> {
+        let mut rows: Vec<usize> = self
+            .picked
+            .iter()
+            .filter_map(|id| self.index.get(id).map(|i| i + 1))
+            .collect();
+        if let Some((lo, hi)) = self.range_rows() {
+            rows.extend(lo..=hi);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    /// The first and last row of the selected commits that are loaded.
+    pub fn marked_ends(&self) -> Option<(usize, usize)> {
+        let picked = self.picked.iter().filter_map(|id| self.index.get(id));
+        let mut ends = picked.fold(None, |ends: Option<(usize, usize)>, &i| {
+            let r = i + 1;
+            Some(ends.map_or((r, r), |(lo, hi)| (lo.min(r), hi.max(r))))
+        });
+        if let Some((a, b)) = self.range_rows() {
+            ends = Some(ends.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
+        }
+        ends
+    }
+
+    /// The newest and the oldest of the selected commits, older first, if
+    /// they differ. Only the row lower down in the list counts as older.
+    /// The commits may be on different branches.
+    pub fn compared(&self) -> Option<(ObjectId, ObjectId)> {
+        let (lo, hi) = self.marked_ends()?;
+        let (newer, older) = (self.commits.get(lo - 1)?, self.commits.get(hi - 1)?);
+        (lo != hi).then_some((older.id, newer.id))
+    }
+
+    /// The selected commits that are loaded, newest first, if there are
+    /// any.
     pub fn marked(&self) -> Option<Vec<ObjectId>> {
-        let (lo, hi) = self.marked_rows()?;
-        let commits = self.commits.get(lo - 1..hi)?;
-        Some(commits.iter().map(|c| c.id).collect())
+        let ids: Vec<ObjectId> = self
+            .marked_rows()
+            .into_iter()
+            .filter_map(|r| self.commits.get(r - 1).map(|c| c.id))
+            .collect();
+        (!ids.is_empty()).then_some(ids)
     }
 
     pub fn selected_commit(&self) -> Option<&CommitInfo> {
@@ -1285,11 +1337,14 @@ impl App {
         h.descendant_memo.set(None);
         if batch.done {
             h.loading = false;
-            // The anchor is gone, usually because a rebase rewrote it. If
-            // it came back later, an old selection would come back with it.
+            // The anchor or a selected commit is gone, usually because a
+            // rebase rewrote it. If it came back later, an old selection
+            // would come back with it.
             if h.anchor.is_some_and(|a| !h.index.contains_key(&a)) {
                 h.anchor = None;
             }
+            let index = &h.index;
+            h.picked.retain(|id| index.contains_key(id));
         }
         if let Selected::Commit(id) = h.selected {
             if let Some(&i) = h.index.get(&id) {
@@ -1338,11 +1393,25 @@ impl App {
         self.ensure_history_visible();
     }
 
+    /// Select the working directory row, and end any selection of
+    /// commits, which would show in the detail pane instead.
+    pub fn select_workdir(&mut self) {
+        self.history.anchor = None;
+        self.history.picked.clear();
+        self.select_history(0);
+    }
+
     /// Show what the history selects in the detail pane. While several
-    /// commits are selected, that's the changes from one end of the
-    /// selection to the other.
+    /// commits are selected, that's the changes from the oldest of them
+    /// to the newest. While one is, it's that one, wherever the selected
+    /// row is.
     pub fn show_selected(&mut self) {
-        let source = match (self.history.compared(), self.history.selected) {
+        let h = &self.history;
+        let one = match h.marked_ends() {
+            Some((lo, hi)) if lo == hi => h.commits.get(lo - 1).map(|c| Selected::Commit(c.id)),
+            _ => None,
+        };
+        let source = match (h.compared(), one.unwrap_or(h.selected)) {
             (Some((from, to)), _) => doc::Source::Compare { from, to },
             (None, Selected::Workdir) => doc::Source::Workdir,
             (None, Selected::Commit(id)) if self.refs.stash(id).is_some() => doc::Source::Stash(id),
@@ -1351,19 +1420,52 @@ impl App {
         self.show_source(source);
     }
 
-    /// Start a selection of several commits at the selected one, unless
-    /// one has started already.
+    /// Start a range of commits at the selected one, unless one has
+    /// started already.
     pub fn start_marking(&mut self) {
         if let (None, Selected::Commit(id)) = (self.history.anchor, self.history.selected) {
             self.history.anchor = Some(id);
         }
     }
 
-    /// End the selection of several commits, if there is one.
+    /// End the selection of commits, if there is one.
     pub fn stop_marking(&mut self) {
+        let had = self.history.marking();
+        self.history.anchor = None;
+        self.history.picked.clear();
+        if had {
+            self.show_selected();
+        }
+    }
+
+    /// End the range, and leave its commits out of the selection, unless
+    /// they were picked on their own.
+    pub fn drop_range(&mut self) {
         if self.history.anchor.take().is_some() {
             self.show_selected();
         }
+    }
+
+    /// End the range, and keep its commits in the selection. Moving the
+    /// selected row then leaves them as they are.
+    pub fn keep_range(&mut self) {
+        let h = &mut self.history;
+        if let Some((lo, hi)) = h.range_rows() {
+            let ids = h.commits.get(lo - 1..hi).unwrap_or_default();
+            h.picked.extend(ids.iter().map(|c| c.id));
+        }
+        h.anchor = None;
+    }
+
+    /// Add a commit to the selection, or take it out. A range that is
+    /// running ends first, and its commits stay selected.
+    pub fn toggle_marked(&mut self, id: ObjectId) {
+        self.keep_range();
+        let h = &mut self.history;
+        if !h.picked.remove(&id) {
+            h.picked.insert(id);
+        }
+        self.show_selected();
     }
 
     /// How many history entries fit in the pane without being cut off.

@@ -251,10 +251,6 @@ impl App {
                 self.focus = Focus::Sidebar;
                 true
             }
-            (Focus::History, KeyCode::Esc) if self.history.anchor.is_some() => {
-                self.stop_marking();
-                true
-            }
             (Focus::Sidebar, KeyCode::Char('l') | KeyCode::Right) => {
                 self.focus = Focus::History;
                 true
@@ -757,13 +753,7 @@ impl App {
                     .is_some_and(|(t, lx, ly)| t.elapsed() < DOUBLE_CLICK && lx == x && ly == y);
                 self.last_click = Some((Instant::now(), x, y));
                 let target = self.target_at(x, y);
-                self.click(
-                    target,
-                    x,
-                    y,
-                    double,
-                    m.modifiers.contains(KeyModifiers::SHIFT),
-                );
+                self.click(target, x, y, double, m.modifiers);
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 let target = self.target_at(x, y);
@@ -817,7 +807,8 @@ impl App {
         }
     }
 
-    fn click(&mut self, target: Option<Target>, x: u16, y: u16, double: bool, shift: bool) {
+    fn click(&mut self, target: Option<Target>, x: u16, y: u16, double: bool, mods: KeyModifiers) {
+        let shift = mods.contains(KeyModifiers::SHIFT);
         // Clicking outside a menu closes it. Other dialogs stay open. The hit
         // map only holds the top overlay's targets, so any hit is inside it.
         let Some(target) = target else {
@@ -881,12 +872,26 @@ impl App {
                     self.run_cmd(Cmd::ToggleSideSection(SideKey::Remote(r)));
                 }
             }
+            // Ctrl adds the commit to the selection or takes it out.
+            Target::HistoryRow(i) if mods.contains(KeyModifiers::CONTROL) => {
+                self.focus = Focus::History;
+                // The range ends where it is, before the selected row moves.
+                self.keep_range();
+                self.select_history(i);
+                if let Some(c) = i.checked_sub(1).and_then(|c| self.history.commits.get(c)) {
+                    let id = c.id;
+                    self.toggle_marked(id);
+                }
+            }
+            // Shift selects the range from the selected row to this one,
+            // on top of the commits picked before.
             Target::HistoryRow(i) => {
                 self.focus = Focus::History;
                 if shift {
                     self.start_marking();
                 } else {
                     self.history.anchor = None;
+                    self.history.picked.clear();
                 }
                 self.select_history(i);
                 if double {
@@ -952,7 +957,7 @@ impl App {
             }
             Target::Message => {
                 if self.detail.source != Source::Workdir {
-                    self.select_history(0);
+                    self.select_workdir();
                 }
                 self.focus = Focus::Message;
                 let a = self.areas.message;
@@ -1011,7 +1016,7 @@ impl App {
         if !self.overlays.is_empty() {
             // Outside the top dialog, both buttons do the same.
             if target.is_none() {
-                self.click(None, x, y, false, false);
+                self.click(None, x, y, false, KeyModifiers::NONE);
             }
             return;
         }
@@ -1035,9 +1040,9 @@ impl App {
             Some(&Target::HistoryRow(i)) => {
                 self.focus = Focus::History;
                 // A click inside the selected commits is about those commits.
-                let marked = self.history.marked_rows();
-                if !marked.is_some_and(|(a, b)| (a..=b).contains(&i)) {
+                if !self.history.is_marked(i) {
                     self.history.anchor = None;
+                    self.history.picked.clear();
                     self.select_history(i);
                 }
             }

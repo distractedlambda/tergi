@@ -204,15 +204,36 @@ async fn fixup_and_squash_several_commits() {
     assert_eq!(s.sh(&["rev-list", "--count", "HEAD"]).trim(), "3");
 }
 
-/// Melding has to keep every other commit where it is.
+/// Melding commits that are apart moves the newer ones down to the
+/// oldest. The commits between them keep their order.
 #[tokio::test]
-async fn refuses_to_meld_commits_that_are_apart() {
+async fn melds_commits_that_are_apart() {
     let (s, ids) = four();
     let apart = [id(&ids[3]), id(&ids[1])];
-    for action in [Action::Fixup, Action::Squash("two and four".into())] {
-        let e = rebase::several(&s.git, &exe(), &apart, action).await;
-        assert!(e.is_err());
-    }
+    rebase::several(&s.git, &exe(), &apart, Action::Fixup)
+        .await
+        .expect("fixup");
+    assert_eq!(s.log(), ["three", "two", "one"]);
+    let files = s.sh(&["show", "--name-only", "--format=", "HEAD~1"]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), ["four.txt", "two.txt"]);
+
+    let (s, ids) = four();
+    let apart = [id(&ids[3]), id(&ids[2]), id(&ids[0])];
+    rebase::several(&s.git, &exe(), &apart, Action::Squash("all but two".into()))
+        .await
+        .expect("squash");
+    assert_eq!(s.log(), ["two", "all but two"]);
+    let files = s.sh(&["show", "--name-only", "--format=", "HEAD~1"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["four.txt", "one.txt", "three.txt"]
+    );
+    assert!(s.file("two.txt").exists());
+}
+
+#[tokio::test]
+async fn refuses_to_meld_one_commit() {
+    let (s, ids) = four();
     let e = rebase::several(&s.git, &exe(), &[id(&ids[2])], Action::Fixup).await;
     assert!(e.is_err(), "one commit has nothing to meld with");
     assert_eq!(s.log(), ["four", "three", "two", "one"]);

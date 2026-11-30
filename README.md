@@ -65,6 +65,9 @@ Skip and Abort buttons.
 ## Mouse
 
 - Click to select, and double-click to open or check out.
+- In the history, Ctrl-click adds a commit to the selection or takes it
+  out, and Shift-click selects every commit from the selected one to the
+  one you click.
 - Right-click anything for a menu of what you can do with it.
 - Drag over diff lines to select them, then right-click them to stage,
   unstage or discard them.
@@ -200,9 +203,16 @@ to the remote that `git push` would push to, and `.d` deletes it.
 
 ### On several commits in the history
 
-Press `v` to start selecting commits, then move with `j` and `k`.
-Shift with the arrow keys, or Shift with a click, selects too. Esc or
-`v` ends the selection.
+Press `v` to start selecting a range of commits, then move with `j` and
+`k`. Shift with the arrow keys, or Shift with a click, selects a range
+too. Space adds the commit under the cursor to the selection, or takes
+it out, and so does Ctrl with a click. While no range is running, `j`
+and `k` move without changing the selection, so you can pick commits
+that aren't next to each other.
+
+A range adds to the commits you picked before it. While it runs, Space
+keeps it, so that moving no longer changes it, and `v` cancels it. Esc
+ends the whole selection, and so does a click without Shift or Ctrl.
 
 | Key | What it does |
 | --- | --- |
@@ -213,9 +223,14 @@ Shift with the arrow keys, or Shift with a click, selects too. Esc or
 | `.y` | Copy their hashes |
 
 Squash, fixup and drop only work on commits of the current branch.
+Squash and fixup move the selected commits down to the oldest of them,
+past the commits in between, which keep their order. That can make the
+rebase stop with conflicts, as it would if you reordered the commits by
+hand.
 
 While commits are selected, the detail pane shows the changes from the
-commit at the bottom of the selection to the one at the top. They can
+commit at the bottom of the selection to the one at the top, whatever
+is selected in between. They can
 be on different branches, so this is how you compare any two commits.
 It compares the two snapshots, as `git diff A B` does. So the changes
 that the bottom commit made itself aren't part of it. Click the `From`

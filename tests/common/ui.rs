@@ -163,19 +163,28 @@ impl Ui {
     }
 
     pub fn mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) {
+        self.mouse_with(kind, x, y, KeyModifiers::NONE);
+    }
+
+    pub fn mouse_with(&mut self, kind: MouseEventKind, x: u16, y: u16, modifiers: KeyModifiers) {
         let ev = MouseEvent {
             kind,
             column: x,
             row: y,
-            modifiers: KeyModifiers::NONE,
+            modifiers,
         };
         self.handle(AppEvent::Input(Event::Mouse(ev)));
         self.draw();
     }
 
     pub fn click(&mut self, button: MouseButton, r: Rect) {
-        self.mouse(MouseEventKind::Down(button), r.x, r.y);
-        self.mouse(MouseEventKind::Up(button), r.x, r.y);
+        self.click_with(button, r, KeyModifiers::NONE);
+    }
+
+    /// Click with Shift, Ctrl or both held down.
+    pub fn click_with(&mut self, button: MouseButton, r: Rect, modifiers: KeyModifiers) {
+        self.mouse_with(MouseEventKind::Down(button), r.x, r.y, modifiers);
+        self.mouse_with(MouseEventKind::Up(button), r.x, r.y, modifiers);
     }
 
     pub fn key(&mut self, code: KeyCode) {

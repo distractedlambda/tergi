@@ -41,7 +41,8 @@ says what comes before its key, and three flags:
 
 `via` is one of three things. The keys of `Direct` actions work by
 themselves. These are movement keys like `l` and `h`, Space for
-folding, `v` for selecting lines or commits, and the global keys. `Dot`
+folding in the detail pane and selecting commits in the history, `v`
+for selecting lines or commits, and the global keys. `Dot`
 actions act on the selection. Their keys only work in the menu that `.`
 and the right mouse button open, so that letters like `d` can't clash
 with movement. `Comma` actions are the
@@ -200,12 +201,14 @@ it changes.
 
 - A left click selects. Two clicks on the same cell within 400 ms count
   as a double click, which opens or checks out.
-- A right click selects the row and opens its menu. A right click
-  inside the selected lines or commits keeps the selection, so the menu
+- A right click selects the row and opens its menu. A right click on
+  one of the selected lines or commits keeps the selection, so the menu
   acts on all of them.
 - Shift with a click in the history selects the commits from the
-  selected one to the one clicked. A click without Shift ends the
-  selection.
+  selected one to the one clicked, on top of the commits picked before.
+  Ctrl with a click adds the commit to the selection or takes it out
+  (`rewriting-history.md` explains the two parts of the selection). A
+  click without either ends the selection.
 - Dragging over diff lines selects them. Dragging past the top or bottom
   edge scrolls.
 - Dragging a hunk's header or the bar under it moves that edge of the

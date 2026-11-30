@@ -112,7 +112,8 @@ enum Step {
         at: Index,
         button: MouseButton,
         double: bool,
-        shift: bool,
+        /// None, Shift or Ctrl.
+        mods: KeyModifiers,
     },
     /// Click anywhere on the screen, which may hit nothing.
     ClickAnywhere(Index, Index, MouseButton),
@@ -254,8 +255,8 @@ fn step() -> impl Strategy<Value = Step> {
         12 => key().prop_map(|(k, m)| Step::Key(k, m)),
         2 => text().prop_map(Step::Type),
         1 => text().prop_map(Step::Paste),
-        12 => (any::<Index>(), any::<Index>(), button(), prop::bool::weighted(0.2), prop::bool::weighted(0.2))
-            .prop_map(|(hit, at, button, double, shift)| Step::Click { hit, at, button, double, shift }),
+        12 => (any::<Index>(), any::<Index>(), button(), prop::bool::weighted(0.2), click_mods())
+            .prop_map(|(hit, at, button, double, mods)| Step::Click { hit, at, button, double, mods }),
         1 => (any::<Index>(), any::<Index>(), button())
             .prop_map(|(x, y, b)| Step::ClickAnywhere(x, y, b)),
         2 => (any::<Index>(), prop::collection::vec(point(), 1..4))
@@ -376,12 +377,15 @@ fn inside(r: Rect, at: &Index) -> (u16, u16) {
     (r.x + (i % w) as u16, r.y + (i / w) as u16)
 }
 
-fn mouse(ui: &mut Ui, kind: MouseEventKind, (x, y): (u16, u16), shift: bool) {
-    let modifiers = if shift {
-        KeyModifiers::SHIFT
-    } else {
-        KeyModifiers::NONE
-    };
+fn click_mods() -> impl Strategy<Value = KeyModifiers> {
+    prop_oneof![
+        6 => Just(KeyModifiers::NONE),
+        2 => Just(KeyModifiers::SHIFT),
+        2 => Just(KeyModifiers::CONTROL),
+    ]
+}
+
+fn mouse(ui: &mut Ui, kind: MouseEventKind, (x, y): (u16, u16), modifiers: KeyModifiers) {
     let ev = MouseEvent {
         kind,
         column: x,
@@ -449,7 +453,7 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
             at,
             button,
             double,
-            shift,
+            mods,
         } => {
             if ui.app.hits.is_empty() {
                 return Ok(());
@@ -458,8 +462,8 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
             let p = inside(r, at);
             let presses = if *double { 2 } else { 1 };
             for _ in 0..presses {
-                mouse(ui, MouseEventKind::Down(*button), p, *shift);
-                mouse(ui, MouseEventKind::Up(*button), p, *shift);
+                mouse(ui, MouseEventKind::Down(*button), p, *mods);
+                mouse(ui, MouseEventKind::Up(*button), p, *mods);
             }
         }
         Step::ClickAnywhere(x, y, button) => {
@@ -468,8 +472,8 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
                 x.index(usize::from(w)) as u16,
                 y.index(usize::from(h)) as u16,
             );
-            mouse(ui, MouseEventKind::Down(*button), p, false);
-            mouse(ui, MouseEventKind::Up(*button), p, false);
+            mouse(ui, MouseEventKind::Down(*button), p, KeyModifiers::NONE);
+            mouse(ui, MouseEventKind::Up(*button), p, KeyModifiers::NONE);
         }
         Step::Drag { hit, to } => {
             if ui.app.hits.is_empty() {
@@ -477,7 +481,12 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
             }
             let r = ui.app.hits[hit.index(ui.app.hits.len())].0;
             let from = (r.x, r.y);
-            mouse(ui, MouseEventKind::Down(MouseButton::Left), from, false);
+            mouse(
+                ui,
+                MouseEventKind::Down(MouseButton::Left),
+                from,
+                KeyModifiers::NONE,
+            );
             ui.draw();
             let (w, h) = screen(ui);
             let mut last = from;
@@ -487,10 +496,20 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
                     x.index(usize::from(w) + 2) as u16,
                     y.index(usize::from(h) + 2) as u16,
                 );
-                mouse(ui, MouseEventKind::Drag(MouseButton::Left), last, false);
+                mouse(
+                    ui,
+                    MouseEventKind::Drag(MouseButton::Left),
+                    last,
+                    KeyModifiers::NONE,
+                );
                 ui.draw();
             }
-            mouse(ui, MouseEventKind::Up(MouseButton::Left), last, false);
+            mouse(
+                ui,
+                MouseEventKind::Up(MouseButton::Left),
+                last,
+                KeyModifiers::NONE,
+            );
         }
         Step::Scroll { x, y, down, shift } => {
             let (w, h) = screen(ui);
@@ -503,7 +522,12 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
             } else {
                 MouseEventKind::ScrollUp
             };
-            mouse(ui, kind, p, *shift);
+            let mods = if *shift {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            mouse(ui, kind, p, mods);
         }
         Step::Resize(w, h) => {
             ui.term = Terminal::new(TestBackend::new(*w, *h)).expect("terminal");
@@ -578,7 +602,8 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
         );
     }
 
-    // An anchor that a rewrite took away goes once the walk is done.
+    // An anchor or a selected commit that a rewrite took away goes once
+    // the walk is done.
     if !h.loading
         && h.error.is_none()
         && let Some(anchor) = h.anchor
@@ -601,13 +626,25 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
             screen()
         );
     }
-    if let Some((lo, hi)) = h.marked_rows() {
+    if !h.loading
+        && h.error.is_none()
+        && let Some(id) = h.picked.iter().find(|id| !h.index.contains_key(id))
+    {
         prop_assert!(
-            1 <= lo && lo <= hi && hi < h.row_count(),
+            false,
+            "commit {id} is selected, but it isn't in the history\n{}",
+            screen()
+        );
+    }
+    let rows = h.marked_rows();
+    if let (Some(&lo), Some(&hi)) = (rows.first(), rows.last()) {
+        prop_assert!(
+            1 <= lo && hi < h.row_count(),
             "commit rows {lo} to {hi} of {} are selected\n{}",
             h.row_count(),
             screen()
         );
+        prop_assert_eq!(h.marked_ends(), Some((lo, hi)));
     }
 
     let d = &a.detail;

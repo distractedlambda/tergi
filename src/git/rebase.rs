@@ -586,8 +586,9 @@ pub async fn single(git: &Git, exe: &Path, id: ObjectId, action: Action) -> Resu
 
 /// Drop several commits, or meld them together. A fixup or squash melds
 /// them all into the oldest of them, which keeps its place in the branch.
-/// A fixup keeps the oldest commit's message, and a squash gives the
-/// result the new message.
+/// The others move down to it, past any commits between them. A fixup
+/// keeps the oldest commit's message, and a squash gives the result the
+/// new message.
 pub async fn several(git: &Git, exe: &Path, ids: &[ObjectId], action: Action) -> Result<Outcome> {
     let oldest = oldest_of(git, ids).await?;
     let mut plan = plan_from(git, oldest).await?;
@@ -626,11 +627,16 @@ pub fn apply_to_several(plan: &mut Plan, ids: &[ObjectId], action: Action) -> Re
     if n < 2 {
         bail!("Select at least two commits to meld together.");
     }
-    // Melding commits that have others between them would move those
-    // others too, which the user didn't ask for.
-    if !plan.steps[..n].iter().all(chosen) {
-        bail!("Only commits that follow one another can be melded together.");
+    if !plan.steps.first().is_some_and(chosen) {
+        bail!("The oldest of the selected commits has to start the plan.");
     }
+    // Commits with others between them move down to the oldest, in their
+    // order, as `--autosquash` would move them. The others keep theirs.
+    let (mut melded, rest): (Vec<Step>, Vec<Step>) = std::mem::take(&mut plan.steps)
+        .into_iter()
+        .partition(|s| chosen(s));
+    melded.extend(rest);
+    plan.steps = melded;
     for step in &mut plan.steps[1..n] {
         step.action = Action::Fixup;
     }

@@ -222,18 +222,28 @@ because something outside tergi rewrote the branch.
 
 ## Several commits
 
-Pressing `v` in the history starts a selection of commits. `History`
-keeps the commit it started at in `anchor`, and the selection runs from
-there to the selected row. Like the selection itself, the anchor is a
-commit id, so a reload can't move it to another commit. When the walk
-ends without finding the anchor, usually because a rebase rewrote it,
-the selection ends. Otherwise it would come back if the commit came
-back, for example after an abort.
+The history can select several commits. `History` keeps them in two
+parts. `picked` holds commits selected one at a time, with Space or Ctrl
+and a click. `anchor` is where a range started, with `v`, Shift and an
+arrow key, or Shift and a click. The range runs from there to the
+selected row, and follows it as it moves. The selection is both
+together, so a range adds to the commits picked before it. Space while
+a range runs keeps it: its commits go into `picked` and the anchor
+goes, so that moving no longer changes the selection. `v` while a range
+runs cancels it instead. Ctrl with a click keeps the range before it
+adds or takes out the commit. Esc and a plain click clear both parts.
 
-While there is a selection, `marked_actions` replaces the actions for
-one commit. Each command carries the selected ids, newest first. The
-detail pane shows the changes from one end of the selection to the
-other, which `diffs.md` describes.
+Like the selected row, the anchor and the picked commits are commit
+ids, so a reload can't move them to other commits. When the walk ends
+without finding one, usually because a rebase rewrote it, it leaves the
+selection. Otherwise it would come back if the commit came back, for
+example after an abort.
+
+While some commits are selected, `marked_actions` replaces the actions
+for one commit. They act on the selection, not on the selected row,
+which can be outside it. Each command carries the selected ids, newest
+first, in the order of the history. The detail pane shows the changes
+from the oldest of them to the newest, which `diffs.md` describes.
 
 - Drop, fixup and squash go through `several`. It finds the oldest of
   the commits with `git merge-base --octopus`, which gives back one of
@@ -243,11 +253,11 @@ other, which `diffs.md` describes.
 - `apply_to_several` sets the steps. A drop drops each commit. A fixup
   or squash melds the others into the oldest, which keeps its place. A
   squash puts its message on the newest commit, so that git amends the
-  message once everything is melded in. Melding refuses commits that
-  have unselected ones between them, because those would have to move.
-  A selection in the history can't have gaps on the current branch,
-  since the history is in topological order, but `several` doesn't rely
-  on that.
+  message once everything is melded in. When other commits are between
+  the selected ones, the selected ones move down to the oldest, in
+  their order, and the others keep theirs, as `--autosquash` would move
+  them. Moving them can make the rebase stop with conflicts, which the
+  usual banner handles.
 - The message editor for a squash starts with the messages of all the
   commits, oldest first.
 - Cherry-pick and revert pass all the commits to one git command, which
@@ -299,8 +309,9 @@ edit with continue, a planner-style plan, autostash, a conflict that
 stops and aborts, skipping a reword that conflicts, amending staged
 changes into an older commit and aborting that, refusing merges in the
 range, and refusing to start during another rebase. It also drops,
-fixes up and squashes several commits, and checks that `several`
-refuses commits that are apart or off the branch.
+fixes up and squashes several commits, also ones with others between
+them, and checks that `several` refuses a single commit to meld and
+commits off the branch.
 `reword_where_paths_are_not_utf8` rewords and squashes in a repository
 whose path isn't UTF-8, with tergi run from a folder whose name isn't
 UTF-8 either.
@@ -318,8 +329,8 @@ quotes and non-ASCII text.
 `tests/rebase_stop_props.rs` covers rebases that stop. Most of its
 commits change one of three lines in a shared file, so reordering,
 dropping and melding them can conflict. It starts each rebase through
-the planner, one of the single-commit actions, or `several` on a run
-of commits. At a conflict it takes
+the planner, one of the single-commit actions, or `several` on some
+of the commits, which needn't follow one another. At a conflict it takes
 a side with `take_side`, edits the file, skips or aborts. At an `edit`
 step it continues, amends the commit, skips or aborts. A model replays
 the todo list with a three-way merge of each line and file. It says
@@ -337,9 +348,10 @@ dialogs. `edits_the_message_where_the_commit_shows_it` and
 `the_message_editor_closes_when_its_commit_goes_away` cover the message
 editor in the detail pane, and
 `rewords_a_commit_and_runs_a_plan` runs the whole flow from the keyboard.
-`squashes_commits_selected_with_v` and
-`selects_commits_with_shift_and_the_mouse` cover selecting several
-commits.
+`squashes_commits_selected_with_v`,
+`selects_commits_with_shift_and_the_mouse`,
+`selects_commits_apart_with_space_and_ctrl` and
+`squashes_commits_apart` cover selecting several commits.
 
 The tests set `repo.exe` to `CARGO_BIN_EXE_tergi`, because during a test
 the current executable is the test runner, not tergi.

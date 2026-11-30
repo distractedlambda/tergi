@@ -1482,7 +1482,7 @@ fn squashes_commits_selected_with_v() {
     ui.app.select_history(2);
     ui.key(KeyCode::Char('v'));
     ui.key(KeyCode::Char('j'));
-    assert_eq!(ui.app.history.marked_rows(), Some((2, 3)));
+    assert_eq!(ui.app.history.marked_rows(), [2, 3]);
     ui.dot('s');
     ui.wait("the message editor", |u| u.app.edit.is_some());
     let text = ui.app.edit.as_ref().map(|e| e.input.text.text());
@@ -1490,7 +1490,7 @@ fn squashes_commits_selected_with_v() {
     // Cancelling keeps the selection.
     ui.key(KeyCode::Esc);
     assert!(ui.app.edit.is_none());
-    assert_eq!(ui.app.history.marked_rows(), Some((2, 3)));
+    assert_eq!(ui.app.history.marked_rows(), [2, 3]);
     ui.dot('s');
     ui.wait("the message editor", |u| u.app.edit.is_some());
     ui.type_text("!");
@@ -1502,7 +1502,7 @@ fn squashes_commits_selected_with_v() {
         s.sh(&["log", "-1", "--format=%B", "HEAD~1"]).trim(),
         "two\n\nthree!"
     );
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
 }
 
 #[test]
@@ -1517,7 +1517,7 @@ fn fixes_up_commits_selected_with_v() {
     ui.settle();
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
     assert_eq!(s.log(), ["four", "two", "one"]);
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
 }
 
 /// A branch "side" that changes `a.txt`, and a commit "main" next to it
@@ -1598,7 +1598,7 @@ fn comparison_ends_when_a_rewrite_drops_its_commits() {
     ui.wait("the new history", |u| {
         !u.app.history.loading && u.app.history.commits.len() == 3
     });
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
     let id = ui
         .app
         .history
@@ -1616,39 +1616,27 @@ fn selects_commits_with_shift_and_the_mouse() {
     ui.app.select_history(1);
     // Shift with a letter is only the letter.
     ui.key_with(KeyCode::Char('G'), KeyModifiers::SHIFT);
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
     ui.key(KeyCode::Char('g'));
     ui.key(KeyCode::Char('j'));
     ui.key_with(KeyCode::Down, KeyModifiers::SHIFT);
     ui.key_with(KeyCode::Down, KeyModifiers::SHIFT);
-    assert_eq!(ui.app.history.marked_rows(), Some((1, 3)));
+    assert_eq!(ui.app.history.marked_rows(), [1, 2, 3]);
     ui.key(KeyCode::Esc);
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
     assert!(ui.app.overlays.is_empty(), "Esc only ends the selection");
 
     let row = |ui: &Ui, i: usize| ui.find_hit(|t| *t == Target::HistoryRow(i));
     let r = row(&ui, 2);
     ui.click(MouseButton::Left, r);
     let r = row(&ui, 4);
-    for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
-    ] {
-        let ev = MouseEvent {
-            kind,
-            column: r.x,
-            row: r.y,
-            modifiers: KeyModifiers::SHIFT,
-        };
-        ui.handle(AppEvent::Input(Event::Mouse(ev)));
-        ui.draw();
-    }
-    assert_eq!(ui.app.history.marked_rows(), Some((2, 4)));
+    ui.click_with(MouseButton::Left, r, KeyModifiers::SHIFT);
+    assert_eq!(ui.app.history.marked_rows(), [2, 3, 4]);
     // A right click inside the selection keeps it, so its menu is about
     // all of them.
     let r = row(&ui, 3);
     ui.click(MouseButton::Right, r);
-    assert_eq!(ui.app.history.marked_rows(), Some((2, 4)));
+    assert_eq!(ui.app.history.marked_rows(), [2, 3, 4]);
     assert!(ui.screen().contains("Drop 3 commits"), "{}", ui.screen());
     ui.key(KeyCode::Char('d'));
     ui.key(KeyCode::Char('y'));
@@ -1660,10 +1648,120 @@ fn selects_commits_with_shift_and_the_mouse() {
     ui.app.select_history(1);
     ui.key(KeyCode::Char('v'));
     ui.key(KeyCode::Char('k'));
-    assert_eq!(ui.app.history.marked_rows(), Some((1, 1)));
+    assert_eq!(ui.app.history.marked_rows(), [1]);
     let r = row(&ui, 1);
     ui.click(MouseButton::Left, r);
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
+}
+
+#[test]
+fn selects_commits_apart_with_space_and_ctrl() {
+    let s = four_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    let id = |ui: &Ui, row: usize| ui.app.history.commits[row - 1].id;
+    let (four, two, one) = (id(&ui, 1), id(&ui, 3), id(&ui, 4));
+    ui.app.select_history(1);
+    ui.key(KeyCode::Char(' '));
+    assert_eq!(ui.app.history.marked_rows(), [1]);
+    // Moving leaves the selection as it is, and the pane keeps showing it.
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(ui.app.history.marked_rows(), [1]);
+    assert_eq!(ui.app.detail.source, Source::Commit(four));
+    ui.key(KeyCode::Char(' '));
+    assert_eq!(ui.app.history.marked_rows(), [1, 3]);
+    assert_eq!(
+        ui.app.detail.source,
+        Source::Compare {
+            from: two,
+            to: four
+        }
+    );
+    assert!(ui.screen().contains("Unselect commit"), "{}", ui.screen());
+    ui.key(KeyCode::Char(' '));
+    assert_eq!(ui.app.history.marked_rows(), [1]);
+    ui.key(KeyCode::Char(' '));
+
+    // Ctrl and a click add a commit or take it out.
+    let row = |ui: &Ui, i: usize| ui.find_hit(|t| *t == Target::HistoryRow(i));
+    let r = row(&ui, 4);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::CONTROL);
+    assert_eq!(ui.app.history.marked_rows(), [1, 3, 4]);
+    let r = row(&ui, 1);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::CONTROL);
+    assert_eq!(ui.app.history.marked_rows(), [3, 4]);
+    assert_eq!(ui.app.detail.source, Source::Compare { from: one, to: two });
+
+    // A range adds to the commits picked before. `v` again cancels only
+    // the range, and Space keeps it.
+    ui.key(KeyCode::Char('v'));
+    assert_eq!(ui.app.history.marked_rows(), [1, 3, 4]);
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(ui.app.history.marked_rows(), [1, 2, 3, 4]);
+    ui.key(KeyCode::Char('v'));
+    assert_eq!(ui.app.history.marked_rows(), [3, 4]);
+    ui.key(KeyCode::Char('v'));
+    ui.key(KeyCode::Char('k'));
+    assert!(ui.screen().contains("Keep the range"), "{}", ui.screen());
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(ui.app.history.marked_rows(), [1, 2, 3, 4]);
+    ui.key(KeyCode::Esc);
+    assert!(!ui.app.history.marking());
+    assert!(ui.app.history.marked_rows().is_empty());
+
+    // Shift and a click make a range from the row a Ctrl click selected,
+    // on top of the commits picked before.
+    let r = row(&ui, 1);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::CONTROL);
+    let r = row(&ui, 3);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::CONTROL);
+    let r = row(&ui, 4);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::SHIFT);
+    assert_eq!(ui.app.history.marked_rows(), [1, 3, 4]);
+    let r = row(&ui, 3);
+    ui.click_with(MouseButton::Left, r, KeyModifiers::SHIFT);
+    assert_eq!(ui.app.history.marked_rows(), [1, 3]);
+
+    // The menu acts on all of them.
+    let r = row(&ui, 1);
+    ui.click(MouseButton::Right, r);
+    assert_eq!(ui.app.history.marked_rows(), [1, 3]);
+    assert!(ui.screen().contains("Drop 2 commits"), "{}", ui.screen());
+    ui.key(KeyCode::Char('d'));
+    ui.key(KeyCode::Char('y'));
+    ui.settle();
+    assert_eq!(s.log(), ["three", "one"]);
+    ui.wait_loaded(2);
+    assert!(!ui.app.history.marking());
+}
+
+#[test]
+fn squashes_commits_apart() {
+    let s = four_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    ui.app.select_history(1);
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char(' '));
+    ui.dot('s');
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    let text = ui.app.edit.as_ref().map(|e| e.input.text.text());
+    assert_eq!(text.as_deref(), Some("two\n\nfour"));
+    ui.type_text("!");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log(), ["three", "two", "one"]);
+    assert_eq!(
+        s.sh(&["log", "-1", "--format=%B", "HEAD~1"]).trim(),
+        "two\n\nfour!"
+    );
+    let files = s.sh(&["show", "--name-only", "--format=", "HEAD~1"]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), ["four.txt", "two.txt"]);
 }
 
 /// Open the planner on three commits. Its rows are newest first.
@@ -3096,11 +3194,11 @@ fn comma_opens_the_git_menu_everywhere() {
     ui.app.select_history(1);
     ui.key(KeyCode::Char('v'));
     ui.key(KeyCode::Char('j'));
-    assert_eq!(ui.app.history.marked_rows(), Some((1, 2)));
+    assert_eq!(ui.app.history.marked_rows(), [1, 2]);
     open_and_close(&mut ui, "a commit selection");
-    assert_eq!(ui.app.history.marked_rows(), Some((1, 2)));
+    assert_eq!(ui.app.history.marked_rows(), [1, 2]);
     ui.key(KeyCode::Esc);
-    assert_eq!(ui.app.history.anchor, None);
+    assert!(!ui.app.history.marking());
 
     // In the planner.
     ui.app.select_history(2);
