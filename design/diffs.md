@@ -86,6 +86,14 @@ The requests take some care:
 - Git doesn't diff a merge against anything unless it is asked, so the
   first request gives a merge's parents and no files. A second request
   asks for the diff against the first parent.
+- A request that names a commit to diff against grafts it onto the
+  commit in git's memory, until git stops. A later request with only
+  the commit then gets that parent too, and the diff against it. So
+  `diff_against` sends those requests to a second `diff-tree`, kept
+  under another name, where every request names the parent. The first
+  one, which `diff_alone` asks, only ever gets bare commits. A
+  comparison asks both at once, and so does a merge, whose stash
+  parts are bare commits.
 - With `--always`, git prints a commit even when it changed nothing.
   With `--root`, it diffs a root commit against the empty tree.
 

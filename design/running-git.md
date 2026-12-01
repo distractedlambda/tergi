@@ -85,8 +85,9 @@ waits for us. `Stream::finish` waits for git and turns a failure into
 an error. Dropping a `Stream` before that kills git, which is how a
 walk stops when a newer one replaces it.
 
-Loading a commit asks two processes that keep running between loads,
-`git diff-tree --stdin` and `git cat-file --batch`.
+Loading a commit asks processes that keep running between loads,
+`git diff-tree --stdin` (two of them, for reasons `diffs.md` gives) and
+`git cat-file --batch`.
 `Git::start_process` starts one, with the same settings as `read`.
 `Git` keeps one of each kind while it waits for the next request, and
 `stop_processes` stops them when the app refreshes, because git reads

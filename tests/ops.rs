@@ -428,6 +428,71 @@ async fn a_dropped_commit_load_does_not_confuse_the_next() {
     }
 }
 
+/// Diffing a commit against another one, as comparisons and merges do,
+/// makes a running `git diff-tree` take the other one as the commit's
+/// only parent until it stops. Loading the same commits again with the
+/// same `Git` still gives their own parents and changes.
+#[tokio::test]
+async fn diffing_against_another_commit_does_not_change_later_loads() {
+    let s = Scratch::new();
+    let id =
+        |rev: &str| ObjectId::from_hex(s.sh(&["rev-parse", rev]).trim().as_bytes()).expect("id");
+    let files = |c: &commit::CommitDetail| -> Vec<(char, String)> {
+        c.files
+            .iter()
+            .map(|f| (f.status.letter(), f.path().to_string()))
+            .collect()
+    };
+    s.write("a.txt", "a\n");
+    s.commit_all("one");
+    let branch = s.sh(&["branch", "--show-current"]);
+    s.sh(&["switch", "-q", "-c", "side"]);
+    s.write("side.txt", "side\n");
+    s.commit_all("side");
+    s.sh(&["switch", "-q", branch.trim()]);
+    s.write("b.txt", "b\n");
+    s.commit_all("two");
+    s.write("c.txt", "c\n");
+    s.commit_all("three");
+    s.sh(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    s.write("a.txt", "changed\n");
+    s.write("u.txt", "untracked\n");
+    s.sh(&["stash", "push", "-q", "--include-untracked"]);
+    let (one, two, three, merge, stash) = (
+        id("HEAD~3"),
+        id("HEAD~2"),
+        id("HEAD~1"),
+        id("HEAD"),
+        id("stash@{0}"),
+    );
+
+    let want = |c: &commit::CommitDetail| (c.parents.clone(), files(c));
+    let load = |id| commit::load(&s.git, id, 3, usize::MAX);
+    let mut first = Vec::new();
+    for c in [one, two, three, merge, stash] {
+        // Each check starts git afresh.
+        s.git.stop_processes();
+        first.push(want(&load(c).await.expect("load")));
+    }
+    s.git.stop_processes();
+    let compared = commit::compare(&s.git, one, three, 3, usize::MAX)
+        .await
+        .expect("compare");
+    assert_eq!(
+        files(&compared),
+        [('A', "b.txt".to_string()), ('A', "c.txt".to_string())]
+    );
+    assert_eq!(compared.parents, [two]);
+    for _ in 0..2 {
+        for (c, want_c) in [one, two, three, merge, stash].into_iter().zip(&first) {
+            assert_eq!(&want(&load(c).await.expect("load")), want_c);
+        }
+    }
+    // The stash has its untracked file, and the merge its two parents.
+    assert!(first[4].1.contains(&('?', "u.txt".to_string())));
+    assert_eq!(first[3].0.len(), 2);
+}
+
 /// The history and the commit details show names and emails as
 /// `.mailmap` maps them, like `git log` does.
 #[test]

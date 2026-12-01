@@ -86,41 +86,40 @@ pub async fn load_against(
     // shallow clone. A request that also names a commit to diff against
     // gives that one as the parent instead. So a comparison asks about
     // `id` on its own too, even though git diffs it against its parent
-    // for nothing.
-    let mut requests = vec![id.to_string()];
-    if let Some(b) = base {
-        requests.push(format!("{id} {b}"));
-        // Diffing the base against itself costs nothing, and gives us
-        // its message.
-        requests.push(format!("{b} {b}"));
-    }
-    let mut answers = diff_tree(git, &requests).await?.into_iter();
-    let mut next = || answers.next().flatten().context("commit not found");
-    let mut commit = next()?;
-    let base = match base {
+    // for nothing. Diffing the base against itself costs nothing, and
+    // gives us its message.
+    let (mut commit, base) = match base {
         Some(b) => {
-            commit.changes = next()?.changes;
-            Some(Base {
+            let (ids, pairs) = ([id], [(id, b), (b, b)]);
+            let (alone, against) =
+                tokio::try_join!(diff_alone(git, &ids), diff_against(git, &pairs))?;
+            let mut commit = next(&mut alone.into_iter())?;
+            let mut against = against.into_iter();
+            commit.changes = next(&mut against)?.changes;
+            let base = Base {
                 id: b,
-                message: next()?.message,
-            })
+                message: next(&mut against)?.message,
+            };
+            (commit, Some(base))
         }
-        None => None,
+        None => (next(&mut diff_alone(git, &[id]).await?.into_iter())?, None),
     };
     // Git doesn't diff a merge on its own, so we ask again with the first
     // parent.
     if let (None, [first, rest @ ..]) = (&base, &commit.parents[..])
         && !rest.is_empty()
     {
-        let mut requests = vec![format!("{id} {first}")];
-        if let [index, untracked] = rest {
-            requests.extend([index.to_string(), untracked.to_string()]);
-        }
-        let mut answers = diff_tree(git, &requests).await?.into_iter();
-        let mut next = || answers.next().flatten().context("commit not found");
-        let mut changes = next()?.changes;
-        if rest.len() == 2 {
-            let (index, untracked) = (next()?, next()?);
+        let stash_parts: &[ObjectId] = match rest {
+            [_, _] => rest,
+            _ => &[],
+        };
+        let pairs = [(id, *first)];
+        let (against, parts) =
+            tokio::try_join!(diff_against(git, &pairs), diff_alone(git, stash_parts))?;
+        let mut changes = next(&mut against.into_iter())?.changes;
+        if !stash_parts.is_empty() {
+            let mut parts = parts.into_iter();
+            let (index, untracked) = (next(&mut parts)?, next(&mut parts)?);
             if is_stash(*first, &index, &untracked) {
                 // A stash keeps its untracked files in a root commit,
                 // which git diffs against the empty tree.
@@ -170,19 +169,49 @@ const FIELDS: usize = 9;
 /// an answer ends. An id is hex, so it can't start with `t`.
 const END: &[u8] = b"tergi\n";
 
-/// Ask the running `git diff-tree --stdin` about each request, starting
-/// it if needed. A request is a commit, which git diffs against its first
-/// parent, or a commit and then another commit to diff it against. The
-/// answer is `None` if the commit isn't there.
+/// The next of the answers, or an error if its commit isn't there.
+fn next(answers: &mut impl Iterator<Item = Option<Answer>>) -> Result<Answer> {
+    answers.next().flatten().context("commit not found")
+}
+
+/// Ask git about each commit on its own, which git diffs against its
+/// first parent. The answer is `None` if the commit isn't there.
+async fn diff_alone(git: &Git, ids: &[ObjectId]) -> Result<Vec<Option<Answer>>> {
+    let requests: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    diff_tree(git, "diff-tree", &requests).await
+}
+
+/// Ask git about each commit, diffed against the other commit in its
+/// pair, which git then gives as its only parent.
+///
+/// Git keeps that parent for the commit for as long as it runs, even
+/// for a later request that names only the commit. So these requests go
+/// to a process of their own, where every request names the parent.
+async fn diff_against(git: &Git, pairs: &[(ObjectId, ObjectId)]) -> Result<Vec<Option<Answer>>> {
+    let requests: Vec<String> = pairs.iter().map(|(id, b)| format!("{id} {b}")).collect();
+    diff_tree(git, "diff-tree-against", &requests).await
+}
+
+/// Ask the running `git diff-tree --stdin` called `name` about each
+/// request, starting it if needed. A request is a commit, which git
+/// diffs against its first parent, or a commit and then another commit
+/// to diff it against. The answer is `None` if the commit isn't there.
 ///
 /// This uses `diff-tree` rather than `git diff`, because it keeps running
 /// and answers one request after another. It reads `diff.renameLimit`
 /// itself, but not `diff.renames`, which `start_diff_tree` reads for it.
 /// Renames and copies then come out as `git show` shows them.
-async fn diff_tree(git: &Git, requests: &[String]) -> Result<Vec<Option<Answer>>> {
-    let mut process = match git.take_process("diff-tree") {
+async fn diff_tree(
+    git: &Git,
+    name: &'static str,
+    requests: &[String],
+) -> Result<Vec<Option<Answer>>> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut process = match git.take_process(name) {
         Some(p) => p,
-        None => start_diff_tree(git).await?,
+        None => start_diff_tree(git, name).await?,
     };
     let mut input = Vec::new();
     for r in requests {
@@ -303,7 +332,7 @@ async fn read_end(out: &mut (impl AsyncBufRead + Unpin)) -> Result<()> {
 
 /// Start `git diff-tree --stdin` with the rename setting that `git diff`
 /// would use.
-async fn start_diff_tree(git: &Git) -> Result<Process> {
+async fn start_diff_tree(git: &Git, name: &'static str) -> Result<Process> {
     let generation = git.process_generation();
     let renames = rename_flag(git).await?;
     let args = [
@@ -324,7 +353,7 @@ async fn start_diff_tree(git: &Git) -> Result<Process> {
         renames,
         FORMAT,
     ];
-    git.start_process("diff-tree", &args, generation)
+    git.start_process(name, &args, generation)
 }
 
 /// The option that does what the user's `diff.renames` asks for. Like
