@@ -374,6 +374,9 @@ pub fn parse_unified(text: impl AsRef<[u8]>, line_limit: usize) -> Vec<FileDiff>
             }
         }
     }
+    for h in files.iter_mut().flat_map(|f| &mut f.hunks) {
+        super::align::realign(h);
+    }
     files
 }
 

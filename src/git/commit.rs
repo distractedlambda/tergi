@@ -576,6 +576,7 @@ fn files_of(
                 new_text.as_deref().unwrap_or("").as_bytes(),
                 context,
             );
+            f.hunks.iter_mut().for_each(super::align::realign);
             if f.line_count() > line_limit {
                 f.too_large = true;
                 f.hunks.clear();
@@ -886,10 +887,13 @@ mod tests {
             // Printed as a unified diff, the parser reads the same hunks back.
             let text = format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{}", render(&hunks));
             let parsed = parse_unified(&text, usize::MAX);
+            // The parser realigns them, as `files_of` does.
+            let mut realigned = hunks.clone();
+            realigned.iter_mut().for_each(crate::git::align::realign);
             if hunks.is_empty() {
                 prop_assert!(parsed[0].hunks.is_empty());
             } else {
-                prop_assert_eq!(&parsed[0].hunks, &hunks);
+                prop_assert_eq!(&parsed[0].hunks, &realigned);
             }
         }
     }

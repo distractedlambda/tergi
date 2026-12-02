@@ -238,6 +238,59 @@ same length when the file isn't renamed, which is what git does too.
 The `---`, `+++` and rename lines then fill in the real paths. Quoted
 paths are unquoted with git's C-style rules.
 
+## Lining up indented lines
+
+A line diff only matches lines that are the same byte for byte. When
+code is indented further, as when it's wrapped in a block, the indented
+lines don't match their old selves, but a blank line or a lone `}`
+among them still matches another copy of itself. That can split one
+change into runs that don't line up, and an indented line then ends up
+in another run than the line it came from, where it can't be paired
+with it (see below). Wrapping a block that starts with a blank line in
+a call does this, for instance:
+
+```
+ 
+-  lock.wait()
+-  defer lock.post()
++  critical_section(lock) <| fun():
++    let x = get()
++    guard x
+ 
+-  let x = get()
+-  guard x
+-
+-  set(x)
+-  x
++    set(x)
++    x
+```
+
+Here the new `let` and `guard` lines can't be paired with the old ones.
+`realign` turns this into the removed `lock.wait()`, `defer lock.post()`
+and blank line, the added `critical_section` line, then `let` and
+`guard` removed and added again with more spaces, the blank line as
+context, and `set` and `x` the same way. The test
+`indented_lines_go_with_their_old_selves` checks this.
+
+So both kinds of diff go through `realign` in `src/git/align.rs`, hunk
+by hunk, after `diff_texts` or `parse_unified`. It diffs the lines from
+a hunk's first changed line to its last once more, with each line
+compared without its spaces (the words in it are kept apart, so `a b`
+and `ab` still differ), much like `git diff -w`. Lines that match that
+way but differ in their spaces become a run of removed lines with the
+added lines after it. The hunk takes the new lines only when they put
+at least one such line next to its old self, change no more lines than
+git's did, and still start and end with a changed line, so that the
+context around them is git's. Most hunks have no added line that
+matches a removed one without its spaces, and those are left alone
+without a second diff.
+
+The new lines are the same lines on each side, in the same order, so a
+hunk still applies as it is, and staging builds patches from it as from
+git's. Its header doesn't change. The counts of added and removed lines
+are of the lines the pane shows, so they can be lower than git's.
+
 ## Rows
 
 The pane can show thousands of lines, and it has to scroll and redraw

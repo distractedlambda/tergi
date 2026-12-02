@@ -85,8 +85,10 @@ struct Case {
 }
 
 fn line() -> impl Strategy<Value = String> {
-    // Few distinct lines, so the diffs have to line up repeated text.
-    prop::sample::select(vec!["a", "b", "c", "d", "", "x y"]).prop_map(str::to_string)
+    // Few distinct lines, so the diffs have to line up repeated text, and
+    // some that differ only in their spaces, which `realign` lines up.
+    prop::sample::select(vec!["a", "b", "c", "d", "", "x y", "  a", "\tb", "x  y"])
+        .prop_map(str::to_string)
 }
 
 fn file() -> impl Strategy<Value = File> {
