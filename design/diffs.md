@@ -514,7 +514,14 @@ mark into pieces. `absorb` counts such a match as changed when it's
 at most half as long as the changes on both sides of it, and those
 changes are on one line on at least one side. This is like the
 semantic cleanup of diff-match-patch, which works on characters and
-absorbs more.
+absorbs more. A match isn't absorbed when that would leave more
+brackets in the changed words without their partners. So
+`alignof(α)` changed into `α.byte_align` is one change, rather than
+`alignof(` and `)` removed around an unchanged `α`. But when
+`let [a, body] = f(x)` becomes `let [a, body :~ Expr]:`, the `]`
+stays unchanged between the added `:~ Expr` and the replaced
+`= f(x)`, rather than being removed with one and added with the
+other.
 
 The words that two lines share decide which removed line goes with
 which added line. Two lines are alike when their shared words make

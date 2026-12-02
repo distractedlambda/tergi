@@ -240,7 +240,17 @@ fn solid_in(words: &[Word], r: Range<usize>) -> usize {
 /// happens to have a space or a `the` in the same place is marked in
 /// pieces. This is like the semantic cleanup of Neil Fraser's
 /// diff-match-patch, which works on characters and absorbs more.
-fn absorb(old: &[Word], new: &[Word], removed: &mut [bool], added: &mut [bool]) {
+///
+/// A gap isn't absorbed when that would leave more brackets without
+/// their partners in the changed words. So `alignof(α)` changed into
+/// `α.byte_align` is one change, but in `[a, b] = f(x)` changed into
+/// `[a, b :~ T]:`, the `]` after the new `:~ T` stays unchanged.
+fn absorb(
+    (old, old_texts): (&[Word], &[&str]),
+    (new, new_texts): (&[Word], &[&str]),
+    removed: &mut [bool],
+    added: &mut [bool],
+) {
     // Each round absorbs at least one gap, and the first few absorb nearly
     // all of them.
     for _ in 0..16 {
@@ -256,7 +266,13 @@ fn absorb(old: &[Word], new: &[Word], removed: &mut [bool], added: &mut [bool]) 
                 continue;
             }
             let len = solid_in(old, gap.clone());
-            if len * 2 <= size(a) && len * 2 <= size(b) {
+            let apart = unmatched(&old_texts[a.0.clone()])
+                + unmatched(&old_texts[b.0.clone()])
+                + unmatched(&new_texts[a.1.clone()])
+                + unmatched(&new_texts[b.1.clone()]);
+            let joined = unmatched(&old_texts[a.0.start..b.0.end])
+                + unmatched(&new_texts[a.1.start..b.1.end]);
+            if len * 2 <= size(a) && len * 2 <= size(b) && joined <= apart {
                 removed[gap].fill(true);
                 added[a.1.end..b.1.start].fill(true);
                 any = true;
@@ -266,6 +282,30 @@ fn absorb(old: &[Word], new: &[Word], removed: &mut [bool], added: &mut [bool]) 
             break;
         }
     }
+}
+
+/// How many brackets in `words` have no partner among them.
+fn unmatched(words: &[&str]) -> usize {
+    let mut open = Vec::new();
+    let mut stray = 0;
+    for &w in words {
+        let partner = match w {
+            "(" | "[" | "{" => {
+                open.push(w);
+                continue;
+            }
+            ")" => "(",
+            "]" => "[",
+            "}" => "{",
+            _ => continue,
+        };
+        if open.last() == Some(&partner) {
+            open.pop();
+        } else {
+            stray += 1;
+        }
+    }
+    open.len() + stray
 }
 
 /// Whether the words from the last of `a` to the first of `b` are all on
@@ -324,7 +364,12 @@ fn diff_lines(
     let (old_texts, old) = words(lines, dels, false);
     let (new_texts, new) = words(lines, adds, false);
     let (mut removed, mut added) = diff_words(&old_texts, &new_texts, &old, &new);
-    absorb(&old, &new, &mut removed, &mut added);
+    absorb(
+        (&old, &old_texts),
+        (&new, &new_texts),
+        &mut removed,
+        &mut added,
+    );
     (old, new, removed, added)
 }
 
@@ -531,7 +576,12 @@ fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
     let (old_texts, old_words) = split(o);
     let (new_texts, new_words) = split(n);
     let (mut removed, mut added) = diff_words(&old_texts, &new_texts, &old_words, &new_words);
-    absorb(&old_words, &new_words, &mut removed, &mut added);
+    absorb(
+        (&old_words, &old_texts),
+        (&new_words, &new_texts),
+        &mut removed,
+        &mut added,
+    );
 
     // Most of the pair changed, or nothing did.
     let changed = |words: &[Word], ch: &[bool]| -> usize {
@@ -869,6 +919,53 @@ mod tests {
         let mut h = hunk(&["let x = 1;"], &["let x = 2;"]);
         h.lines[1].no_eol = true;
         assert_eq!(hunk_marks(&h).inline(0), None);
+    }
+
+    #[test]
+    fn inserted_words_dont_take_their_neighbors() {
+        // The `)` between the new argument and the replaced `+ one` stays
+        // unchanged, rather than being removed and added again.
+        let (old, new) = (["call(a, b) + one"], ["call(a, b, c) * two"]);
+        assert_eq!(
+            inline_shown(&old, &new).as_deref(),
+            Some("call(a, b{+, c+}) [-+ one-]{+* two+}")
+        );
+        assert_eq!(
+            shown(&old, &new),
+            ["call(a, b) [+ one]", "call(a, b[, c]) [* two]"]
+        );
+    }
+
+    #[test]
+    fn brackets_keep_their_partners() {
+        // The `]` stays unchanged, rather than being removed with the
+        // `= ...` after it and added with the `:~ Expr` before it.
+        let old = ["let [dyn_arg_types, body] = concretize(specl_args)"];
+        let new = [
+            "let [dyn_arg_types :~ List, body :~ Expr]:",
+            "  try:",
+            "    concretize(specl_args)",
+        ];
+        assert_eq!(partners(&old, &new), [Some(1), Some(0), None, None]);
+        assert_eq!(
+            inline_shown(&old, &new).as_deref(),
+            Some(
+                "let [dyn_arg_types{+ :~ List+}, body{+ :~ Expr+}]\
+                 [- = concretize(specl_args)-]{+:+}"
+            )
+        );
+        // But `alignof(α)` is one change rather than three.
+        assert_eq!(
+            inline_shown(&["load(p, alignof(α))"], &["load(p, α.byte_align)"]).as_deref(),
+            Some("load(p, [-alignof(α)-]{+α.byte_align+})")
+        );
+        assert_eq!(
+            shown(&old, &new)[..2],
+            [
+                "let [dyn_arg_types, body] [=] concretize(specl_args)",
+                "let [dyn_arg_types [:~ List], body [:~ Expr]][:]"
+            ]
+        );
     }
 
     proptest! {
