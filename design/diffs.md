@@ -503,7 +503,10 @@ and they may come from the diff of the whole run, which can match a
 word of one line with the same word on another line. One line has to
 show both texts exactly, so `inline` diffs the two lines again on
 their own, spaces included, and `absorb` cleans that up as it does
-the marks. A pair isn't shown as one line when nothing in it changed,
+the marks. In this diff, each whitespace character is a word of its
+own, so that a line indented further shows only the new spaces as
+added, rather than the old run of spaces removed and a longer one
+added. A pair isn't shown as one line when nothing in it changed,
 when more than 60% of it did, when one of its lines is longer than
 2000 bytes, or when its lines end differently: with and without a
 carriage return, or with and without a newline at the end of the file.

@@ -492,8 +492,26 @@ fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
     }
     let cr = usize::from(o.ends_with('\r'));
     let (o, n) = (&o[..o.len() - cr], &n[..n.len() - cr]);
+    // Each whitespace character is a word of its own, so that when a line
+    // is indented further, only the new spaces are added.
     fn split(text: &str) -> (Vec<&str>, Vec<Word>) {
-        let toks = tokens(text);
+        let toks: Vec<&str> = (tokens(text).into_iter())
+            .flat_map(|t| {
+                let spaces = t.starts_with(char::is_whitespace);
+                let n = if spaces { t.chars().count() } else { 1 };
+                let mut rest = t;
+                (0..n).map(move |k| {
+                    let len = if k + 1 == n {
+                        rest.len()
+                    } else {
+                        rest.chars().next().map_or(0, char::len_utf8)
+                    };
+                    let (w, r) = rest.split_at(len);
+                    rest = r;
+                    w
+                })
+            })
+            .collect();
         let mut pos = 0;
         let words = toks
             .iter()
@@ -824,7 +842,15 @@ mod tests {
         );
         assert_eq!(
             inline_shown(&["  foo(1);"], &["    foo(1);"]).as_deref(),
-            Some("[-  -]{+    +}foo(1);")
+            Some("{+  +}  foo(1);")
+        );
+        assert_eq!(
+            inline_shown(&["    foo(1);"], &["  foo(1);"]).as_deref(),
+            Some("[-  -]  foo(1);")
+        );
+        assert_eq!(
+            inline_shown(&["\tfoo(1);"], &["    foo(1);"]).as_deref(),
+            Some("[-\t-]{+    +}foo(1);")
         );
         assert_eq!(
             inline_shown(&["let x = 1;\r"], &["let x = 2;\r"]).as_deref(),
