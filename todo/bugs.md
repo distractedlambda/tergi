@@ -65,6 +65,30 @@ any movement key as extending the selection. Crossterm reports an
 uppercase letter with the Shift modifier, so `G` counts too. The
 history only extends with Shift for keys that aren't letters.
 
+## Picking one pair of a run of changed lines can reorder lines
+
+Staging, unstaging, discarding or reverting part of a run of changed
+lines can put the lines in the wrong order. Take a run that removes `2`
+and `3` and adds `TWO` and `THREE`, which the unified view shows as the
+pairs `2`→`TWO` and `3`→`THREE`. Staging only the first pair should
+stage `TWO` and `3`, but stages `3` and `TWO`. Discarding only the
+second pair should leave `TWO` and `3`, but leaves `3` and `TWO`.
+
+To see it, commit a file with the lines `1` to `5`, change `2` and `3`
+to `TWO` and `THREE`, and stage the `2`→`TWO` pair, or discard the
+`3`→`THREE` pair. Unstaging and reverting a pair from a commit go wrong
+the same way as discarding.
+
+The cause is in `build_patch` in `src/git/patch.rs`. It keeps the lines
+in the order of git's diff, where every `-` line of a run comes before
+every `+` line. Forward, an unselected `-` line becomes context, so a
+selected `+` line lands after the unselected `-` lines that follow its
+partner. In reverse, an unselected `+` line becomes context, so a
+selected `-` line lands before the unselected `+` lines that come before
+its partner. A fix would move each selected line next to the line it is
+paired with. The model in `tests/patch_props.rs` expects the order that
+`build_patch` gives now.
+
 ## Changes in a nested repository that lost its `.git` folder
 
 On Linux, the watcher doesn't watch nested repositories. When the
