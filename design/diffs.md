@@ -260,9 +260,10 @@ The kinds of row are:
 - `Split`: one row of the side-by-side view, with a line on each side.
 - `Blank` and `Empty`: spacing, and placeholders such as "Loading…".
 
-In the side-by-side view, `push_split_rows` pairs each run of removed
-lines with the run of added lines after it, in order. Context lines
-appear on both sides.
+In the side-by-side view, `push_split_rows` puts each removed line next
+to the added line that the word marks paired it with (see below). The
+other lines of a run go next to each other in order, between those
+pairs. Context lines appear on both sides.
 
 ### Folding
 
@@ -437,14 +438,43 @@ its hunk joins another one, because the edge it held is gone.
 ## Word marks
 
 Inside a changed line, the words that changed get a stronger background.
-`hunk_marks` pairs each run of removed lines with the added lines that
-follow, in order, the same way the split view does. For each pair,
-`line_marks` splits both lines into words, spaces and single punctuation
-characters, and diffs those with Myers. The words on either side that
-don't match are marked.
+`hunk_marks` in `src/git/words.rs` takes each run of removed lines and
+the run of added lines after it, and diffs their words as a whole,
+rather than line by line. Words are runs of letters, digits and `_`,
+and single punctuation characters. Spaces and the ends of lines are
+left out, so a word that moved to the next line when a paragraph was
+rewrapped still matches, and isn't marked. Imara-diff's histogram
+algorithm does the diffing. When an added or removed word has a copy
+of itself next to it, either copy could be the changed one, and we
+pick the one that puts the edges of the change at the ends of lines.
 
-When more than 60% of the line changed, the marks would only be noise,
-so there are none. Lines over 2000 bytes are skipped too.
+Diffing words finds many small matches by chance, such as a space, a
+comma or a `the` between two rewritten words, which would split one
+mark into pieces. `absorb` counts such a match as changed when it's
+at most half as long as the changes on both sides of it, and those
+changes are on one line on at least one side. This is like the
+semantic cleanup of diff-match-patch, which works on characters and
+absorbs more.
+
+The words that two lines share decide which removed line goes with
+which added line. Two lines are alike when their shared words make
+up at least 40% of the bytes of both that aren't whitespace. Of those
+pairs, `pick_pairs` takes the ones that share the most in total
+without crossing, which is quick because the shared words come in
+order on both sides. The side-by-side view uses the same pairs. So a
+line that was added among edited ones doesn't shift the pairs after
+it.
+
+The diff of the whole run sometimes takes a pair's words from another
+line, when the same words are on both. Each pair is also diffed on
+its own, and whichever of the two diffs marks less of the pair wins.
+
+Only lines with a partner get marks. When more than 60% of a pair
+changed, the marks would only be noise, so there are none. When no
+word in the whole run changed, the spaces did, as when code was
+indented, and then the spaces that changed are marked. Lines over 2000
+bytes are one word each, and runs over 100,000 bytes get no marks or
+pairs.
 
 Marks are computed when the rows are built, and kept per file until the
 files change.
@@ -3464,6 +3494,8 @@ leave that column blank.
   in the working directory gets lines inserted or removed above a moved
   edge, the choice stays on the old number, and the edge shows up in
   another place.
-- Word marks pair removed and added lines in order. When lines were
-  inserted between edited ones, a line can be paired with the wrong
-  partner, and then gets no marks or odd ones.
+- Word marks only compare a run of removed lines with the run of added
+  lines right after it. A line that moved further than that is
+  removed in one place and added in another, without marks. Words that
+  swapped places within a line are marked, since a diff can only keep
+  one of them in place.

@@ -1,21 +1,55 @@
 //! Word-level highlighting inside changed lines.
 //!
-//! In each run of removed lines followed by added lines, we pair them up in
-//! order and diff each pair word by word. The words that differ get a
-//! stronger background in the diff view.
+//! Each run of removed lines and the run of added lines after it are
+//! diffed as a whole, word by word, without the spaces and the ends of
+//! lines. So a word that moved to the next line when a paragraph was
+//! rewrapped, or a line that was added among the changed ones, doesn't
+//! throw the marks off. The words that differ get a stronger background in
+//! the diff view, and the words that a removed and an added line share
+//! decide which lines the side-by-side view puts next to each other.
 
-use imara_diff::{Algorithm, Diff, InternedInput};
+use std::ops::Range;
 
-use super::diff::{Hunk, LineKind};
+use imara_diff::{Algorithm, Diff, InternedInput, Token};
 
-/// Byte ranges to emphasize, for each line of the hunk.
+use super::diff::{DiffLine, Hunk, LineKind};
+
 /// Byte ranges within a line.
 pub type Ranges = Vec<(usize, usize)>;
-pub type Marks = Vec<Vec<(usize, usize)>>;
 
+/// The word marks of one hunk's lines, and which removed line goes with
+/// which added line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marks {
+    marks: Vec<Ranges>,
+    partner: Vec<Option<usize>>,
+}
+
+impl Marks {
+    /// The byte ranges to emphasize in line `line` of the hunk.
+    pub fn marks(&self, line: usize) -> &[(usize, usize)] {
+        self.marks.get(line).map_or(&[], Vec::as_slice)
+    }
+
+    /// The line that line `line` of the hunk was changed from or into, if
+    /// they're alike enough to show next to each other.
+    pub fn partner(&self, line: usize) -> Option<usize> {
+        self.partner.get(line).copied().flatten()
+    }
+}
+
+/// Lines longer than this aren't split into words.
+const LONG_LINE: usize = 2000;
+/// Runs of changed lines with more bytes than this get no marks.
+const LONG_RUN: usize = 100_000;
+
+/// The word marks of `hunk`'s changed lines, and their pairs.
 pub fn hunk_marks(hunk: &Hunk) -> Marks {
-    let mut marks: Marks = vec![Vec::new(); hunk.lines.len()];
     let lines = &hunk.lines;
+    let mut m = Marks {
+        marks: vec![Vec::new(); lines.len()],
+        partner: vec![None; lines.len()],
+    };
     let mut i = 0;
     while i < lines.len() {
         if lines[i].kind != LineKind::Del {
@@ -30,15 +64,379 @@ pub fn hunk_marks(hunk: &Hunk) -> Marks {
         while i < lines.len() && lines[i].kind == LineKind::Add {
             i += 1;
         }
-        let dels = add_start - del_start;
-        let adds = i - add_start;
-        for k in 0..dels.min(adds) {
-            let (a, b) = line_marks(&lines[del_start + k].text, &lines[add_start + k].text);
-            marks[del_start + k] = a;
-            marks[add_start + k] = b;
+        if add_start < i {
+            run_marks(&mut m, lines, del_start..add_start, add_start..i);
         }
     }
-    marks
+    m
+}
+
+/// A word, or the end of a line, in a run of changed lines.
+struct Word {
+    /// The line's index in the hunk.
+    line: usize,
+    start: usize,
+    end: usize,
+    /// How many of its bytes aren't whitespace.
+    solid: usize,
+    eol: bool,
+}
+
+fn solid(s: &str) -> usize {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(char::len_utf8)
+        .sum()
+}
+
+/// The words of the lines in `range`, with their texts. With `spaces`,
+/// that includes runs of whitespace and the end of each line.
+fn words(lines: &[DiffLine], range: Range<usize>, spaces: bool) -> (Vec<&str>, Vec<Word>) {
+    let mut texts = Vec::new();
+    let mut words = Vec::new();
+    for k in range {
+        let text = lines[k].text.as_str();
+        let mut pos = 0;
+        let toks = if text.len() > LONG_LINE {
+            vec![text]
+        } else {
+            tokens(text)
+        };
+        for t in toks {
+            let w = Word {
+                line: k,
+                start: pos,
+                end: pos + t.len(),
+                solid: solid(t),
+                eol: false,
+            };
+            pos += t.len();
+            if spaces || w.solid > 0 {
+                texts.push(t);
+                words.push(w);
+            }
+        }
+        if spaces {
+            texts.push("\n");
+            words.push(Word {
+                line: k,
+                start: pos,
+                end: pos,
+                solid: 0,
+                eol: true,
+            });
+        }
+    }
+    (texts, words)
+}
+
+/// Which of the words `old` and `new` were removed and added.
+fn diff_words(
+    old: &[&str],
+    new: &[&str],
+    old_words: &[Word],
+    new_words: &[Word],
+) -> (Vec<bool>, Vec<bool>) {
+    let mut input: InternedInput<&str> = InternedInput::default();
+    input.update_before(old.iter().copied());
+    input.update_after(new.iter().copied());
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    // A word that was added or removed next to a copy of itself can be
+    // either copy. Prefer the one that puts the edges of the change at the
+    // ends of lines, and otherwise the later one.
+    let before = input.before.as_ptr();
+    let heuristic = |tokens: &[Token], hunk: Range<u32>, earliest_end: u32| {
+        let words = if std::ptr::eq(tokens.as_ptr(), before) {
+            old_words
+        } else {
+            new_words
+        };
+        let len = hunk.len() as u32;
+        let at_break = |i: u32| {
+            let i = i as usize;
+            i == 0 || i == words.len() || words[i - 1].line != words[i].line
+        };
+        let mut best = (0, hunk.end);
+        for end in (earliest_end..=hunk.end).rev() {
+            let score = at_break(end - len) as u32 + at_break(end) as u32;
+            if score > best.0 {
+                best = (score, end);
+            }
+        }
+        best.1
+    };
+    diff.postprocess_with_heuristic(&input, heuristic);
+    (
+        (0..old.len() as u32).map(|i| diff.is_removed(i)).collect(),
+        (0..new.len() as u32).map(|i| diff.is_added(i)).collect(),
+    )
+}
+
+/// The changes in a diff, as the ranges of words removed and added, in
+/// order. Between two of them, the same number of words is unchanged on
+/// either side.
+fn changes(removed: &[bool], added: &[bool]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    loop {
+        let (si, sj) = (i, j);
+        while i < removed.len() && removed[i] {
+            i += 1;
+        }
+        while j < added.len() && added[j] {
+            j += 1;
+        }
+        if (si, sj) != (i, j) {
+            out.push((si..i, sj..j));
+        }
+        if i == removed.len() || j == added.len() {
+            break;
+        }
+        i += 1;
+        j += 1;
+    }
+    out
+}
+
+fn solid_in(words: &[Word], r: Range<usize>) -> usize {
+    words[r].iter().map(|w| w.solid).sum()
+}
+
+/// Counts the words between two changes as changed too, when they're at
+/// most half as long as the changes on either side, and the two changes
+/// are on one line on at least one side. Otherwise a rewritten phrase that
+/// happens to have a space or a `the` in the same place is marked in
+/// pieces. This is like the semantic cleanup of Neil Fraser's
+/// diff-match-patch, which works on characters and absorbs more.
+fn absorb(old: &[Word], new: &[Word], removed: &mut [bool], added: &mut [bool]) {
+    // Each round absorbs at least one gap, and the first few absorb nearly
+    // all of them.
+    for _ in 0..16 {
+        let ch = changes(removed, added);
+        let size = |c: &(Range<usize>, Range<usize>)| {
+            solid_in(old, c.0.clone()).max(solid_in(new, c.1.clone()))
+        };
+        let mut any = false;
+        for w in ch.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let gap = a.0.end..b.0.start;
+            if !one_line(old, &a.0, &b.0) && !one_line(new, &a.1, &b.1) {
+                continue;
+            }
+            let len = solid_in(old, gap.clone());
+            if len * 2 <= size(a) && len * 2 <= size(b) {
+                removed[gap].fill(true);
+                added[a.1.end..b.1.start].fill(true);
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+}
+
+/// Whether the words from the last of `a` to the first of `b` are all on
+/// one line.
+fn one_line(words: &[Word], a: &Range<usize>, b: &Range<usize>) -> bool {
+    let from = if a.is_empty() { a.end } else { a.end - 1 };
+    let to = if b.is_empty() { b.start } else { b.start + 1 };
+    match words.get(from..to.min(words.len())) {
+        Some([first, rest @ ..]) => rest.iter().all(|w| w.line == first.line),
+        _ => true,
+    }
+}
+
+/// Picks the pairs of lines to show next to each other. Each edge is a
+/// removed and an added line and how many bytes of unchanged words they
+/// share. The edges come in the order of the diff, so neither line goes
+/// down from one edge to the next. Of the pairs that are alike enough,
+/// this picks the ones that share the most in total without crossing.
+fn pick_pairs(edges: &[(usize, usize, usize)]) -> Vec<(usize, usize)> {
+    let mut best: Vec<(usize, Option<usize>)> = Vec::with_capacity(edges.len());
+    // The best total of the edges up to each one, and where it ends.
+    let mut upto: Vec<(usize, Option<usize>)> = Vec::with_capacity(edges.len());
+    for (k, &(i, j, w)) in edges.iter().enumerate() {
+        // The edges just before this one that share a line with it.
+        let mut m = k;
+        while m > 0 && (edges[m - 1].0 == i || edges[m - 1].1 == j) {
+            m -= 1;
+        }
+        let before = m.checked_sub(1).map_or((0, None), |m| upto[m]);
+        best.push((before.0 + w, before.1));
+        let prev = k.checked_sub(1).map_or((0, None), |k| upto[k]);
+        upto.push(if before.0 + w > prev.0 {
+            (before.0 + w, Some(k))
+        } else {
+            prev
+        });
+    }
+    let mut out = Vec::new();
+    let mut at = upto.last().and_then(|u| u.1);
+    while let Some(k) = at {
+        out.push((edges[k].0, edges[k].1));
+        at = best[k].1;
+    }
+    out.reverse();
+    out
+}
+
+/// Diffs the words of the removed lines `dels` and the added lines
+/// `adds`, leaving out spaces and the ends of lines, so that a word that
+/// moved to the next line still matches.
+fn diff_lines(
+    lines: &[DiffLine],
+    dels: Range<usize>,
+    adds: Range<usize>,
+) -> (Vec<Word>, Vec<Word>, Vec<bool>, Vec<bool>) {
+    let (old_texts, old) = words(lines, dels, false);
+    let (new_texts, new) = words(lines, adds, false);
+    let (mut removed, mut added) = diff_words(&old_texts, &new_texts, &old, &new);
+    absorb(&old, &new, &mut removed, &mut added);
+    (old, new, removed, added)
+}
+
+/// Adds the changed words to the marks of their lines, which are indexed
+/// from `base`, and counts their bytes that aren't whitespace.
+fn mark(
+    words: &[Word],
+    changed: &[bool],
+    base: usize,
+    marked: &mut [usize],
+    ranges: &mut [Ranges],
+) {
+    for (t, w) in words.iter().enumerate() {
+        if !changed[t] {
+            continue;
+        }
+        marked[w.line - base] += w.solid;
+        let r = &mut ranges[w.line - base];
+        // Changed words next to each other are one mark, with the spaces
+        // between them.
+        match r.last_mut() {
+            Some(last) if t > 0 && changed[t - 1] && words[t - 1].line == w.line => last.1 = w.end,
+            _ => r.push((w.start, w.end)),
+        }
+    }
+}
+
+/// The lines of each pair of matched words, and how many of their bytes
+/// aren't whitespace, in order.
+fn matches(
+    old: &[Word],
+    new: &[Word],
+    removed: &[bool],
+    added: &[bool],
+) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() && j < new.len() {
+        if removed[i] {
+            i += 1;
+        } else if added[j] {
+            j += 1;
+        } else {
+            out.push((old[i].line, new[j].line, old[i].solid));
+            i += 1;
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Marks the words that changed between the removed lines `dels` and the
+/// added lines `adds`, and pairs those lines up.
+fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<usize>) {
+    let base = dels.start;
+    let run = &lines[base..adds.end];
+    if run.iter().map(|l| l.text.len()).sum::<usize>() > LONG_RUN {
+        return;
+    }
+    // The bytes that aren't whitespace in each line, and in its marks, by
+    // the line's index in the run.
+    let line_solid: Vec<usize> = run.iter().map(|l| solid(&l.text)).collect();
+    let mut marked = vec![0; run.len()];
+    let mut ranges: Vec<Ranges> = vec![Vec::new(); run.len()];
+
+    let (old, new, removed, added) = diff_lines(lines, dels.clone(), adds.clone());
+    mark(&old, &removed, base, &mut marked, &mut ranges);
+    mark(&new, &added, base, &mut marked, &mut ranges);
+
+    let matched = matches(&old, &new, &removed, &added);
+    let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+    for &(a, b, w) in matched.iter().filter(|e| e.2 > 0) {
+        match edges.last_mut() {
+            Some(e) if (e.0, e.1) == (a, b) => e.2 += w,
+            _ => edges.push((a, b, w)),
+        }
+    }
+    // Lines are alike when the words they share make up at least 40% of
+    // them.
+    edges.retain(|&(a, b, w)| w * 2 * 10 >= (line_solid[a - base] + line_solid[b - base]) * 4);
+    for (a, b) in pick_pairs(&edges) {
+        m.partner[a] = Some(b);
+        m.partner[b] = Some(a);
+    }
+
+    // The diff of the whole run can take a pair's words from other
+    // lines. That's right when the text was rewrapped, but sometimes the
+    // same words are in the pair too, and diffing the pair on its own
+    // explains more of it. Whichever marks less wins.
+    let mut alone_marked = vec![0; run.len()];
+    let mut alone: Vec<Ranges> = vec![Vec::new(); run.len()];
+    for k in dels.clone() {
+        let Some(p) = m.partner[k] else {
+            continue;
+        };
+        let (old, new, removed, added) = diff_lines(lines, k..k + 1, p..p + 1);
+        mark(&old, &removed, base, &mut alone_marked, &mut alone);
+        mark(&new, &added, base, &mut alone_marked, &mut alone);
+        let (k, p) = (k - base, p - base);
+        let better = alone_marked[k] + alone_marked[p] < marked[k] + marked[p];
+        for l in [k, p] {
+            if better {
+                marked[l] = alone_marked[l];
+                ranges[l] = std::mem::take(&mut alone[l]);
+            }
+            alone_marked[l] = 0;
+            alone[l].clear();
+        }
+    }
+
+    // When no word changed, the spaces did, as when code was indented.
+    if ranges.iter().all(Vec::is_empty) {
+        let (old_texts, old) = words(lines, dels.clone(), true);
+        let (new_texts, new) = words(lines, adds.clone(), true);
+        let (removed, added) = diff_words(&old_texts, &new_texts, &old, &new);
+        for (words, changed) in [(&old, &removed), (&new, &added)] {
+            for (w, _) in words
+                .iter()
+                .zip(changed)
+                .filter(|(w, c)| **c && w.solid == 0 && !w.eol)
+            {
+                let r = &mut ranges[w.line - base];
+                match r.last_mut() {
+                    Some(last) if last.1 == w.start => last.1 = w.end,
+                    _ => r.push((w.start, w.end)),
+                }
+            }
+        }
+    }
+
+    // Only lines with a partner get marks, since there's nothing to
+    // compare the others with. When most of a pair changed, marking the
+    // words is just noise.
+    for k in dels.start..adds.end {
+        let Some(p) = m.partner[k] else {
+            continue;
+        };
+        let total = line_solid[k - base] + line_solid[p - base];
+        let changed = marked[k - base] + marked[p - base];
+        if total == 0 || changed * 10 > total * 6 {
+            continue;
+        }
+        m.marks[k] = std::mem::take(&mut ranges[k - base]);
+    }
 }
 
 fn tokens(s: &str) -> Vec<&str> {
@@ -74,45 +472,6 @@ fn tokens(s: &str) -> Vec<&str> {
     out
 }
 
-/// Returns emphasized byte ranges for the old and the new line.
-pub fn line_marks(old: &str, new: &str) -> (Ranges, Ranges) {
-    if old.len() > 2000 || new.len() > 2000 {
-        return (Vec::new(), Vec::new());
-    }
-    let a = tokens(old);
-    let b = tokens(new);
-    let mut input: InternedInput<&str> = InternedInput::default();
-    input.update_before(a.iter().copied());
-    input.update_after(b.iter().copied());
-    let diff = Diff::compute(Algorithm::Myers, &input);
-
-    let ranges = |toks: &[&str], changed: &dyn Fn(u32) -> bool| -> (Vec<(usize, usize)>, usize) {
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        let mut pos = 0;
-        let mut changed_bytes = 0;
-        for (i, t) in toks.iter().enumerate() {
-            let end = pos + t.len();
-            if changed(i as u32) {
-                changed_bytes += t.trim().len();
-                match out.last_mut() {
-                    Some(last) if last.1 == pos => last.1 = end,
-                    _ => out.push((pos, end)),
-                }
-            }
-            pos = end;
-        }
-        (out, changed_bytes)
-    };
-    let (ra, ca) = ranges(&a, &|i| diff.is_removed(i));
-    let (rb, cb) = ranges(&b, &|i| diff.is_added(i));
-    let total = old.trim().len() + new.trim().len();
-    // When most of the line changed, highlighting words is just noise.
-    if total == 0 || (ca + cb) * 10 > total * 6 {
-        return (Vec::new(), Vec::new());
-    }
-    (ra, rb)
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -128,29 +487,180 @@ mod tests {
         assert_eq!(tokens("  a"), ["  ", "a"]);
     }
 
+    fn hunk(old: &[&str], new: &[&str]) -> Hunk {
+        let line = |kind, s: &&str| DiffLine::new(kind, s.as_bytes(), None, None);
+        Hunk {
+            old_start: 1,
+            old_len: old.len() as u32,
+            new_start: 1,
+            new_len: new.len() as u32,
+            section: String::new(),
+            lines: (old.iter().map(|s| line(LineKind::Del, s)))
+                .chain(new.iter().map(|s| line(LineKind::Add, s)))
+                .collect(),
+        }
+    }
+
+    /// Each line of the hunk with its marks in brackets.
+    fn shown(old: &[&str], new: &[&str]) -> Vec<String> {
+        let h = hunk(old, new);
+        let m = hunk_marks(&h);
+        (h.lines.iter().enumerate())
+            .map(|(i, l)| {
+                let mut s = String::new();
+                let mut pos = 0;
+                for &(a, b) in m.marks(i) {
+                    s += &l.text[pos..a];
+                    s += "[";
+                    s += &l.text[a..b];
+                    s += "]";
+                    pos = b;
+                }
+                s + &l.text[pos..]
+            })
+            .collect()
+    }
+
+    fn partners(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+        let h = hunk(old, new);
+        let m = hunk_marks(&h);
+        (0..h.lines.len()).map(|i| m.partner(i)).collect()
+    }
+
     #[test]
     fn marks_changed_word() {
-        let (a, b) = line_marks("let x = foo(1);", "let x = bar(1);");
-        assert_eq!(a, [(8, 11)]);
-        assert_eq!(b, [(8, 11)]);
+        assert_eq!(
+            shown(&["let x = foo(1);"], &["let x = bar(1);"]),
+            ["let x = [foo](1);", "let x = [bar](1);"]
+        );
     }
 
     #[test]
     fn no_marks_when_everything_changed() {
-        let (a, b) = line_marks("completely different", "nothing alike here");
-        assert!(a.is_empty() && b.is_empty());
+        assert_eq!(
+            shown(&["completely different"], &["nothing alike here"]),
+            ["completely different", "nothing alike here"]
+        );
     }
 
-    /// What's left of a line after cutting out the marked ranges.
-    fn unmarked(s: &str, marks: &[(usize, usize)]) -> String {
-        let mut out = String::new();
-        let mut pos = 0;
-        for &(a, b) in marks {
-            out.push_str(&s[pos..a]);
-            pos = b;
-        }
-        out.push_str(&s[pos..]);
-        out
+    #[test]
+    fn added_line_doesnt_shift_the_pairs() {
+        let old = ["let x = foo(1);", "let y = 2;"];
+        let new = ["// Explain x.", "let x = bar(1);", "let y = 3;"];
+        assert_eq!(
+            shown(&old, &new),
+            [
+                "let x = [foo](1);",
+                "let y = [2];",
+                "// Explain x.",
+                "let x = [bar](1);",
+                "let y = [3];"
+            ]
+        );
+        assert_eq!(
+            partners(&old, &new),
+            [Some(3), Some(4), None, Some(0), Some(1)]
+        );
+    }
+
+    #[test]
+    fn rewrapped_words_arent_marked() {
+        let old = [
+            "Treat managed undefined",
+            "behavior just as any other kind, meaning",
+            "that no guarantees are given.",
+        ];
+        let new = [
+            "Treat managed undefined behavior",
+            "just as any other kind, meaning that",
+            "no promises are given.",
+        ];
+        assert_eq!(
+            shown(&old, &new),
+            [
+                "Treat managed undefined",
+                "behavior just as any other kind, meaning",
+                "that no [guarantees] are given.",
+                "Treat managed undefined behavior",
+                "just as any other kind, meaning that",
+                "no [promises] are given.",
+            ]
+        );
+        assert_eq!(
+            partners(&old, &new),
+            [Some(3), Some(4), Some(5), Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn rewritten_phrase_is_one_mark() {
+        assert_eq!(
+            shown(
+                &["let total = old value + 1;"],
+                &["let total = new thing + 1;"]
+            ),
+            [
+                "let total = [old value] + 1;",
+                "let total = [new thing] + 1;"
+            ]
+        );
+    }
+
+    #[test]
+    fn indentation_is_marked_when_nothing_else_changed() {
+        assert_eq!(
+            shown(&["  foo();", "  bar();"], &["    foo();", "    bar();"]),
+            ["[  ]foo();", "[  ]bar();", "[    ]foo();", "[    ]bar();"]
+        );
+        assert_eq!(
+            shown(&["  foo(1);"], &["    foo(2);"]),
+            ["  foo([1]);", "    foo([2]);"]
+        );
+    }
+
+    #[test]
+    fn unlike_lines_arent_paired() {
+        assert_eq!(
+            partners(
+                &["alpha beta gamma"],
+                &["one two three", "alpha beta delta"]
+            ),
+            [Some(2), None, Some(0)]
+        );
+    }
+
+    #[test]
+    fn long_runs_are_quick() {
+        // Lines with words in common but in other places, as in a file
+        // that was rewritten.
+        let old: Vec<String> = (0..1000)
+            .map(|i| {
+                format!(
+                    "    let v{i} = call(a{}, b{}, \"text {}\");",
+                    i % 7,
+                    i % 13,
+                    i * 31 % 101
+                )
+            })
+            .collect();
+        let new: Vec<String> = (0..1000)
+            .map(|i| {
+                format!(
+                    "    let v{} = call(b{}, a{}, \"text {}\");",
+                    i * 7 % 1000,
+                    i % 11,
+                    i % 5,
+                    i % 97
+                )
+            })
+            .collect();
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let h = hunk(&old, &new);
+        let t = std::time::Instant::now();
+        hunk_marks(&h);
+        let took = t.elapsed();
+        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
     }
 
     proptest! {
@@ -162,20 +672,33 @@ mod tests {
         }
 
         #[test]
-        fn marks_are_the_difference(old in "[ab_1 .(é]{0,30}", new in "[ab_1 .(é]{0,30}") {
-            let (a, b) = line_marks(&old, &new);
-            for (s, marks) in [(&old, &a), (&new, &b)] {
-                for &(x, y) in marks.iter() {
-                    prop_assert!(x < y && y <= s.len());
-                    prop_assert!(s.is_char_boundary(x) && s.is_char_boundary(y));
+        fn marks_and_pairs_are_sound(
+            old in proptest::collection::vec("[ab_1 .(é]{0,12}", 0..6),
+            new in proptest::collection::vec("[ab_1 .(é]{0,12}", 0..6),
+        ) {
+            let old: Vec<&str> = old.iter().map(String::as_str).collect();
+            let new: Vec<&str> = new.iter().map(String::as_str).collect();
+            let h = hunk(&old, &new);
+            let m = hunk_marks(&h);
+            let mut last = None;
+            for (i, l) in h.lines.iter().enumerate() {
+                let marks = m.marks(i);
+                for &(x, y) in marks {
+                    prop_assert!(x < y && y <= l.text.len());
+                    prop_assert!(l.text.is_char_boundary(x) && l.text.is_char_boundary(y));
                 }
                 // In order, and separated by at least one unmarked byte.
                 prop_assert!(marks.windows(2).all(|w| w[0].1 < w[1].0), "{:?}", marks);
+                if let Some(p) = m.partner(i) {
+                    prop_assert_eq!(m.partner(p), Some(i));
+                    prop_assert_ne!(h.lines[p].kind, l.kind);
+                    // Pairs don't cross.
+                    if l.kind == LineKind::Del {
+                        prop_assert!(last.is_none_or(|q| q < p));
+                        last = Some(p);
+                    }
+                }
             }
-            if !a.is_empty() || !b.is_empty() {
-                prop_assert_eq!(unmarked(&old, &a), unmarked(&new, &b));
-            }
-            prop_assert_eq!(line_marks(&old, &old), (Vec::new(), Vec::new()));
         }
     }
 }

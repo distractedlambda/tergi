@@ -790,9 +790,11 @@ impl Detail {
                 });
                 continue;
             }
-            self.marks
+            let marks = self
+                .marks
                 .entry((sec, fi))
-                .or_insert_with(|| Arc::new(f.hunks.iter().map(hunk_marks).collect()));
+                .or_insert_with(|| Arc::new(f.hunks.iter().map(hunk_marks).collect()))
+                .clone();
             let view = self
                 .views
                 .get(&(sec, fi))
@@ -818,7 +820,8 @@ impl Detail {
                 });
                 let kind = |s: Shown| view.line(&f.hunks, s).map_or(LineKind::Context, |l| l.kind);
                 if split {
-                    push_split_rows(&mut self.rows, sec, fi, hunk, &g.lines, kind);
+                    let partner = |h: usize, l: usize| marks.get(h).and_then(|m| m.partner(l));
+                    push_split_rows(&mut self.rows, sec, fi, hunk, &g.lines, kind, partner);
                 } else {
                     self.rows.extend(g.lines.iter().map(|&s| match s {
                         Shown::Diff(h, line) => Row::Line {
@@ -1268,6 +1271,7 @@ fn push_split_rows(
     hunk: usize,
     lines: &[Shown],
     kind: impl Fn(Shown) -> LineKind,
+    partner: impl Fn(usize, usize) -> Option<usize>,
 ) {
     let mut i = 0;
     while i < lines.len() {
@@ -1312,14 +1316,36 @@ fn push_split_rows(
         if dels.is_empty() && adds.is_empty() {
             i += 1;
         }
-        for k in 0..dels.len().max(adds.len()) {
-            rows.push(Row::Split {
-                sec,
-                file,
-                hunk: h,
-                left: dels.get(k).copied(),
-                right: adds.get(k).copied(),
+        // A removed line goes next to the added line it was changed into,
+        // as the word marks paired them. The lines between those pairs go
+        // next to each other in order.
+        let (mut a, mut b) = (0, 0);
+        while a < dels.len() || b < adds.len() {
+            let pair = (a..dels.len()).find_map(|x| {
+                let p = partner(h, dels[x])?;
+                Some((x, b + adds[b..].binary_search(&p).ok()?))
             });
+            let (x, y) = pair.unwrap_or((dels.len(), adds.len()));
+            for k in 0..(x - a).max(y - b) {
+                rows.push(Row::Split {
+                    sec,
+                    file,
+                    hunk: h,
+                    left: dels[a..x].get(k).copied(),
+                    right: adds[b..y].get(k).copied(),
+                });
+            }
+            (a, b) = (x, y);
+            if pair.is_some() {
+                rows.push(Row::Split {
+                    sec,
+                    file,
+                    hunk: h,
+                    left: Some(dels[x]),
+                    right: Some(adds[y]),
+                });
+                (a, b) = (x + 1, y + 1);
+            }
         }
     }
 }
@@ -1366,6 +1392,44 @@ mod tests {
         fn files(&self, sec: Section) -> &[Arc<FileDiff>] {
             section_files(self.workdir.as_ref(), self.commit.as_deref(), sec)
         }
+    }
+
+    #[test]
+    fn split_rows_put_partners_side_by_side() {
+        // Lines 0 and 1 were removed, and 2 to 4 added. 0 became 3 and 1
+        // became 4, so 2 is on its own.
+        let kinds = [
+            LineKind::Del,
+            LineKind::Del,
+            LineKind::Add,
+            LineKind::Add,
+            LineKind::Add,
+            LineKind::Context,
+        ];
+        let lines: Vec<Shown> = (0..kinds.len()).map(|l| Shown::Diff(0, l)).collect();
+        let kind = |s: Shown| match s {
+            Shown::Diff(_, l) => kinds[l],
+            Shown::Extra(_) => LineKind::Context,
+        };
+        let partners = [Some(3), Some(4), None, Some(0), Some(1), None];
+        let mut rows = Vec::new();
+        let sec = Section::WORKDIR[0];
+        push_split_rows(&mut rows, sec, 0, 0, &lines, kind, |_, l| partners[l]);
+        let sides: Vec<_> = (rows.iter())
+            .map(|r| match *r {
+                Row::Split { left, right, .. } => (left, right),
+                _ => panic!("{r:?}"),
+            })
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                (None, Some(2)),
+                (Some(0), Some(3)),
+                (Some(1), Some(4)),
+                (Some(5), Some(5))
+            ]
+        );
     }
 
     fn hunk() -> impl Strategy<Value = Hunk> {

@@ -1270,8 +1270,8 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .marks
                     .get(&(*sec, *file))
                     .and_then(|m| m.get(*hunk))
-                    .and_then(|m| m.get(*line));
-                cx.unified(buf, y, i, l, spans, marks.map(Vec::as_slice));
+                    .map(|m| m.marks(*line));
+                cx.unified(buf, y, i, l, spans, marks);
             }
             Row::Extra {
                 sec, file, line, ..
@@ -1322,8 +1322,8 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 for (side, idx) in [(0u16, left), (1u16, right)] {
                     let l = idx.and_then(|li| h.lines.get(li));
                     let spans = idx.and_then(|li| hl.and_then(|v| v.get(li)));
-                    let mk = idx.and_then(|li| marks.and_then(|m| m.get(li)));
-                    cx.half(buf, y, i, side, l, spans, mk.map(Vec::as_slice));
+                    let mk = idx.and_then(|li| marks.map(|m| m.marks(li)));
+                    cx.half(buf, y, i, side, l, spans, mk);
                 }
                 cx.divider(buf, y);
             }
