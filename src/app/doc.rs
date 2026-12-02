@@ -2024,8 +2024,10 @@ mod tests {
             d.cursor = at.index(d.rows.len());
             let old = by_path(&d.rows[d.cursor], &before);
             let after = data(&case, true);
-            if let Some(c) = &after.commit {
-                d.set_commit(c.clone());
+            // As the app does when either reloads.
+            match &after.commit {
+                Some(c) => d.set_commit(c.clone()),
+                None => d.reset_for_reload(),
             }
             rebuild(&mut d, &after, case.split);
             check_rows(&d, &after, case.split)?;
