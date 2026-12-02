@@ -154,10 +154,27 @@ This is the patch for staging only `-b` and `+B`:
 @@ -1,4 +1,4 @@
  a
 -b
- c
 +B
+ c
  d
 ```
+
+Git's diff puts every removed line of a run before every added one. In
+that order, this patch would put ` c` before `+B` and stage `c` before
+`B`, although `B` took the place of `b`. A patch has to keep the lines
+of each side in order, but it can mix the two sides however it likes,
+and that decides where the picked lines land among the ones that become
+context. So when both lines of a row of the side-by-side view are
+picked, `line_order` puts them next to each other in the patch, and the
+added line takes the place of the removed one. A removed line shares a
+row with the added line that the word marks pair it with (see "Word
+marks" in `diffs.md`), and between those pairs, the other lines of the
+run share rows in order. Here `b` goes with `B`, and `c` with `C`.
+
+The other lines of the run keep git's order. An added line whose row
+partner stays has no line to take the place of, so it goes after the
+removed lines around it, as the unified view shows it. Staging only `+B`
+and `+C` gives `a`, `b`, `c`, `B`, `C`, `d`.
 
 `build_patch` then writes new hunk headers. On the side the patch applies
 to, a hunk starts where the original hunk did. On the other side, it
@@ -317,12 +334,14 @@ puts the cursor back on the same file and hunk by path (see
   few small diffs with context sizes from 0 up.
 - `tests/patch_props.rs` makes random files and random edits, picks
   random lines, applies them with `apply_lines`, and checks the index or
-  working tree against a small model. The model also says when a
-  selection should be refused. A second test, `staging_in_steps`, runs a
-  random sequence of steps on several files that can have staged and
-  unstaged changes at once. Each step stages, unstages or discards a
-  section, a file, a hunk or some lines through the functions in
-  `ops.rs`. After each step it checks HEAD, the index and the working
+  working tree against a small model. The model works out the rows of
+  the side-by-side view from the word pairs in its own way, puts the
+  lines of each row that is picked whole next to each other, and also
+  says when a selection should be refused. A second test,
+  `staging_in_steps`, runs a random sequence of steps on several files
+  that can have staged and unstaged changes at once. Each step stages,
+  unstages or discards a section, a file, a hunk or some lines through
+  the functions in `ops.rs`. After each step it checks HEAD, the index and the working
   tree against the model, and checks what `Workdir::load` lists. Run
   them with `PROPTEST_CASES=5000` after changing `patch.rs`, `ops.rs` or
   `workdir.rs`. Their saved failures are in

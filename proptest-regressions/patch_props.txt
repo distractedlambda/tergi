@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c0f7018034ca7d0a11f561fcd9f5f5a57bcc8f059f1f7392a7ca91d1dcae8a68 # shrinks to case = Case { old: File { lines: ["", "c", "b", "b", "d", "a"], eol: false }, new: File { lines: ["a", "", "c", "c", "d", "a"], eol: false }, exists: Both, mode: Unstage, context: 0, mask: [false, false, true], settings: Settings([]) }
+cc 4c1a98006f5c2a413ba645ee147853887cb0dec3f6b80c081379bb26543ee7af # shrinks to case = Case { old: File { lines: ["a", "a", "x y", "a", "a", "a", "a", "a", "a", "a", "a", "x y"], eol: false }, new: File { lines: ["a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "a", "x y"], eol: true }, exists: Both, mode: Unstage, context: 0, mask: [false, true, false, false, true], settings: Settings([]) }
+cc 0b5bb10c1a2bb4524db83fea8a28d2319f827bf6365f50c02b1f0ca11ae30e69 # shrinks to case = Case { old: File { lines: ["a", "a", "a", "b", "a", "a", "a", "a"], eol: false }, new: File { lines: ["a", "a", "b", "b", "a", "a", "b"], eol: true }, exists: Both, mode: Stage, context: 0, mask: [false, false, false, false, true], settings: Settings([]) }

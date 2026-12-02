@@ -7,10 +7,18 @@
 //! in reverse (unstaging or discarding), the target is the "new" side of the
 //! diff, so the rule flips: an unselected `+` line becomes context and an
 //! unselected `-` line is left out.
+//!
+//! Git's diff puts every removed line of a run before every added one. When
+//! a removed line and the added line next to it in the side-by-side view
+//! are both picked, the added one took the place of the removed one, so
+//! they go into the patch together (see `line_order`).
+
+use std::ops::Range;
 
 use anyhow::{Result, bail};
 
-use super::diff::{FileDiff, LineKind};
+use super::diff::{FileDiff, Hunk, LineKind};
+use super::words::{Marks, hunk_marks};
 
 /// Build a patch containing only the selected lines of `file`.
 ///
@@ -44,7 +52,8 @@ pub fn build_patch(
     for (hi, h) in file.hunks.iter().enumerate() {
         let mut body: Vec<(u8, &[u8], bool)> = Vec::new();
         let mut any = false;
-        for (li, line) in h.lines.iter().enumerate() {
+        for li in line_order(h, &|li| selected(hi, li)) {
+            let line = &h.lines[li];
             let sel = line.kind != LineKind::Context && selected(hi, li);
             any |= sel;
             let tag = match (line.kind, sel, reverse) {
@@ -107,6 +116,96 @@ pub fn build_patch(
         }
     }
     Ok(Some(out))
+}
+
+/// The order to write the lines of `h` in, as indexes into its lines.
+///
+/// A patch keeps the lines of each side in order, but it can mix the two
+/// sides however it likes, and that decides where the picked lines of a run
+/// land among the ones that become context. Git's diff puts every removed
+/// line of a run before every added one. Take a run that changes `b` and
+/// `c` into `B` and `C`. Staging only `b` and `B` in that order gives ` c`
+/// before `+B`, and so `c` before `B`, although `B` took the place of `b`.
+///
+/// So a removed and an added line that share a row of the side-by-side
+/// view, and are both picked, go into the patch next to each other, and
+/// the lines of the run between those rows keep git's order.
+/// `selected(line)` says whether a line is picked. When all or none of a
+/// run is, the order makes no difference, and the run keeps git's.
+fn line_order(h: &Hunk, selected: &dyn Fn(usize) -> bool) -> Vec<usize> {
+    let lines = &h.lines;
+    let mut order = Vec::with_capacity(lines.len());
+    let mut marks: Option<Marks> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].kind != LineKind::Del {
+            order.push(i);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < lines.len() && lines[i].kind == LineKind::Del {
+            i += 1;
+        }
+        let mid = i;
+        while i < lines.len() && lines[i].kind == LineKind::Add {
+            i += 1;
+        }
+        let picked = (start..i).filter(|&k| selected(k)).count();
+        if mid == i || picked == 0 || picked == i - start {
+            order.extend(start..i);
+            continue;
+        }
+        let marks = marks.get_or_insert_with(|| hunk_marks(h));
+        // The removed and added lines from `d` and `a` on aren't in the
+        // order yet.
+        let (mut d, mut a) = (start, mid);
+        for (p, q) in rows(marks, start..mid, mid..i) {
+            if let (Some(p), Some(q)) = (p, q)
+                && selected(p)
+                && selected(q)
+            {
+                order.extend((d..p).chain(a..q));
+                order.extend([p, q]);
+                (d, a) = (p + 1, q + 1);
+            }
+        }
+        order.extend((d..mid).chain(a..i));
+    }
+    order
+}
+
+/// The rows that the side-by-side view puts the removed lines `dels` and
+/// the added lines `adds` of a run in, as `push_rows` in `src/app/doc.rs`
+/// does. A removed line shares a row with the added line that the word
+/// marks pair it with. Between those pairs, the other lines share rows in
+/// order.
+fn rows(
+    marks: &Marks,
+    dels: Range<usize>,
+    adds: Range<usize>,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut out = Vec::new();
+    let gap = |out: &mut Vec<_>, dels: Range<usize>, adds: Range<usize>| {
+        for k in 0..dels.len().max(adds.len()) {
+            let line = |r: &Range<usize>| (k < r.len()).then_some(r.start + k);
+            out.push((line(&dels), line(&adds)));
+        }
+    };
+    let (mut d, mut a) = (dels.start, adds.start);
+    for p in dels.clone() {
+        // Pairs never cross, so a partner comes after the added lines of
+        // the rows before it.
+        if let Some(q) = marks.partner(p)
+            && (a..adds.end).contains(&q)
+        {
+            gap(&mut out, d..p, a..q);
+            out.push((Some(p), Some(q)));
+            (d, a) = (p + 1, q + 1);
+        }
+    }
+    gap(&mut out, d..dels.end, a..adds.end);
+    out
 }
 
 /// The number of the first line a hunk covers. For an empty range, a hunk
@@ -244,8 +343,93 @@ index 1111111..2222222 100644
             .unwrap();
         assert_eq!(
             String::from_utf8(p).unwrap(),
-            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n a\n-b\n c\n+B\n d\n"
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n"
         );
+    }
+
+    /// The lines that the one hunk of `patch` leaves in the file: its
+    /// context and the lines it adds, or in reverse, the ones it removes.
+    fn apply(patch: &[u8], reverse: bool) -> Vec<String> {
+        let text = String::from_utf8(patch.to_vec()).unwrap();
+        let body = text.split_once("@@\n").unwrap().1;
+        let keep = if reverse { '-' } else { '+' };
+        body.lines()
+            .filter(|l| l.starts_with(' ') || l.starts_with(keep))
+            .map(|l| l[1..].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn picking_one_row_keeps_the_order() {
+        let diff = "\
+diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1,4 +1,4 @@
+ 1
+-2
+-3
++TWO
++THREE
+ 4
+";
+        let f = &parse_unified(diff, DEFAULT_LINE_LIMIT)[0];
+        // Staging `2` and `TWO`, then discarding `3` and `THREE`.
+        let p = build_patch(f, &|_, l| l == 1 || l == 3, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&p, false), ["1", "TWO", "3", "4"]);
+        let p = build_patch(f, &|_, l| l == 2 || l == 4, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&p, true), ["1", "TWO", "3", "4"]);
+        // Lines whose rows aren't picked whole keep git's order. Here
+        // `TWO` has no line to take the place of, and `THREE` takes the
+        // place of `3`.
+        let p = build_patch(f, &|_, l| l == 3, false).unwrap().unwrap();
+        assert_eq!(apply(&p, false), ["1", "2", "3", "TWO", "4"]);
+        let p = build_patch(f, &|_, l| l == 2, true).unwrap().unwrap();
+        assert_eq!(apply(&p, true), ["1", "3", "TWO", "THREE", "4"]);
+        let p = build_patch(f, &|_, l| (2..=4).contains(&l), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&p, false), ["1", "2", "TWO", "THREE", "4"]);
+    }
+
+    #[test]
+    fn rows_follow_the_word_pairs() {
+        // The word marks pair `alpha beta` with `alpha beta!`, so `new`
+        // gets a row of its own before them, and doesn't share one with
+        // `alpha beta`.
+        let diff = "\
+diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1,4 +1,5 @@
+ a
+-alpha beta
+-gamma delta
++new
++alpha beta!
++gamma delta!
+ b
+";
+        let f = &parse_unified(diff, DEFAULT_LINE_LIMIT)[0];
+        let p = build_patch(f, &|_, l| l == 1 || l == 4, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            apply(&p, true),
+            ["a", "new", "alpha beta", "gamma delta!", "b"]
+        );
+        let p = build_patch(f, &|_, l| l == 2 || l == 5, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&p, false), ["a", "alpha beta", "gamma delta!", "b"]);
+        let p = build_patch(f, &|_, l| l == 1 || l == 4, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&p, false), ["a", "alpha beta!", "gamma delta", "b"]);
     }
 
     #[test]

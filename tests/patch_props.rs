@@ -16,7 +16,7 @@
 
 use crate::common;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,9 +27,10 @@ use common::settings::{Settings, settings};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use tergi::git::commit::FileTexts;
-use tergi::git::diff::{FileDiff, LineKind};
+use tergi::git::diff::{FileDiff, Hunk, LineKind};
 use tergi::git::ops::{self, ApplyMode, apply_lines};
 use tergi::git::patch::build_patch;
+use tergi::git::words::hunk_marks;
 use tergi::git::workdir::Workdir;
 
 const PATH: &str = "f.txt";
@@ -155,6 +156,10 @@ fn case() -> impl Strategy<Value = Case> {
 /// lines move it towards the new side. Applying in reverse, it's the other
 /// way around.
 ///
+/// When the selection picks both lines of a row of the side-by-side view,
+/// the added line takes the place of the removed one. The other lines of a
+/// run keep git's order (see `patch_order`).
+///
 /// Returns `None` if the result would need a line without a trailing newline
 /// somewhere other than at the end. That happens when the selection splits a
 /// change to the last line, and `build_patch` must refuse it.
@@ -176,7 +181,8 @@ fn expected(
         let first = if len == 0 { start } else { start - 1 } as usize;
         out.extend_from_slice(&base[pos..first]);
         pos = first;
-        for (li, l) in h.lines.iter().enumerate() {
+        for li in patch_order(h, hi, selected) {
+            let l = &h.lines[li];
             let sel = l.kind != LineKind::Context && selected.contains(&(hi, li));
             let on_base = match l.kind {
                 LineKind::Context => true,
@@ -199,6 +205,70 @@ fn expected(
         return None;
     }
     Some(out)
+}
+
+/// The order of the lines of hunk `hi` in a patch. A removed and an added
+/// line that share a row of the side-by-side view, and are both selected,
+/// are next to each other. Between those rows, the lines of a run keep
+/// git's order, the removed ones first.
+///
+/// A removed line shares a row with the added line that the word marks
+/// pair it with. Between those pairs, the other removed and added lines of
+/// a run share rows in order. Each changed line gets the key of its row:
+/// the run it is in (by its first line), how many pairs on its side of the
+/// run come before it or end with it, whether it's in a gap after those
+/// pairs, and its place in that gap. The keys sort into the order of the
+/// rows. Then each line gets a second key: its run, how many rows that are
+/// selected whole come before its row, whether its row is one of them, its
+/// side and where it is in the hunk.
+fn patch_order(h: &Hunk, hi: usize, selected: &HashSet<(usize, usize)>) -> Vec<usize> {
+    let marks = hunk_marks(h);
+    let mut rows: BTreeMap<(usize, usize, usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut context = Vec::new();
+    let (mut run, mut pairs, mut gap) = (0, [0; 2], [0; 2]);
+    for (li, l) in h.lines.iter().enumerate() {
+        let side = match l.kind {
+            LineKind::Context => {
+                context.push(li);
+                continue;
+            }
+            LineKind::Del => 0,
+            LineKind::Add => 1,
+        };
+        let prev = li.checked_sub(1).map(|k| h.lines[k].kind);
+        if prev.is_none_or(|k| k == LineKind::Context || (k == LineKind::Add && side == 0)) {
+            (run, pairs, gap) = (li, [0; 2], [0; 2]);
+        }
+        let row = if marks.partner(li).is_some() {
+            pairs[side] += 1;
+            gap[side] = 0;
+            (run, pairs[side], 0, 0)
+        } else {
+            gap[side] += 1;
+            (run, pairs[side], 1, gap[side])
+        };
+        rows.entry(row).or_default().push(li);
+    }
+    // Run, rows selected whole before it, whether it's in one, side, line.
+    type Key = (usize, usize, bool, usize, usize);
+    let mut keyed: Vec<(Key, usize)> = context
+        .into_iter()
+        .map(|li| ((li, 0, false, 0, 0), li))
+        .collect();
+    let (mut run, mut seg) = (usize::MAX, 0);
+    for (row, lines) in rows {
+        if row.0 != run {
+            (run, seg) = (row.0, 0);
+        }
+        let whole = lines.len() == 2 && lines.iter().all(|&li| selected.contains(&(hi, li)));
+        for li in lines {
+            let side = usize::from(h.lines[li].kind == LineKind::Add);
+            keyed.push(((run, seg, whole, side, li), li));
+        }
+        seg += usize::from(whole);
+    }
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, li)| li).collect()
 }
 
 fn git_bytes(s: &Scratch, args: &[&str]) -> Option<Vec<u8>> {
