@@ -3531,3 +3531,77 @@ fn pushes_a_branch_without_an_upstream_where_git_push_would() {
         "lima/other\n"
     );
 }
+
+#[test]
+fn reverts_a_hunk_and_lines_of_a_commit() {
+    let s = Scratch::new();
+    let base: String = (1..=30).map(|i| format!("{i}\n")).collect();
+    s.write("f.txt", &base);
+    s.commit_all("init");
+    let changed = base
+        .replace("\n2\n", "\ntwo\n")
+        .replace("\n25\n", "\n25\nnew\n");
+    s.write("f.txt", &changed);
+    s.commit_all("change");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('3'));
+
+    // The second hunk, from its header.
+    let at = ui
+        .app
+        .detail
+        .rows
+        .iter()
+        .position(|r| {
+            matches!(
+                r,
+                Row::Hunk {
+                    sec: Section::Commit,
+                    hunk: 1,
+                    ..
+                }
+            )
+        })
+        .expect("the second hunk");
+    ui.app.detail_move_to(at, false);
+    ui.key(KeyCode::Char('.'));
+    assert!(ui.screen().contains("Revert hunk"), "{}", ui.screen());
+    ui.key(KeyCode::Char('V'));
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.read("f.txt"), changed.replace("\nnew\n", "\n"));
+    // Only the working tree changes.
+    assert_eq!(s.index("f.txt"), changed);
+
+    // The lines of the first hunk, selected with v.
+    let files = ui.app.section_files(Section::Commit).to_vec();
+    let has = |hunk: usize, l: Option<usize>, text: &str| {
+        l.is_some_and(|l| files[0].hunks[hunk].lines[l].text == text)
+    };
+    let at = ui
+        .app
+        .detail
+        .rows
+        .iter()
+        .position(|r| match *r {
+            Row::Line { hunk, line, .. } => has(hunk, Some(line), "2"),
+            Row::Split {
+                hunk, left, right, ..
+            } => has(hunk, left, "2") || has(hunk, right, "2"),
+            _ => false,
+        })
+        .expect("the removed line");
+    ui.app.detail_move_to(at, false);
+    ui.key(KeyCode::Char('v'));
+    if !matches!(ui.app.detail.rows[at], Row::Split { .. }) {
+        ui.key(KeyCode::Char('j'));
+    }
+    ui.key(KeyCode::Char('.'));
+    assert!(ui.screen().contains("Revert lines"), "{}", ui.screen());
+    ui.key(KeyCode::Char('V'));
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.read("f.txt"), base);
+}

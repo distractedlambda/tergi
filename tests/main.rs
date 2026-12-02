@@ -22,6 +22,7 @@ mod rebase;
 mod rebase_props;
 mod rebase_stop_props;
 mod refs_props;
+mod revert;
 mod staging;
 mod stash_file_props;
 mod stash_props;

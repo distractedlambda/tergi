@@ -906,16 +906,13 @@ impl App {
                 let row = self.detail.rows.get(i).cloned();
                 match row {
                     Some(Row::Line { .. } | Row::Split { .. } | Row::Extra { .. }) => {
-                        let staging = self.detail.source == Source::Workdir;
                         if shift && self.detail.anchor.is_some() {
                             self.detail.cursor = i;
                         } else {
                             self.detail.cursor = i;
-                            self.detail.anchor = if staging { Some(i) } else { None };
+                            self.detail.anchor = Some(i);
                         }
-                        if staging {
-                            self.drag = Some(Drag::DiffSelect);
-                        }
+                        self.drag = Some(Drag::DiffSelect);
                     }
                     Some(
                         Row::File { .. } | Row::Section(_) | Row::Notice { .. } | Row::Meta(_),

@@ -333,7 +333,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
             prop_assert_eq!(index(&s), want, "patch:\n{}", patch);
             prop_assert_eq!(worktree(&s), worktree_before);
         }
-        ApplyMode::Discard => {
+        ApplyMode::Discard | ApplyMode::Revert => {
             prop_assert_eq!(worktree(&s), want, "patch:\n{}", patch);
             prop_assert_eq!(index(&s), index_before);
         }
@@ -731,6 +731,7 @@ fn run_step(
                     ops::delete_untracked(git, &paths).await
                 }
                 (ApplyMode::Discard, _) => ops::discard_paths(git, &paths).await,
+                (ApplyMode::Revert, _) => unreachable!("steps never revert"),
             }
         });
         prop_assert!(result.is_ok(), "{:?} failed: {:?}", step, result);
@@ -740,6 +741,7 @@ fn run_step(
                 ApplyMode::Stage => v.index = v.work.clone(),
                 ApplyMode::Unstage => v.index = v.head.clone(),
                 ApplyMode::Discard => v.work = v.index.clone(),
+                ApplyMode::Revert => unreachable!("steps never revert"),
             }
         }
         return Ok(());
@@ -782,7 +784,7 @@ fn run_step(
     let v = &mut model[index_of(path_of(diff))];
     let target = match mode {
         ApplyMode::Stage | ApplyMode::Unstage => &mut v.index,
-        ApplyMode::Discard => &mut v.work,
+        ApplyMode::Discard | ApplyMode::Revert => &mut v.work,
     };
     let reverse = mode != ApplyMode::Stage;
     let base = split(target.as_deref().unwrap_or(""));

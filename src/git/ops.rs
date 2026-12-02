@@ -33,9 +33,13 @@ pub enum ApplyMode {
     Unstage,
     /// Remove an unstaged diff from the working tree.
     Discard,
+    /// Take a commit's diff back out of the working tree. The working
+    /// tree needn't be at that commit, as long as the lines around each
+    /// change are still there.
+    Revert,
 }
 
-/// Stage, unstage or discard the selected lines of `file`.
+/// Stage, unstage, discard or revert the selected lines of `file`.
 pub async fn apply_lines(
     git: &Git,
     file: &FileDiff,
@@ -43,6 +47,19 @@ pub async fn apply_lines(
     selected: &(dyn Fn(usize, usize) -> bool + Sync),
 ) -> Result<()> {
     let reverse = mode != ApplyMode::Stage;
+    // A commit's diff can rename or copy a file. Reverting its lines
+    // changes the file where it is now, and doesn't move it back.
+    let renamed;
+    let file = match (&file.old_path, &file.new_path) {
+        (Some(old), Some(new)) if mode == ApplyMode::Revert && old != new => {
+            renamed = FileDiff {
+                old_path: Some(new.clone()),
+                ..file.clone()
+            };
+            &renamed
+        }
+        _ => file,
+    };
     let Some(patch) = build_patch(file, selected, reverse)? else {
         bail!("No changed lines are selected.");
     };
@@ -65,7 +82,7 @@ pub async fn apply_lines(
     match mode {
         ApplyMode::Stage => args.push("--cached"),
         ApplyMode::Unstage => args.extend(["--cached", "--reverse"]),
-        ApplyMode::Discard => args.push("--reverse"),
+        ApplyMode::Discard | ApplyMode::Revert => args.push("--reverse"),
     }
     args.push("-");
     git.run_opts(

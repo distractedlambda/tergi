@@ -13,8 +13,9 @@ with the known gaps.
   the history, and laying out the commit graph.
 - [diffs.md](diffs.md): commit and working directory diffs, the rows of
   the detail pane, word marks and syntax highlighting.
-- [staging.md](staging.md): loading the working directory, and staging,
-  unstaging and discarding files, hunks and lines.
+- [staging.md](staging.md): loading the working directory, staging,
+  unstaging and discarding files, hunks and lines, and reverting them
+  from commits.
 - [rewriting-history.md](rewriting-history.md): rewording, squashing,
   reordering and the rebase planner.
 - [commands-and-input.md](commands-and-input.md): commands and actions,

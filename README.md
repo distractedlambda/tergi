@@ -73,7 +73,8 @@ Skip and Abort buttons.
   one you click.
 - Right-click anything for a menu of what you can do with it.
 - Drag over diff lines to select them, then right-click them to stage,
-  unstage or discard them.
+  unstage or discard them, or to revert them when they are part of a
+  commit.
 - Drag a hunk's header up to show more lines above it, or down to hide
   them. The thin bar under each hunk does the same for the lines below
   it. A hunk that grows into the next one joins it.
@@ -154,6 +155,20 @@ In the working directory:
 | `.d` | Discard (asks first) |
 | `.S` | Stash the file, with its staged and unstaged changes |
 | `.o` | Open the file in your editor |
+
+In a commit, a stash or a comparison of two commits:
+
+| Key | What it does |
+| --- | --- |
+| `.V` | Revert the file, hunk or selected lines in the working directory |
+| `.o` | Open the file in your editor |
+
+Reverting takes the changes back out of the files in the working
+directory, and leaves them unstaged so you can look them over. The
+commit needn't be the latest one. It works as long as the lines around
+each change are still there, even if they have moved. If they aren't,
+nothing changes, and you see git's error. A file that the commit
+renamed stays where it is now.
 
 ### The git menu
 

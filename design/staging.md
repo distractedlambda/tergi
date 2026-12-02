@@ -1,7 +1,9 @@
 # Staging
 
 The working directory view lets you stage, unstage and discard whole
-sections, files, hunks or single lines, and stash single files. This
+sections, files, hunks or single lines, and stash single files. The
+diff of a commit lets you revert its files, hunks or lines in the
+working tree. This
 document explains how tergi loads the working directory, how it turns a
 selection into something git can apply, and the edge cases that shaped
 the code.
@@ -237,6 +239,34 @@ side has an entry, it checks out that side and stages it. If it doesn't,
 that side deleted the file, so taking it means `git rm`. "Mark as
 resolved" stages the file as it is.
 
+## Reverting changes from a commit
+
+The pane can revert the changes of a commit, a stash or a comparison
+in the working tree, one file, hunk or line selection at a time. `.V`
+in the detail pane does this. It isn't `git revert`, which reverts whole
+commits and commits the result. `revert_at_cursor` in `src/app/cmd.rs`
+turns the selection into `Cmd::RevertChanges`, which holds the commit's
+`FileDiff` and the lines, so it works like a `Unit` that waits in a
+menu. A file becomes all of its changed lines. Submodules aren't
+offered, because `git apply` leaves them alone in the working tree.
+
+The patch is the one discarding would build, applied to the working
+tree in reverse (`ApplyMode::Revert`). It goes to the working tree only,
+and the result shows up as unstaged changes. The working tree needn't
+match the commit. `git apply` finds each hunk by its context lines, at
+another line number if it has to, so later commits that moved the lines
+don't matter. If the lines around a change, or the change itself, are
+different now, git refuses the whole patch and the file stays as it was.
+
+A commit's diff can rename or copy a file, unlike the working
+directory diffs. A patch with two paths would move the file back, or
+patch the file it was copied from. So `apply_lines` gives the patch the
+new path on both sides, and the file changes where it is now. The other
+rules are those of `build_patch`: reverting every line of a file that
+the commit added deletes it, reverting lines of a file that the commit
+deleted creates it with those lines, and a change of mode is only
+reverted with all of the file's lines.
+
 ## Stashing one file
 
 `.S` stashes the file the cursor is in, staged and unstaged changes
@@ -321,6 +351,11 @@ puts the cursor back on the same file and hunk by path (see
   stashes one of them. It checks that the other files are left alone,
   that the stash commits hold only that file, and that popping the
   stash puts it back on disk.
+- `tests/revert.rs` reverts hunks and lines of commits that later
+  commits and unstaged changes built on, of a renamed file, and of
+  added and deleted files, and checks that git refuses lines that
+  changed since. `reverts_a_hunk_and_lines_of_a_commit` in
+  `tests/ui.rs` does it with the keys.
 - `tests/ui.rs` checks that a file or hunk waiting in the discard dialog
   stays the same one after a reload, and that discarding a section
   spares files that show up later.
@@ -342,3 +377,8 @@ puts the cursor back on the same file and hunk by path (see
   has the same problem.
 - Conflicted files show their whole text as added lines. There is no
   three-way view, and you can't stage parts of them.
+- Reverting never moves or deletes a file that the commit renamed or
+  copied. Reverting all the lines of a copy leaves a file with the
+  text of the one it was copied from.
+- Reverting needs the context lines to match exactly. There is no
+  three-way merge, as `git revert` has, for lines that changed since.

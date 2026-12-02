@@ -176,6 +176,15 @@ pub enum Cmd {
     Stage(Unit),
     Unstage(Unit),
     Discard(Unit),
+    /// Take changed lines of the diff that the pane shows for a commit, a
+    /// stash or a comparison back out of the working tree. The lines are
+    /// sorted `(hunk, line)` indexes into `file`, and `noun` names what
+    /// they are.
+    RevertChanges {
+        file: Arc<FileDiff>,
+        lines: Vec<(usize, usize)>,
+        noun: &'static str,
+    },
     StageAll,
     UnstageAll,
     Commit,
@@ -1267,6 +1276,7 @@ impl App {
             }
             Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } => {
                 let mut v = Vec::new();
+                v.extend(self.revert_at_cursor());
                 if let Some(id) = source.commit_id() {
                     v.push(act(
                         Some(Key::ch('y')),
@@ -1285,11 +1295,57 @@ impl App {
                         Cmd::OpenInEditor(f.path().to_owned()),
                     ));
                 }
+                if depth != Depth::Files {
+                    v.push(
+                        act(Some(Key::ch('v')), "Select lines", Cmd::StartSelect)
+                            .hint()
+                            .direct(),
+                    );
+                }
                 v.extend(nav);
                 v
             }
             Source::None => nav,
         }
+    }
+
+    /// The action that reverts the file, hunk or lines at the cursor of a
+    /// commit's diff, if there are changed lines there that can be
+    /// reverted.
+    fn revert_at_cursor(&self) -> Option<ActionDef> {
+        let unit = self.detail.unit_at_cursor(|s| self.section_files(s))?;
+        let (file, mut lines, noun) = match unit {
+            Unit::File(sec, _) => {
+                let (_, fi) = self.detail.rows.get(self.detail.cursor)?.file()?;
+                let f = self.section_files(sec).get(fi)?.clone();
+                let lines = all_changed_lines(&f, 0..f.hunks.len());
+                (f, lines, "file")
+            }
+            Unit::Hunk(_, f, hunks) => {
+                let lines = all_changed_lines(&f, hunks);
+                (f, lines, "hunk")
+            }
+            Unit::Lines(_, f, lines) => {
+                let noun = if lines.len() == 1 { "line" } else { "lines" };
+                (f, lines, noun)
+            }
+            Unit::Section(_) | Unit::Files(..) => return None,
+        };
+        // `git apply` doesn't touch submodules in the working tree.
+        let submodule = |m: &Option<String>| m.as_deref() == Some("160000");
+        if lines.is_empty() || submodule(&file.old_mode) || submodule(&file.new_mode) {
+            return None;
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        Some(
+            act(
+                Some(Key::ch('V')),
+                format!("Revert {noun}"),
+                Cmd::RevertChanges { file, lines, noun },
+            )
+            .hint(),
+        )
     }
 
     fn sidebar_actions(&self) -> Vec<ActionDef> {
@@ -2000,6 +2056,14 @@ impl App {
             Cmd::Stage(u) => self.apply_unit(u, ApplyMode::Stage, has_head),
             Cmd::Unstage(u) => self.apply_unit(u, ApplyMode::Unstage, has_head),
             Cmd::Discard(u) => self.apply_unit(u, ApplyMode::Discard, has_head),
+            Cmd::RevertChanges { file, lines, noun } => {
+                self.detail.anchor = None;
+                self.spawn_op("Revert", After::Nothing, move |r, _| async move {
+                    let selected = |h, l| lines.binary_search(&(h, l)).is_ok();
+                    ops::apply_lines(&r.git, &file, ApplyMode::Revert, &selected).await?;
+                    Ok(format!("Reverted {noun}"))
+                });
+            }
             Cmd::StageAll => {
                 let after = After::MoveFolds {
                     files: self.workdir_files(&[
@@ -2482,6 +2546,7 @@ impl App {
             ApplyMode::Stage => ("Stage", "Staged"),
             ApplyMode::Unstage => ("Unstage", "Unstaged"),
             ApplyMode::Discard => ("Discard", "Discarded"),
+            ApplyMode::Revert => ("Revert", "Reverted"),
         };
         let noun = unit.noun();
         let done = format!("{past} {noun}");
@@ -2525,7 +2590,10 @@ impl App {
                 (Unit::Section(_) | Unit::File(..) | Unit::Files(..), ApplyMode::Unstage) => {
                     ops::unstage_paths(git, &paths, has_head).await?;
                 }
-                (Unit::Section(s) | Unit::File(s, _) | Unit::Files(s, _), ApplyMode::Discard) => {
+                (
+                    Unit::Section(s) | Unit::File(s, _) | Unit::Files(s, _),
+                    ApplyMode::Discard | ApplyMode::Revert,
+                ) => {
                     if *s == Section::Untracked {
                         ops::delete_untracked(git, &paths).await?;
                     } else {
@@ -2703,6 +2771,17 @@ impl App {
             self.rebuild_doc();
         }
     }
+}
+
+/// The `(hunk, line)` indexes of the changed lines in these hunks of `f`.
+fn all_changed_lines(f: &FileDiff, hunks: Range<usize>) -> Vec<(usize, usize)> {
+    f.hunks
+        .get(hunks.clone())
+        .unwrap_or_default()
+        .iter()
+        .zip(hunks)
+        .flat_map(|(h, hi)| h.changed_lines().map(move |li| (hi, li)))
+        .collect()
 }
 
 /// What discarding `paths` in `sec` does, for the dialog that asks first.
