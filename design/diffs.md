@@ -257,13 +257,20 @@ The kinds of row are:
 - `HunkEnd`: a thin bar under each hunk, which the user drags to move
   the hunk's bottom edge. It isn't a stop for j and k, but a click puts
   the cursor there, and then it counts as part of the hunk.
-- `Split`: one row of the side-by-side view, with a line on each side.
+- `Split`: a row with a line on each side. The side-by-side view puts
+  every line on one of these. The unified view uses them for a removed
+  line and the added line it was changed into, when it shows the two as
+  one line (see "One line for a pair" below).
 - `Blank` and `Empty`: spacing, and placeholders such as "Loading…".
 
-In the side-by-side view, `push_split_rows` puts each removed line next
-to the added line that the word marks paired it with (see below). The
-other lines of a run go next to each other in order, between those
-pairs. Context lines appear on both sides.
+`push_rows` builds the rows of a hunk's lines in both views. In the
+side-by-side view, it puts each removed line next to the added line
+that the word marks paired it with (see below). The other lines of a
+run go next to each other in order, between those pairs. Context lines
+appear on both sides. In the unified view, each pair that can be shown
+as one line gets one `Split` row, and the other lines of the run get a
+row each, the removed ones first, before the pair that follows them.
+So the lines of a run aren't always in git's order there.
 
 ### Folding
 
@@ -478,6 +485,34 @@ pairs.
 
 Marks are computed when the rows are built, and kept per file until the
 files change.
+
+### One line for a pair
+
+The unified view shows a pair as one line, with the removed pieces on
+the stronger red background and the added ones on the stronger green,
+instead of the removed line followed by the added line. `inline` in
+`src/git/words.rs` works out those pieces (`Piece`) when it pairs the
+lines, and `Marks::inline` gives them by the removed line. Each piece is
+removed, added or unchanged, and names a byte range of the removed
+line, or of the added line for the other two. The removed and unchanged
+pieces make up the removed line, and the added and unchanged ones the
+added line.
+
+The marks can't be used for this as they are. They leave out spaces,
+and they may come from the diff of the whole run, which can match a
+word of one line with the same word on another line. One line has to
+show both texts exactly, so `inline` diffs the two lines again on
+their own, spaces included, and `absorb` cleans that up as it does
+the marks. A pair isn't shown as one line when nothing in it changed,
+when more than 60% of it did, when one of its lines is longer than
+2000 bytes, or when its lines end differently: with and without a
+carriage return, or with and without a newline at the end of the file.
+The one line couldn't show those last two, so the lines are shown
+apart.
+
+Line staging works on rows, so selecting the row of a pair selects
+both of its lines. To stage one of them on its own, switch to the
+side-by-side view, where they are on two sides of the row.
 
 ## Syntax highlighting
 
@@ -2778,6 +2813,15 @@ In the unified view, a bar in the column between the line numbers and
 the code marks added and removed lines, in green or red. Context lines
 leave that column blank.
 
+`LineCx::inline` draws the row of a pair that the unified view shows as
+one line. The row has the background of a context line, both line
+numbers, and a bar in the accent color, which marks a modified file in
+the file headers. It joins the pieces into one text with `inline_text`
+and draws that, coloring each cell by the piece it's in. A removed
+piece takes its syntax colors from the removed line, and the other
+pieces from the added line. `SpanColors` looks those up for both lines
+as the cells go by, and `draw_code` uses it too.
+
 ## Tests
 
 - `src/git/diff.rs` has examples for the parser, including content that
@@ -2800,11 +2844,14 @@ leave that column blank.
 - `tests/staging.rs` checks the texts that `Workdir::load` reads for
   staged and unstaged files.
 - `src/git/words.rs` has property tests that the words cover the whole
-  line, and that the unmarked text on both sides is the same.
+  line, and that the unmarked text on both sides is the same. They also
+  check that the pieces of a pair shown as one line make up both of its
+  lines exactly, and examples show the pieces of a few pairs.
 - `src/app/doc.rs` has property tests that build the rows from random
   commits and working directories, in both views. They check that each
-  file shows its notice or its hunks, that every line shows up once and
-  in order, and that selecting a whole hunk selects exactly its changed
+  file shows its notice or its hunks, that every line shows up once
+  (and in order, except for the pairs that the unified view shows as
+  one line), and that selecting a whole hunk selects exactly its changed
   lines. They also check that the cursor and the line selection stay on
   their rows when the pane is rebuilt, when the view changes, and when
   files change, go away or appear.

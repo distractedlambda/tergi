@@ -7,6 +7,8 @@
 //! throw the marks off. The words that differ get a stronger background in
 //! the diff view, and the words that a removed and an added line share
 //! decide which lines the side-by-side view puts next to each other.
+//! When a pair changed little enough, the unified view shows it as one
+//! line, with the removed and added words in it (`Piece`).
 
 use std::ops::Range;
 
@@ -23,6 +25,19 @@ pub type Ranges = Vec<(usize, usize)>;
 pub struct Marks {
     marks: Vec<Ranges>,
     partner: Vec<Option<usize>>,
+    /// By the removed line of each pair that the unified view shows as
+    /// one line.
+    inline: Vec<Option<Vec<Piece>>>,
+}
+
+/// A piece of the one line that shows a removed line and the added line it
+/// was changed into. A removed piece is a byte range of the removed line,
+/// and an added or unchanged one is a range of the added line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Piece {
+    pub kind: LineKind,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Marks {
@@ -36,6 +51,22 @@ impl Marks {
     pub fn partner(&self, line: usize) -> Option<usize> {
         self.partner.get(line).copied().flatten()
     }
+
+    /// The pieces of the one line that the unified view shows for the
+    /// removed line `line` and its partner, if it shows them that way.
+    pub fn inline(&self, line: usize) -> Option<&[Piece]> {
+        self.inline.get(line)?.as_deref()
+    }
+}
+
+/// The text of the line that `pieces` make of `old` and `new`.
+pub fn inline_text(old: &str, new: &str, pieces: &[Piece]) -> String {
+    let mut out = String::new();
+    for p in pieces {
+        let side = if p.kind == LineKind::Del { old } else { new };
+        out += side.get(p.start..p.end).unwrap_or("");
+    }
+    out
 }
 
 /// Lines longer than this aren't split into words.
@@ -49,6 +80,7 @@ pub fn hunk_marks(hunk: &Hunk) -> Marks {
     let mut m = Marks {
         marks: vec![Vec::new(); lines.len()],
         partner: vec![None; lines.len()],
+        inline: vec![None; lines.len()],
     };
     let mut i = 0;
     while i < lines.len() {
@@ -437,6 +469,104 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
         }
         m.marks[k] = std::mem::take(&mut ranges[k - base]);
     }
+
+    for k in dels {
+        if let Some(p) = m.partner[k] {
+            m.inline[k] = inline(&lines[k], &lines[p]);
+        }
+    }
+}
+
+/// The pieces of one line that shows how `old` was changed into `new`, if
+/// little enough of them changed. Unlike the marks, this diffs the spaces
+/// too, since the line has to show both texts exactly. A pair whose lines
+/// end differently, with a carriage return or without a newline, isn't
+/// shown this way, because the one line couldn't show that.
+fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
+    let (o, n) = (old.text.as_str(), new.text.as_str());
+    if old.no_eol != new.no_eol
+        || o.ends_with('\r') != n.ends_with('\r')
+        || o.len().max(n.len()) > LONG_LINE
+    {
+        return None;
+    }
+    let cr = usize::from(o.ends_with('\r'));
+    let (o, n) = (&o[..o.len() - cr], &n[..n.len() - cr]);
+    fn split(text: &str) -> (Vec<&str>, Vec<Word>) {
+        let toks = tokens(text);
+        let mut pos = 0;
+        let words = toks
+            .iter()
+            .map(|t| {
+                pos += t.len();
+                Word {
+                    line: 0,
+                    start: pos - t.len(),
+                    end: pos,
+                    solid: solid(t),
+                    eol: false,
+                }
+            })
+            .collect();
+        (toks, words)
+    }
+    let (old_texts, old_words) = split(o);
+    let (new_texts, new_words) = split(n);
+    let (mut removed, mut added) = diff_words(&old_texts, &new_texts, &old_words, &new_words);
+    absorb(&old_words, &new_words, &mut removed, &mut added);
+
+    // Most of the pair changed, or nothing did.
+    let changed = |words: &[Word], ch: &[bool]| -> usize {
+        words
+            .iter()
+            .zip(ch)
+            .filter(|w| *w.1)
+            .map(|w| w.0.solid)
+            .sum()
+    };
+    let total = solid(o) + solid(n);
+    let ch = changed(&old_words, &removed) + changed(&new_words, &added);
+    if !removed.contains(&true) && !added.contains(&true) || ch * 10 > total * 6 {
+        return None;
+    }
+
+    let mut out: Vec<Piece> = Vec::new();
+    let mut push = |kind: LineKind, w: &Word| match out.last_mut() {
+        Some(last) if last.kind == kind && last.end == w.start => last.end = w.end,
+        _ => out.push(Piece {
+            kind,
+            start: w.start,
+            end: w.end,
+        }),
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < old_words.len() || j < new_words.len() {
+        if i < old_words.len() && removed[i] {
+            push(LineKind::Del, &old_words[i]);
+            i += 1;
+        } else if j < new_words.len() && added[j] {
+            push(LineKind::Add, &new_words[j]);
+            j += 1;
+        } else {
+            push(LineKind::Context, &new_words[j]);
+            i += 1;
+            j += 1;
+        }
+    }
+    if cr == 1 {
+        let end = n.len();
+        push(
+            LineKind::Context,
+            &Word {
+                line: 0,
+                start: end,
+                end: end + 1,
+                solid: 0,
+                eol: false,
+            },
+        );
+    }
+    Some(out)
 }
 
 fn tokens(s: &str) -> Vec<&str> {
@@ -663,6 +793,58 @@ mod tests {
         assert!(took < std::time::Duration::from_millis(500), "{took:?}");
     }
 
+    /// The one line that the unified view shows for the first removed line
+    /// and its partner, with removed pieces in `[-...-]` and added ones in
+    /// `{+...+}`, as `git diff --word-diff` prints them.
+    fn inline_shown(old: &[&str], new: &[&str]) -> Option<String> {
+        let h = hunk(old, new);
+        let m = hunk_marks(&h);
+        let pieces = m.inline(0)?;
+        let (o, n) = (&h.lines[0].text, &h.lines[m.partner(0)?].text);
+        Some(
+            (pieces.iter())
+                .map(|p| match p.kind {
+                    LineKind::Del => format!("[-{}-]", &o[p.start..p.end]),
+                    LineKind::Add => format!("{{+{}+}}", &n[p.start..p.end]),
+                    LineKind::Context => n[p.start..p.end].to_string(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn inline_shows_both_lines_in_one() {
+        assert_eq!(
+            inline_shown(&["let x = foo(1);"], &["let x = bar(1);"]).as_deref(),
+            Some("let x = [-foo-]{+bar+}(1);")
+        );
+        assert_eq!(
+            inline_shown(&["call(a, b, c);"], &["call(a, c);"]).as_deref(),
+            Some("call(a, [-b, -]c);")
+        );
+        assert_eq!(
+            inline_shown(&["  foo(1);"], &["    foo(1);"]).as_deref(),
+            Some("[-  -]{+    +}foo(1);")
+        );
+        assert_eq!(
+            inline_shown(&["let x = 1;\r"], &["let x = 2;\r"]).as_deref(),
+            Some("let x = [-1-]{+2+};\r")
+        );
+    }
+
+    #[test]
+    fn inline_needs_a_partner_with_the_same_ending() {
+        assert_eq!(
+            inline_shown(&["completely different"], &["nothing alike here"]),
+            None
+        );
+        // One line ends with a carriage return.
+        assert_eq!(inline_shown(&["let x = 1;\r"], &["let x = 2;"]), None);
+        let mut h = hunk(&["let x = 1;"], &["let x = 2;"]);
+        h.lines[1].no_eol = true;
+        assert_eq!(hunk_marks(&h).inline(0), None);
+    }
+
     proptest! {
         #[test]
         fn tokens_cover_the_line(s in "[ab_1 \t.(é日]{0,30}") {
@@ -689,6 +871,19 @@ mod tests {
                 }
                 // In order, and separated by at least one unmarked byte.
                 prop_assert!(marks.windows(2).all(|w| w[0].1 < w[1].0), "{:?}", marks);
+                if let Some(pieces) = m.inline(i) {
+                    // The pieces make up both lines.
+                    let p = m.partner(i).ok_or_else(|| TestCaseError::fail("inline without a partner"))?;
+                    let n = &h.lines[p].text;
+                    let side = |skip: LineKind| -> String {
+                        (pieces.iter().filter(|p| p.kind != skip))
+                            .map(|p| if p.kind == LineKind::Del { &l.text[p.start..p.end] } else { &n[p.start..p.end] })
+                            .collect()
+                    };
+                    prop_assert_eq!(&side(LineKind::Add), &l.text);
+                    prop_assert_eq!(&side(LineKind::Del), n);
+                    prop_assert!(pieces.iter().any(|p| p.kind != LineKind::Context));
+                }
                 if let Some(p) = m.partner(i) {
                     prop_assert_eq!(m.partner(p), Some(i));
                     prop_assert_ne!(h.lines[p].kind, l.kind);

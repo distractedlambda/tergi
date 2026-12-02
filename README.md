@@ -54,7 +54,10 @@ tergi path/to/repo
   full diff. For the working directory, it shows the commit message box
   and your changes, grouped into conflicts, untracked, unstaged and
   staged files. While several commits are selected, it shows the
-  changes between the first and the last of them.
+  changes between the first and the last of them. When a line was only
+  edited a little, the unified diff shows it once, with the removed
+  and added words in red and green, rather than as a removed line and
+  an added one.
 - The **top bar** shows the repository, the current branch and its
   upstream, and what tergi is busy with.
 

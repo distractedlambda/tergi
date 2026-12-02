@@ -16,7 +16,7 @@ use crate::git::commit::{CommitDetail, FileTexts};
 use crate::git::context::{self, Choices, Shown, View};
 use crate::git::diff::{FileDiff, Hunk, LineKind};
 use crate::git::refs::{Label, LabelKind};
-use crate::git::words::{Marks, hunk_marks};
+use crate::git::words::{Marks, hunk_marks, inline_text};
 use crate::git::workdir::Workdir;
 use crate::highlight::FileHighlight;
 use crate::theme::Theme;
@@ -180,6 +180,10 @@ pub enum Row {
         file: usize,
         hunk: usize,
     },
+    /// A row with a line on each side. In the side-by-side view, every
+    /// line is on one of these, and a context line is on both sides. In the
+    /// unified view, these are the removed lines that are shown as one line
+    /// with the added line they were changed into (`Marks::inline`).
     Split {
         sec: Section,
         file: usize,
@@ -810,6 +814,20 @@ impl Detail {
                 .map(|l| width(&l.text, cfg.tab_width) + if l.no_eol { 3 } else { 0 })
                 .max()
                 .unwrap_or(0);
+            // A pair shown as one line can be wider than either of its lines.
+            let widest = if split {
+                widest
+            } else {
+                let inline = f.hunks.iter().zip(marks.iter()).flat_map(|(h, m)| {
+                    (0..h.lines.len()).filter_map(move |l| {
+                        let pieces = m.inline(l)?;
+                        let (o, n) = (&h.lines[l], h.lines.get(m.partner(l)?)?);
+                        let text = inline_text(&o.text, &n.text, pieces);
+                        Some(width(&text, cfg.tab_width) + if o.no_eol { 3 } else { 0 })
+                    })
+                });
+                inline.fold(widest, usize::max)
+            };
             self.widths.insert(Scrolls::File(sec, key.1), widest);
             for g in &view.groups {
                 let hunk = g.hunks.start;
@@ -819,24 +837,26 @@ impl Detail {
                     hunk,
                 });
                 let kind = |s: Shown| view.line(&f.hunks, s).map_or(LineKind::Context, |l| l.kind);
+                let m = |h: usize| marks.get(h);
                 if split {
-                    let partner = |h: usize, l: usize| marks.get(h).and_then(|m| m.partner(l));
-                    push_split_rows(&mut self.rows, sec, fi, hunk, &g.lines, kind, partner);
+                    let partner = |h: usize, l: usize| m(h).and_then(|m| m.partner(l));
+                    push_rows(&mut self.rows, sec, fi, hunk, &g.lines, true, kind, partner);
                 } else {
-                    self.rows.extend(g.lines.iter().map(|&s| match s {
-                        Shown::Diff(h, line) => Row::Line {
-                            sec,
-                            file: fi,
-                            hunk: h,
-                            line,
-                        },
-                        Shown::Extra(line) => Row::Extra {
-                            sec,
-                            file: fi,
-                            hunk,
-                            line,
-                        },
-                    }));
+                    // Only the pairs shown as one line go on one row.
+                    let partner = |h: usize, l: usize| {
+                        m(h).filter(|m| m.inline(l).is_some())
+                            .and_then(|m| m.partner(l))
+                    };
+                    push_rows(
+                        &mut self.rows,
+                        sec,
+                        fi,
+                        hunk,
+                        &g.lines,
+                        false,
+                        kind,
+                        partner,
+                    );
                 }
                 self.rows.push(Row::HunkEnd {
                     sec,
@@ -1264,15 +1284,39 @@ fn left_key(rows: &[Row], i: usize, paths: &HashMap<Section, Vec<BString>>) -> O
     }
 }
 
-fn push_split_rows(
+/// Pushes the rows of a hunk's lines. In the side-by-side view (`split`),
+/// each row has a line on each side, and a removed line goes next to its
+/// partner. In the unified view, a removed line and its partner share a
+/// row, which shows them as one line, and every other line has its own.
+#[allow(clippy::too_many_arguments)]
+fn push_rows(
     rows: &mut Vec<Row>,
     sec: Section,
     file: usize,
     hunk: usize,
     lines: &[Shown],
+    split: bool,
     kind: impl Fn(Shown) -> LineKind,
     partner: impl Fn(usize, usize) -> Option<usize>,
 ) {
+    let one = |h: usize, l: usize| {
+        if split {
+            Row::Split {
+                sec,
+                file,
+                hunk: h,
+                left: Some(l),
+                right: Some(l),
+            }
+        } else {
+            Row::Line {
+                sec,
+                file,
+                hunk: h,
+                line: l,
+            }
+        }
+    };
     let mut i = 0;
     while i < lines.len() {
         let h = match lines[i] {
@@ -1287,13 +1331,7 @@ fn push_split_rows(
                 continue;
             }
             Shown::Diff(h, l) if kind(lines[i]) == LineKind::Context => {
-                rows.push(Row::Split {
-                    sec,
-                    file,
-                    hunk: h,
-                    left: Some(l),
-                    right: Some(l),
-                });
+                rows.push(one(h, l));
                 i += 1;
                 continue;
             }
@@ -1316,9 +1354,10 @@ fn push_split_rows(
         if dels.is_empty() && adds.is_empty() {
             i += 1;
         }
-        // A removed line goes next to the added line it was changed into,
-        // as the word marks paired them. The lines between those pairs go
-        // next to each other in order.
+        // A removed line goes next to, or with, the added line it was
+        // changed into, as the word marks paired them. The lines between
+        // those pairs go next to each other in order, or one after another
+        // with the removed ones first.
         let (mut a, mut b) = (0, 0);
         while a < dels.len() || b < adds.len() {
             let pair = (a..dels.len()).find_map(|x| {
@@ -1326,14 +1365,18 @@ fn push_split_rows(
                 Some((x, b + adds[b..].binary_search(&p).ok()?))
             });
             let (x, y) = pair.unwrap_or((dels.len(), adds.len()));
-            for k in 0..(x - a).max(y - b) {
-                rows.push(Row::Split {
-                    sec,
-                    file,
-                    hunk: h,
-                    left: dels[a..x].get(k).copied(),
-                    right: adds[b..y].get(k).copied(),
-                });
+            if split {
+                for k in 0..(x - a).max(y - b) {
+                    rows.push(Row::Split {
+                        sec,
+                        file,
+                        hunk: h,
+                        left: dels[a..x].get(k).copied(),
+                        right: adds[b..y].get(k).copied(),
+                    });
+                }
+            } else {
+                rows.extend(dels[a..x].iter().chain(&adds[b..y]).map(|&l| one(h, l)));
             }
             (a, b) = (x, y);
             if pair.is_some() {
@@ -1414,7 +1457,7 @@ mod tests {
         let partners = [Some(3), Some(4), None, Some(0), Some(1), None];
         let mut rows = Vec::new();
         let sec = Section::WORKDIR[0];
-        push_split_rows(&mut rows, sec, 0, 0, &lines, kind, |_, l| partners[l]);
+        push_rows(&mut rows, sec, 0, 0, &lines, true, kind, |_, l| partners[l]);
         let sides: Vec<_> = (rows.iter())
             .map(|r| match *r {
                 Row::Split { left, right, .. } => (left, right),
@@ -1432,27 +1475,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unified_rows_show_partners_as_one_line() {
+        // As above, but line 1 and its partner 4 changed too much to be
+        // shown as one line.
+        let kinds = [
+            LineKind::Del,
+            LineKind::Del,
+            LineKind::Add,
+            LineKind::Add,
+            LineKind::Add,
+            LineKind::Context,
+        ];
+        let lines: Vec<Shown> = (0..kinds.len()).map(|l| Shown::Diff(0, l)).collect();
+        let kind = |s: Shown| match s {
+            Shown::Diff(_, l) => kinds[l],
+            Shown::Extra(_) => LineKind::Context,
+        };
+        let partners = [Some(3), None, None, Some(0), None, None];
+        let mut rows = Vec::new();
+        let sec = Section::WORKDIR[0];
+        push_rows(&mut rows, sec, 0, 0, &lines, false, kind, |_, l| {
+            partners[l]
+        });
+        let shown: Vec<_> = (rows.iter())
+            .map(|r| match *r {
+                Row::Line { line, .. } => (Some(line), None),
+                Row::Split { left, right, .. } => (left, right),
+                _ => panic!("{r:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Some(2), None),
+                (Some(0), Some(3)),
+                (Some(1), None),
+                (Some(4), None),
+                (Some(5), None)
+            ]
+        );
+    }
+
     fn hunk() -> impl Strategy<Value = Hunk> {
         let kind = prop_oneof![
             Just(LineKind::Context),
             Just(LineKind::Add),
             Just(LineKind::Del)
         ];
-        prop::collection::vec(kind, 1..10).prop_map(|mut kinds| {
+        // Lines that are alike, so that some removed and added lines are
+        // paired, and shown as one line in the unified view.
+        let text = prop_oneof![Just("a b c"), Just("a b d"), Just("x")];
+        prop::collection::vec((kind, text), 1..10).prop_map(|lines| {
+            let (mut kinds, texts): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
             // Git never prints a hunk without a change in it.
             if kinds.iter().all(|&k| k == LineKind::Context) {
                 let mid = kinds.len() / 2;
                 kinds[mid] = LineKind::Add;
             }
             let (mut old, mut new) = (1, 1);
-            let lines: Vec<DiffLine> = kinds
-                .into_iter()
-                .map(|kind| {
+            let lines: Vec<DiffLine> = (kinds.into_iter().zip(texts))
+                .map(|(kind, text)| {
                     let o = (kind != LineKind::Add).then_some(old);
                     let n = (kind != LineKind::Del).then_some(new);
                     old += u32::from(o.is_some());
                     new += u32::from(n.is_some());
-                    DiffLine::new(kind, b"x", o, n)
+                    DiffLine::new(kind, text.as_bytes(), o, n)
                 })
                 .collect();
             Hunk {
@@ -1651,7 +1739,8 @@ mod tests {
         let mut notices = Vec::new();
         let mut hunks = Vec::new();
         let mut ends = Vec::new();
-        // The left and right columns of each hunk. A unified row is on both.
+        // The left and right columns of each hunk. A unified row is on both,
+        // and so are both lines of a pair shown as one line.
         let mut columns: HashMap<_, (Vec<usize>, Vec<usize>)> = HashMap::new();
         let mut file_now = None;
         let mut hunk_now = None;
@@ -1693,10 +1782,17 @@ mod tests {
                     left,
                     right,
                 } => {
-                    prop_assert!(split);
                     prop_assert_eq!(hunk_now, Some((sec, file, hunk)));
                     let lines = &data.files(sec)[file].hunks[hunk].lines;
                     let kind = |i: Option<usize>| i.map(|i| lines[i].kind);
+                    if !split {
+                        prop_assert_eq!(kind(left), Some(LineKind::Del));
+                        prop_assert_eq!(kind(right), Some(LineKind::Add));
+                        let (l, r) = columns.entry((sec, file, hunk)).or_default();
+                        l.extend(left.into_iter().chain(right));
+                        r.extend(left.into_iter().chain(right));
+                        continue;
+                    }
                     prop_assert!(left.is_some() || right.is_some());
                     prop_assert_ne!(kind(left), Some(LineKind::Add));
                     prop_assert_ne!(kind(right), Some(LineKind::Del));
@@ -1752,7 +1848,13 @@ mod tests {
                 }
                 for (hi, h) in f.hunks.iter().enumerate() {
                     want_hunks.push((sec, fi, hi));
-                    let (left, right) = columns.remove(&(sec, fi, hi)).unwrap_or_default();
+                    let (mut left, mut right) = columns.remove(&(sec, fi, hi)).unwrap_or_default();
+                    // The unified view puts the lines between two pairs
+                    // before the second, so they aren't in git's order.
+                    if !split {
+                        left.sort_unstable();
+                        right.sort_unstable();
+                    }
                     let side = |skip: LineKind| -> Vec<usize> {
                         (0..h.lines.len())
                             .filter(|&i| split && h.lines[i].kind != skip || !split)

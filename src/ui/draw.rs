@@ -21,6 +21,7 @@ use crate::git::graph::DOWN;
 use crate::git::log::CommitInfo;
 use crate::git::rebase::RepoState;
 use crate::git::refs::LabelKind;
+use crate::git::words::{Piece, inline_text};
 use crate::highlight::LineSpans;
 use crate::theme::{SyntaxColors, Theme};
 use crate::ui::text::{self, put, put_line, truncate, width};
@@ -1319,6 +1320,22 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .get(&(*sec as u8, *file))
                     .and_then(|x| x.lines.get(*hunk));
                 let marks = det.marks.get(&(*sec, *file)).and_then(|m| m.get(*hunk));
+                if !det.is_split() {
+                    // A removed line and the added line it became, shown as
+                    // one.
+                    let (Some(old), Some(new)) = (
+                        left.and_then(|l| h.lines.get(l)),
+                        right.and_then(|l| h.lines.get(l)),
+                    ) else {
+                        continue;
+                    };
+                    let Some(pieces) = left.and_then(|l| marks?.inline(l)) else {
+                        continue;
+                    };
+                    let spans = |l: &Option<usize>| l.and_then(|l| hl.and_then(|v| v.get(l)));
+                    cx.inline(buf, y, i, [old, new], pieces, [spans(left), spans(right)]);
+                    continue;
+                }
                 for (side, idx) in [(0u16, left), (1u16, right)] {
                     let l = idx.and_then(|li| h.lines.get(li));
                     let spans = idx.and_then(|li| hl.and_then(|v| v.get(li)));
@@ -1343,20 +1360,17 @@ struct LineCx<'a> {
 }
 
 impl LineCx<'_> {
-    /// Draw a line of the unified view on row `i`, which is at `y`.
-    fn unified(
+    /// Draw the line numbers of a line of the unified view, on a row whose
+    /// background is `bg`, and return the column where its sign goes.
+    fn gutter(
         &self,
         buf: &mut Buffer,
         y: u16,
-        i: usize,
-        l: &DiffLine,
-        spans: Option<&LineSpans>,
-        marks: Option<&[(usize, usize)]>,
-    ) {
-        let (app, a, g) = (self.app, self.a, self.g);
-        let (t, det) = (&app.theme, &app.detail);
-        let (bg, emph) = line_colors(t, l.kind);
-        fill(buf, Rect::new(a.x, y, a.width, 1), bg);
+        bg: Color,
+        old: Option<u32>,
+        new: Option<u32>,
+    ) -> u16 {
+        let (t, a, g) = (&self.app.theme, self.a, self.g);
         let gutter_bg = if self.in_sel {
             t.line_sel
         } else if self.is_cursor {
@@ -1375,7 +1389,7 @@ impl LineCx<'_> {
             buf,
             a.x + 1,
             y,
-            &format!("{:>w$}", num(l.old_no), w = usize::from(g)),
+            &format!("{:>w$}", num(old), w = usize::from(g)),
             g,
             gs,
         );
@@ -1383,15 +1397,32 @@ impl LineCx<'_> {
             buf,
             a.x + 2 + g,
             y,
-            &format!("{:>w$}", num(l.new_no), w = usize::from(g)),
+            &format!("{:>w$}", num(new), w = usize::from(g)),
             g,
             gs,
         );
+        a.x + gw
+    }
+
+    /// Draw a line of the unified view on row `i`, which is at `y`.
+    fn unified(
+        &self,
+        buf: &mut Buffer,
+        y: u16,
+        i: usize,
+        l: &DiffLine,
+        spans: Option<&LineSpans>,
+        marks: Option<&[(usize, usize)]>,
+    ) {
+        let (app, a) = (self.app, self.a);
+        let (t, det) = (&app.theme, &app.detail);
+        let (bg, emph) = line_colors(t, l.kind);
+        fill(buf, Rect::new(a.x, y, a.width, 1), bg);
+        let tx = self.gutter(buf, y, bg, l.old_no, l.new_no);
         let sign = match l.kind {
             LineKind::Add | LineKind::Del => "▎",
             LineKind::Context => " ",
         };
-        let tx = a.x + gw;
         put(
             buf,
             tx,
@@ -1421,6 +1452,86 @@ impl LineCx<'_> {
         if l.no_eol {
             let w = width(&l.text, app.cfg.tab_width) as u16;
             let x = tx + 2 + w.saturating_sub(det.hscroll(i, a.width) as u16);
+            if x < a.right() {
+                put(buf, x, y, "⏎̸", 2, Style::default().bg(bg).fg(t.faint));
+            }
+        }
+    }
+
+    /// Draw a removed line and the added line it was changed into as one
+    /// line of the unified view, with the removed and added pieces in it.
+    /// `lines` and `spans` are the removed line's and then the added
+    /// line's.
+    fn inline(
+        &self,
+        buf: &mut Buffer,
+        y: u16,
+        i: usize,
+        lines: [&DiffLine; 2],
+        pieces: &[Piece],
+        spans: [Option<&LineSpans>; 2],
+    ) {
+        let (app, a) = (self.app, self.a);
+        let (t, det) = (&app.theme, &app.detail);
+        let [old, new] = lines;
+        let bg = t.bg;
+        fill(buf, Rect::new(a.x, y, a.width, 1), bg);
+        let tx = self.gutter(buf, y, bg, old.old_no, new.new_no);
+        put(buf, tx, y, "▎", 1, Style::default().bg(bg).fg(t.accent));
+
+        let text = inline_text(&old.text, &new.text, pieces);
+        // Where each piece starts in `text`.
+        let starts: Vec<usize> = (pieces.iter())
+            .scan(0, |at, p| {
+                let s = *at;
+                *at += p.end - p.start;
+                Some(s)
+            })
+            .collect();
+        let colors = t.syntax_colors(app.cfg.rainbow_identifiers);
+        let mut sides = [
+            SpanColors::new(&old.text, spans[0]),
+            SpanColors::new(&new.text, spans[1]),
+        ];
+        let mut k = 0;
+        let shown = text.strip_suffix('\r').unwrap_or(&text);
+        let base = Style::default().bg(bg).fg(t.fg);
+        let hscroll = det.hscroll(i, a.width);
+        let w = a.right().saturating_sub(tx + 1);
+        text::draw(
+            buf,
+            tx + 1,
+            y,
+            shown,
+            hscroll,
+            usize::from(w),
+            app.cfg.tab_width,
+            |cell| {
+                while starts.get(k + 1).is_some_and(|&s| s <= cell.byte) {
+                    k += 1;
+                }
+                let Some(p) = pieces.get(k) else {
+                    return base;
+                };
+                let byte = p.start + cell.byte - starts[k];
+                let (side, emph) = match p.kind {
+                    LineKind::Del => (0, Some(t.del_emph)),
+                    LineKind::Add => (1, Some(t.add_emph)),
+                    LineKind::Context => (1, None),
+                };
+                let mut style = base;
+                if let Some(c) = sides[side].at(byte, colors) {
+                    style = style.fg(c);
+                }
+                if let Some(e) = emph {
+                    style = style.bg(e);
+                }
+                style
+            },
+        );
+        if old.no_eol {
+            let w = width(shown, app.cfg.tab_width) as u16;
+            let x = tx + 2 + w.saturating_sub(hscroll as u16);
             if x < a.right() {
                 put(buf, x, y, "⏎̸", 2, Style::default().bg(bg).fg(t.faint));
             }
@@ -1515,6 +1626,49 @@ fn line_colors(t: &Theme, kind: LineKind) -> (Color, Color) {
     }
 }
 
+/// Looks up the syntax colors of a line's bytes, which have to be asked
+/// for in order.
+struct SpanColors<'a> {
+    line: &'a str,
+    spans: Option<&'a LineSpans>,
+    /// The first span that doesn't end before the last byte asked for.
+    i: usize,
+    /// The color of the span at `i`. It can depend on the span's text, so
+    /// it's looked up once for each span rather than for each cell.
+    color: Option<(usize, Option<Color>)>,
+}
+
+impl<'a> SpanColors<'a> {
+    fn new(line: &'a str, spans: Option<&'a LineSpans>) -> Self {
+        SpanColors {
+            line,
+            spans,
+            i: 0,
+            color: None,
+        }
+    }
+
+    fn at(&mut self, byte: usize, colors: SyntaxColors) -> Option<Color> {
+        let sp = self.spans?;
+        while self.i < sp.len() && (sp[self.i].1 as usize) <= byte {
+            self.i += 1;
+        }
+        let &(s, e, kind) = sp.get(self.i)?;
+        if byte < s as usize || e as usize <= byte {
+            return None;
+        }
+        match self.color {
+            Some((i, color)) if i == self.i => color,
+            _ => {
+                let name = self.line.get(s as usize..e as usize).unwrap_or("");
+                let color = colors.color(kind, name);
+                self.color = Some((self.i, color));
+                color
+            }
+        }
+    }
+}
+
 /// Draw one line of code with syntax colors and word emphasis.
 #[allow(clippy::too_many_arguments)]
 fn draw_code(
@@ -1531,35 +1685,12 @@ fn draw_code(
     emph: Color,
     tab: usize,
 ) {
-    let line = text;
+    let mut sp = SpanColors::new(text, spans);
     let text = text.strip_suffix('\r').unwrap_or(text);
-    let mut span_i = 0;
-    // The color of the span at `span_i`. It can depend on the span's
-    // text, so we look it up once for each span rather than for each cell.
-    let mut span_color = None;
     text::draw(buf, x, y, text, skip, usize::from(w), tab, |cell| {
         let mut style = base;
-        if let Some(sp) = spans {
-            while span_i < sp.len() && (sp[span_i].1 as usize) <= cell.byte {
-                span_i += 1;
-            }
-            if let Some(&(s, e, kind)) = sp.get(span_i)
-                && (s as usize) <= cell.byte
-                && cell.byte < e as usize
-            {
-                let color = match span_color {
-                    Some((i, color)) if i == span_i => color,
-                    _ => {
-                        let name = line.get(s as usize..e as usize).unwrap_or("");
-                        let color = colors.color(kind, name);
-                        span_color = Some((span_i, color));
-                        color
-                    }
-                };
-                if let Some(c) = color {
-                    style = style.fg(c);
-                }
-            }
+        if let Some(c) = sp.at(cell.byte, colors) {
+            style = style.fg(c);
         }
         if marks.is_some_and(|m| m.iter().any(|&(s, e)| s <= cell.byte && cell.byte < e)) {
             style = style.bg(emph);
