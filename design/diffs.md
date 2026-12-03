@@ -577,6 +577,16 @@ carriage return, or with and without a newline at the end of the file.
 The one line couldn't show those last two, so the lines are shown
 apart.
 
+Nor is a pair shown as one line when the diff of the whole run explains
+it better than its own diff, and matched more than a quarter as much of
+either line with other lines as with the partner. The one line would
+show those words as removed or added, though they only moved to or
+from another line. So when `edges.retain(|e| cond);` is split into
+`edges.retain(|e| {`, `cond` and `});`, the old line still goes with
+`cond` in the side-by-side view, but the unified view shows the lines
+apart, rather than one line with `edges.retain(|e|` and `);` removed.
+Text rewrapped into lines of another width is shown apart too.
+
 Line staging works on rows, so selecting the row of a pair selects
 both of its lines. To stage one of them on its own, switch to the
 side-by-side view, where they are on two sides of the row.

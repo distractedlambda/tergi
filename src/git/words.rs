@@ -324,7 +324,7 @@ fn one_line(words: &[Word], a: &Range<usize>, b: &Range<usize>) -> bool {
 /// share. The edges come in the order of the diff, so neither line goes
 /// down from one edge to the next. Of the pairs that are alike enough,
 /// this picks the ones that share the most in total without crossing.
-fn pick_pairs(edges: &[(usize, usize, usize)]) -> Vec<(usize, usize)> {
+fn pick_pairs(edges: &[(usize, usize, usize)]) -> Vec<(usize, usize, usize)> {
     let mut best: Vec<(usize, Option<usize>)> = Vec::with_capacity(edges.len());
     // The best total of the edges up to each one, and where it ends.
     let mut upto: Vec<(usize, Option<usize>)> = Vec::with_capacity(edges.len());
@@ -346,7 +346,7 @@ fn pick_pairs(edges: &[(usize, usize, usize)]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut at = upto.last().and_then(|u| u.1);
     while let Some(k) = at {
-        out.push((edges[k].0, edges[k].1));
+        out.push(edges[k]);
         at = best[k].1;
     }
     out.reverse();
@@ -461,9 +461,13 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
             && w * 2 >= shared[a - base]
             && w * 2 >= shared[b - base]
     });
-    for (a, b) in pick_pairs(&edges) {
+    // How much each line shares with its partner.
+    let mut with_partner = vec![0; run.len()];
+    for (a, b, w) in pick_pairs(&edges) {
         m.partner[a] = Some(b);
         m.partner[b] = Some(a);
+        with_partner[a - base] = w;
+        with_partner[b - base] = w;
     }
 
     // The diff of the whole run can take a pair's words from other
@@ -472,6 +476,7 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
     // explains more of it. Whichever marks less wins.
     let mut alone_marked = vec![0; run.len()];
     let mut alone: Vec<Ranges> = vec![Vec::new(); run.len()];
+    let mut run_won = vec![false; run.len()];
     for k in dels.clone() {
         let Some(p) = m.partner[k] else {
             continue;
@@ -481,6 +486,7 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
         mark(&new, &added, base, &mut alone_marked, &mut alone);
         let (k, p) = (k - base, p - base);
         let better = alone_marked[k] + alone_marked[p] < marked[k] + marked[p];
+        run_won[k] = !better;
         for l in [k, p] {
             if better {
                 marked[l] = alone_marked[l];
@@ -526,10 +532,19 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
         m.marks[k] = std::mem::take(&mut ranges[k - base]);
     }
 
+    // When the diff of the whole run explains a pair better, and it
+    // matched a good part of the pair's words with other lines, one line
+    // would show those words as removed or added, though they only moved
+    // to or from another line, as when a line was split in two.
+    let moved = |l: usize| (shared[l - base] - with_partner[l - base]) * 4 > with_partner[l - base];
     for k in dels {
-        if let Some(p) = m.partner[k] {
-            m.inline[k] = inline(&lines[k], &lines[p]);
+        let Some(p) = m.partner[k] else {
+            continue;
+        };
+        if run_won[k - base] && (moved(k) || moved(p)) {
+            continue;
         }
+        m.inline[k] = inline(&lines[k], &lines[p]);
     }
 }
 
@@ -959,7 +974,7 @@ mod tests {
         ];
         assert_eq!(partners(&old, &new), [Some(1), Some(0), None, None]);
         assert_eq!(
-            inline_shown(&old, &new).as_deref(),
+            inline_shown(&old, &new[..1]).as_deref(),
             Some(
                 "let [dyn_arg_types{+ :~ List+}, body{+ :~ Expr+}]\
                  [- = concretize(specl_args)-]{+:+}"
@@ -1001,6 +1016,35 @@ mod tests {
             partners(&["call(alpha, beta)"], &["call(alpha,", "  beta)"]),
             [Some(1), Some(0), None]
         );
+    }
+
+    #[test]
+    fn moved_words_arent_shown_removed_in_one_line() {
+        // The old line goes with the condition, which has most of its
+        // words, but one line would show `edges.retain(|&(a, b, w)|` and
+        // `);` as removed, though they're on the lines around it.
+        let old =
+            ["edges.retain(|&(a, b, w)| w * 2 * 10 >= (solid[a - base] + solid[b - base]) * 4);"];
+        let new = [
+            "edges.retain(|&(a, b, w)| {",
+            "    w * 2 * 10 >= (solid[a - base] + solid[b - base]) * 4",
+            "        && w * 2 >= shared[a - base]",
+            "});",
+        ];
+        assert_eq!(partners(&old, &new), [Some(2), None, Some(0), None, None]);
+        assert_eq!(inline_shown(&old, &new), None);
+        // When the words come back, the same pair is one line.
+        assert_eq!(
+            inline_shown(&old, &new[1..2]).as_deref(),
+            Some(
+                "[-edges.retain(|&(a, b, w)|-]{+   +} \
+                 w * 2 * 10 >= (solid[a - base] + solid[b - base]) * 4[-);-]"
+            )
+        );
+        // The same goes for the end of a line moved to a later one.
+        let (old, new) = (["let [a, b] = f(x)"], ["let [a, b]:", "  f(x)"]);
+        assert_eq!(partners(&old, &new), [Some(1), Some(0), None]);
+        assert_eq!(inline_shown(&old, &new), None);
     }
 
     proptest! {
