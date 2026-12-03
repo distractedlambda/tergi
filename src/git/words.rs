@@ -448,8 +448,19 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
         }
     }
     // Lines are alike when the words they share make up at least 40% of
-    // them.
-    edges.retain(|&(a, b, w)| w * 2 * 10 >= (line_solid[a - base] + line_solid[b - base]) * 4);
+    // them. But a line that shares more with other lines than with this
+    // one wasn't changed into it, as when a long line was split into
+    // several, one of which is most of a short line.
+    let mut shared = vec![0; run.len()];
+    for &(a, b, w) in &edges {
+        shared[a - base] += w;
+        shared[b - base] += w;
+    }
+    edges.retain(|&(a, b, w)| {
+        w * 2 * 10 >= (line_solid[a - base] + line_solid[b - base]) * 4
+            && w * 2 >= shared[a - base]
+            && w * 2 >= shared[b - base]
+    });
     for (a, b) in pick_pairs(&edges) {
         m.partner[a] = Some(b);
         m.partner[b] = Some(a);
@@ -965,6 +976,30 @@ mod tests {
                 "let [dyn_arg_types, body] [=] concretize(specl_args)",
                 "let [dyn_arg_types [:~ List], body [:~ Expr]][:]"
             ]
+        );
+    }
+
+    #[test]
+    fn split_line_isnt_paired_with_a_piece() {
+        // The removed line shares more with the other added lines than
+        // with `removed: &mut [bool],`, so it's shown apart from them,
+        // rather than as one line with most of it removed.
+        let old =
+            ["fn absorb(old: &[Word], new: &[Word], removed: &mut [bool], added: &mut [bool]) {"];
+        let new = [
+            "fn absorb(",
+            "    (old, old_texts): (&[Word], &[&str]),",
+            "    (new, new_texts): (&[Word], &[&str]),",
+            "    removed: &mut [bool],",
+            "    added: &mut [bool],",
+            ") {",
+        ];
+        assert_eq!(partners(&old, &new), [None; 7]);
+        assert_eq!(inline_shown(&old, &new), None);
+        // But a line split in two still goes with the bigger half.
+        assert_eq!(
+            partners(&["call(alpha, beta)"], &["call(alpha,", "  beta)"]),
+            [Some(1), Some(0), None]
         );
     }
 

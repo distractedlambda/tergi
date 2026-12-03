@@ -525,7 +525,11 @@ other.
 
 The words that two lines share decide which removed line goes with
 which added line. Two lines are alike when their shared words make
-up at least 40% of the bytes of both that aren't whitespace. Of those
+up at least 40% of the bytes of both that aren't whitespace, and
+neither line shares more with the other lines of the run than with
+this one. Without that, a long line split into several would go with
+the piece that is most of a short line, and the unified view would
+show the two as one line with most of the long one removed. Of those
 pairs, `pick_pairs` takes the ones that share the most in total
 without crossing, which is quick because the shared words come in
 order on both sides. The side-by-side view uses the same pairs. So a
