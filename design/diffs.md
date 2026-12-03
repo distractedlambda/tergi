@@ -313,7 +313,8 @@ The kinds of row are:
 - `Split`: a row with a line on each side. The side-by-side view puts
   every line on one of these. The unified view uses them for a removed
   line and the added line it was changed into, when it shows the two as
-  one line (see "One line for a pair" below).
+  one line because words were only added or only removed (see "One line
+  for a pair" below).
 - `Blank` and `Empty`: spacing, and placeholders such as "Loading…".
 
 `push_rows` builds the rows of a hunk's lines in both views. In the
@@ -552,8 +553,9 @@ files change.
 
 ### One line for a pair
 
-The unified view shows a pair as one line, with the removed pieces on
-the stronger red background and the added ones on the stronger green,
+When words were only added to a line, or only removed from it, the
+unified view shows the pair as one line, with the added pieces on the
+stronger green background or the removed ones on the stronger red,
 instead of the removed line followed by the added line. `inline` in
 `src/git/words.rs` works out those pieces (`Piece`) when it pairs the
 lines, and `Marks::inline` gives them by the removed line. Each piece is
@@ -561,6 +563,12 @@ removed, added or unchanged, and names a byte range of the removed
 line, or of the added line for the other two. The removed and unchanged
 pieces make up the removed line, and the added and unchanged ones the
 added line.
+
+A pair where words were both removed and added is always shown as two
+lines, the removed one and then the added one, each with its marks. One
+line showing old and new words next to each other, as in
+`let x = foobar(1);` for `foo` changed into `bar`, is hard to read,
+since it's neither the old line nor the new one.
 
 The marks can't be used for this as they are. They leave out spaces,
 and they may come from the diff of the whole run, which can match a
@@ -570,8 +578,10 @@ their own, spaces included, and `absorb` cleans that up as it does
 the marks. In this diff, each whitespace character is a word of its
 own, so that a line indented further shows only the new spaces as
 added, rather than the old run of spaces removed and a longer one
-added. A pair isn't shown as one line when nothing in it changed,
-when more than 60% of it did, when one of its lines is longer than
+added. This is also the diff that decides whether words were both
+removed and added: a tab replaced by four spaces counts as both, while
+a line indented further only gained spaces. Nor is a pair shown as one
+line when nothing in it changed, when more than 60% of it did, when one of its lines is longer than
 2000 bytes, or when its lines end differently: with and without a
 carriage return, or with and without a newline at the end of the file.
 The one line couldn't show those last two, so the lines are shown
@@ -584,7 +594,8 @@ show those words as removed or added, though they only moved to or
 from another line. So when `edges.retain(|e| cond);` is split into
 `edges.retain(|e| {`, `cond` and `});`, the old line still goes with
 `cond` in the side-by-side view, but the unified view shows the lines
-apart, rather than one line with `edges.retain(|e|` and `);` removed.
+apart, rather than one line with `edges.retain(|e|` and `);` removed,
+though only words were removed.
 Text rewrapped into lines of another width is shown apart too.
 
 Line staging works on rows, so selecting the row of a pair selects

@@ -31,8 +31,10 @@ pub struct Marks {
 }
 
 /// A piece of the one line that shows a removed line and the added line it
-/// was changed into. A removed piece is a byte range of the removed line,
-/// and an added or unchanged one is a range of the added line.
+/// was changed into, when words were only removed from it or only added
+/// to it. So each piece is unchanged or, depending on the pair, removed or
+/// added. A removed piece is a byte range of the removed line, and an
+/// added or unchanged one is a range of the added line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Piece {
     pub kind: LineKind,
@@ -549,7 +551,8 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
 }
 
 /// The pieces of one line that shows how `old` was changed into `new`, if
-/// little enough of them changed. Unlike the marks, this diffs the spaces
+/// words were only added to it or only removed from it, and little enough
+/// of them changed. Unlike the marks, this diffs the spaces
 /// too, since the line has to show both texts exactly. A pair whose lines
 /// end differently, with a carriage return or without a newline, isn't
 /// shown this way, because the one line couldn't show that.
@@ -609,6 +612,12 @@ fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
         &mut added,
     );
 
+    // A line can only show one kind of change clearly. When words were
+    // both removed and added, the lines are shown apart, each with its
+    // marks.
+    if removed.contains(&true) && added.contains(&true) {
+        return None;
+    }
     // Most of the pair changed, or nothing did.
     let changed = |words: &[Word], ch: &[bool]| -> usize {
         words
@@ -909,12 +918,12 @@ mod tests {
     #[test]
     fn inline_shows_both_lines_in_one() {
         assert_eq!(
-            inline_shown(&["let x = foo(1);"], &["let x = bar(1);"]).as_deref(),
-            Some("let x = [-foo-]{+bar+}(1);")
-        );
-        assert_eq!(
             inline_shown(&["call(a, b, c);"], &["call(a, c);"]).as_deref(),
             Some("call(a, [-b, -]c);")
+        );
+        assert_eq!(
+            inline_shown(&["call(a, c);"], &["call(a, b, c);"]).as_deref(),
+            Some("call(a, {+b, +}c);")
         );
         assert_eq!(
             inline_shown(&["  foo(1);"], &["    foo(1);"]).as_deref(),
@@ -925,13 +934,25 @@ mod tests {
             Some("[-  -]  foo(1);")
         );
         assert_eq!(
-            inline_shown(&["\tfoo(1);"], &["    foo(1);"]).as_deref(),
-            Some("[-\t-]{+    +}foo(1);")
+            inline_shown(&["let x = f(1);\r"], &["let x = f(1, 2);\r"]).as_deref(),
+            Some("let x = f(1{+, 2+});\r")
         );
+    }
+
+    #[test]
+    fn replaced_words_are_shown_apart() {
+        // One line would have to show both the old and the new words, so
+        // the lines are shown apart, with their marks.
+        let (old, new) = (["let x = foo(1);"], ["let x = bar(1);"]);
+        assert_eq!(partners(&old, &new), [Some(1), Some(0)]);
+        assert_eq!(inline_shown(&old, &new), None);
         assert_eq!(
-            inline_shown(&["let x = 1;\r"], &["let x = 2;\r"]).as_deref(),
-            Some("let x = [-1-]{+2+};\r")
+            shown(&old, &new),
+            ["let x = [foo](1);", "let x = [bar](1);"]
         );
+        let (old, new) = (["\tfoo(1);"], ["    foo(1);"]);
+        assert_eq!(inline_shown(&old, &new), None);
+        assert_eq!(shown(&old, &new), ["[\t]foo(1);", "[    ]foo(1);"]);
     }
 
     #[test]
@@ -953,12 +974,14 @@ mod tests {
         // unchanged, rather than being removed and added again.
         let (old, new) = (["call(a, b) + one"], ["call(a, b, c) * two"]);
         assert_eq!(
-            inline_shown(&old, &new).as_deref(),
-            Some("call(a, b{+, c+}) [-+ one-]{+* two+}")
-        );
-        assert_eq!(
             shown(&old, &new),
             ["call(a, b) [+ one]", "call(a, b[, c]) [* two]"]
+        );
+        // The same goes for one line, between two pieces that were added.
+        let (old, new) = (["call(a, b)"], ["call(a, b, c) * two"]);
+        assert_eq!(
+            inline_shown(&old, &new).as_deref(),
+            Some("call(a, b{+, c+}){+ * two+}")
         );
     }
 
@@ -974,23 +997,16 @@ mod tests {
         ];
         assert_eq!(partners(&old, &new), [Some(1), Some(0), None, None]);
         assert_eq!(
-            inline_shown(&old, &new[..1]).as_deref(),
-            Some(
-                "let [dyn_arg_types{+ :~ List+}, body{+ :~ Expr+}]\
-                 [- = concretize(specl_args)-]{+:+}"
-            )
-        );
-        // But `alignof(α)` is one change rather than three.
-        assert_eq!(
-            inline_shown(&["load(p, alignof(α))"], &["load(p, α.byte_align)"]).as_deref(),
-            Some("load(p, [-alignof(α)-]{+α.byte_align+})")
-        );
-        assert_eq!(
             shown(&old, &new)[..2],
             [
                 "let [dyn_arg_types, body] [=] concretize(specl_args)",
                 "let [dyn_arg_types [:~ List], body [:~ Expr]][:]"
             ]
+        );
+        // But `alignof(α)` is one change rather than three.
+        assert_eq!(
+            shown(&["load(p, alignof(α))"], &["load(p, α.byte_align)"]),
+            ["load(p, [alignof(α)])", "load(p, [α.byte_align])"]
         );
     }
 
@@ -1034,10 +1050,11 @@ mod tests {
         assert_eq!(partners(&old, &new), [Some(2), None, Some(0), None, None]);
         assert_eq!(inline_shown(&old, &new), None);
         // When the words come back, the same pair is one line.
+        let cond = ["w * 2 * 10 >= (solid[a - base] + solid[b - base]) * 4"];
         assert_eq!(
-            inline_shown(&old, &new[1..2]).as_deref(),
+            inline_shown(&old, &cond).as_deref(),
             Some(
-                "[-edges.retain(|&(a, b, w)|-]{+   +} \
+                "[-edges.retain(|&(a, b, w)| -]\
                  w * 2 * 10 >= (solid[a - base] + solid[b - base]) * 4[-);-]"
             )
         );
@@ -1085,6 +1102,12 @@ mod tests {
                     prop_assert_eq!(&side(LineKind::Add), &l.text);
                     prop_assert_eq!(&side(LineKind::Del), n);
                     prop_assert!(pieces.iter().any(|p| p.kind != LineKind::Context));
+                    // Words were only removed, or only added.
+                    prop_assert!(
+                        !pieces.iter().any(|p| p.kind == LineKind::Del)
+                            || !pieces.iter().any(|p| p.kind == LineKind::Add),
+                        "{:?}", pieces
+                    );
                 }
                 if let Some(p) = m.partner(i) {
                     prop_assert_eq!(m.partner(p), Some(i));

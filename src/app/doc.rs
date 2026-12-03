@@ -1524,8 +1524,9 @@ mod tests {
             Just(LineKind::Del)
         ];
         // Lines that are alike, so that some removed and added lines are
-        // paired, and shown as one line in the unified view.
-        let text = prop_oneof![Just("a b c"), Just("a b d"), Just("x")];
+        // paired, and some of those (the ones where a word was only added
+        // or only removed) shown as one line in the unified view.
+        let text = prop_oneof![Just("a b c"), Just("a b d"), Just("a b"), Just("x")];
         prop::collection::vec((kind, text), 1..10).prop_map(|lines| {
             let (mut kinds, texts): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
             // Git never prints a hunk without a change in it.
