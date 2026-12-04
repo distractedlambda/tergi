@@ -1281,6 +1281,69 @@ fn rewords_a_commit_and_runs_a_plan() {
     assert!(s.file("more.txt").exists());
 }
 
+/// `.E` takes a commit off the branch with its changes staged and its
+/// message in the message box. Committing puts it back, and finishes the
+/// rebase when nothing is left to commit.
+#[test]
+fn edits_the_contents_of_a_commit() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    s.write("b.txt", "b\n");
+    s.commit_all("Add b");
+    s.write("c.txt", "c\n");
+    s.commit_all("Add c");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    ui.select_commit(2);
+    ui.dot('E');
+    ui.settle();
+    ui.wait("the edit", |u| u.app.editing.is_some());
+    assert_eq!(ui.app.message.text(), "Add b");
+    assert_eq!(ui.app.focus, Focus::Message);
+    assert!(
+        ui.screen().contains("Commit the edit of"),
+        "{}",
+        ui.screen()
+    );
+    assert_eq!(s.sh(&["diff", "--cached", "--name-only"]), "b.txt\n");
+
+    ui.type_text("!");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    // The app may ask git whether anything is staged before it commits.
+    ui.wait("the commit", |u| {
+        u.app.editing.is_none() && u.app.busy.is_none()
+    });
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log(), ["Add c", "Add b!", "Add a"], "{}", ui.screen());
+    assert!(ui.app.message.is_empty());
+    ui.wait("the rewritten history", |u| {
+        u.app.history.commits.len() == 3 && u.app.history.commits[1].summary == "Add b!"
+    });
+}
+
+/// Aborting the rebase that an edit stopped ends the edit.
+#[test]
+fn aborting_ends_an_edit_of_the_contents() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    s.write("b.txt", "b\n");
+    s.commit_all("Add b");
+    s.write("c.txt", "c\n");
+    s.commit_all("Add c");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    ui.select_commit(2);
+    ui.dot('E');
+    ui.settle();
+    ui.wait("the edit", |u| u.app.editing.is_some());
+    s.sh(&["rebase", "--abort"]);
+    ui.app.refresh(tergi::app::REFRESH_ALL);
+    ui.wait("the edit to end", |u| u.app.editing.is_none());
+    assert_eq!(s.log(), ["Add c", "Add b", "Add a"]);
+}
+
 /// The message editor takes the place of the commit message in the
 /// detail pane, rather than opening a dialog.
 #[test]

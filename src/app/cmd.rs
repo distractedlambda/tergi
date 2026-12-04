@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use super::doc::{Depth, Row, Section, Source};
 use super::input::Target;
 use super::planner::{PlanAction, Planner};
-use super::{After, App, Focus, HISTORY_ROW_HEIGHT, Level, Selected, Suspend};
+use super::{After, App, AppEvent, Focus, HISTORY_ROW_HEIGHT, Level, Selected, Suspend};
 use crate::config;
 use crate::git::ObjectId;
 use crate::git::commit::FileTexts;
@@ -138,6 +138,9 @@ pub enum Cmd {
     Fixup(ObjectId),
     Drop(ObjectId),
     Edit(ObjectId),
+    /// Take the commit off the branch with its changes staged and its
+    /// message in the message box (`rebase::edit_contents`).
+    EditContents(ObjectId),
     Move(ObjectId, bool),
     Planner(ObjectId),
     CheckoutCommit(ObjectId),
@@ -998,6 +1001,7 @@ impl App {
             act(Some(Key::ch('f')), "Fixup into parent", Cmd::Fixup(id))
                 .enabled(has_parent && !merge),
             act(Some(Key::ch('e')), "Edit commit", Cmd::Edit(id)).enabled(!merge),
+            act(Some(Key::ch('E')), "Edit contents", Cmd::EditContents(id)).enabled(!merge),
             act(Some(Key::ch('d')), "Drop commit", Cmd::Drop(id))
                 .hint()
                 .enabled(!merge),
@@ -1928,6 +1932,7 @@ impl App {
             Cmd::Fixup(id) => self.rebase_op("Fixup", move |r| async move { rebase::single(&r.git, &exe, id, Action::Fixup).await }),
             Cmd::Drop(id) => self.rebase_op("Drop commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Drop).await }),
             Cmd::Edit(id) => self.rebase_op("Edit commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Edit).await }),
+            Cmd::EditContents(id) => self.edit_contents(id),
             Cmd::Move(id, newer) => self.rebase_op("Move commit", move |r| async move { rebase::move_commit(&r.git, &exe, id, newer).await }),
             Cmd::Planner(id) => self.spawn_read(
                 move |r| async move { rebase::plan_from(&r.git, id).await },
@@ -2223,14 +2228,17 @@ impl App {
             }
 
             Cmd::ContinueOp => {
+                self.editing = None;
                 let st = self.repo_state.clone();
                 self.rebase_op("Continue", move |r| async move { rebase::continue_op(&r.git, &st).await });
             }
             Cmd::AbortOp => {
+                self.editing = None;
                 let st = self.repo_state.clone();
                 self.spawn_op("Abort", After::Nothing, move |r, _| async move { rebase::abort_op(&r.git, &st).await.map(|()| "Aborted".into()) });
             }
             Cmd::SkipOp => {
+                self.editing = None;
                 let st = self.repo_state.clone();
                 self.rebase_op("Skip", move |r| async move { rebase::skip_op(&r.git, &st).await });
             }
@@ -2248,6 +2256,31 @@ impl App {
 
     fn start_commit(&mut self, msg: String, amend: bool, all: bool) {
         self.focus = Focus::Detail;
+        if let Some(editing) = self.editing.clone().filter(|_| !amend) {
+            let tx = self.tx.clone();
+            self.spawn_op("Commit", After::ClearMessage, move |r, _| async move {
+                if all {
+                    ops::stage_all(&r.git).await?;
+                }
+                let c = rebase::commit_edited(&r.git, &msg, &editing).await?;
+                let status = match (c.outcome, &c.editing) {
+                    (Some(Outcome::Done), _) => format!("{}. The rebase finished.", c.summary),
+                    (Some(Outcome::Stopped), _) => {
+                        format!("{}. The rebase stopped again.", c.summary)
+                    }
+                    (None, Some(_)) => {
+                        format!("{}. Commit the rest, then continue (,C).", c.summary)
+                    }
+                    (None, None) => c.summary,
+                };
+                // This reaches the app before the op's result does.
+                let _ = tx.send(AppEvent::ReadDone(Box::new(move |app: &mut App| {
+                    app.editing = c.editing;
+                })));
+                Ok(status)
+            });
+            return;
+        }
         self.spawn_op(
             if amend { "Amend" } else { "Commit" },
             After::ClearMessage,
@@ -2258,6 +2291,26 @@ impl App {
                 ops::commit(&r.git, &msg, amend).await
             },
         );
+    }
+
+    /// Start editing the contents of commit `id`. When git has taken it off
+    /// the branch, its message goes into the message box, replacing what
+    /// was there.
+    fn edit_contents(&mut self, id: ObjectId) {
+        let exe = self.repo.exe.clone();
+        let tx = self.tx.clone();
+        self.spawn_op("Edit contents", After::Nothing, move |r, _| async move {
+            let (editing, message) = rebase::edit_contents(&r.git, &exe, id).await?;
+            let _ = tx.send(AppEvent::ReadDone(Box::new(move |app: &mut App| {
+                app.amend = false;
+                app.message_before_amend = None;
+                app.message.set_text(&message);
+                app.editing = Some(editing);
+                app.select_workdir();
+                app.focus = Focus::Message;
+            })));
+            Ok("Change what you like, then commit it (Ctrl+Enter)".to_string())
+        });
     }
 
     fn rebase_op<F>(

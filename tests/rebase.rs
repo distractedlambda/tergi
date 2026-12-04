@@ -287,6 +287,212 @@ async fn edit_stops_and_continues() {
     assert_eq!(s.log(), ["four", "three", "two", "one"]);
 }
 
+/// Commit `name.txt` as Ann, at a fixed time, so that tests can check that
+/// editing the commit keeps who wrote it.
+fn commit_as_ann(s: &Scratch, name: &str) -> String {
+    s.write(&format!("{name}.txt"), &format!("{name}\n"));
+    s.sh(&["add", "-A"]);
+    s.sh(&[
+        "commit",
+        "-q",
+        "-m",
+        name,
+        "--author=Ann <ann@example.com>",
+        "--date=@1000000000 +0200",
+    ]);
+    s.sh(&["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn author(s: &Scratch, rev: &str) -> String {
+    s.sh(&["log", "-1", "--format=%an <%ae> %ad", "--date=raw", rev])
+        .trim()
+        .to_string()
+}
+
+fn staged(s: &Scratch) -> String {
+    s.sh(&["diff", "--cached", "--name-only"])
+}
+
+#[tokio::test]
+async fn edits_the_contents_of_head() {
+    let (s, _) = four();
+    let five = commit_as_ann(&s, "five");
+    s.write("one.txt", "one changed\n");
+    let (editing, message) = rebase::edit_contents(&s.git, &exe(), id(&five))
+        .await
+        .expect("edit contents");
+    assert_eq!(message, "five");
+    assert!(!editing.rebase);
+    assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+    assert_eq!(s.log(), ["four", "three", "two", "one"]);
+    assert_eq!(staged(&s), "five.txt\n");
+    // Changes that weren't in the commit stay where they were.
+    assert_eq!(s.sh(&["diff", "--name-only"]), "one.txt\n");
+
+    s.write("five.txt", "FIVE\n");
+    s.sh(&["add", "five.txt"]);
+    let c = rebase::commit_edited(&s.git, "FIVE", &editing)
+        .await
+        .expect("commit");
+    assert!(c.editing.is_none() && c.outcome.is_none());
+    assert_eq!(s.log(), ["FIVE", "four", "three", "two", "one"]);
+    assert_eq!(s.sh(&["show", "HEAD:five.txt"]), "FIVE\n");
+    assert_eq!(author(&s, "HEAD"), "Ann <ann@example.com> 1000000000 +0200");
+    assert_eq!(s.read("one.txt"), "one changed\n");
+}
+
+#[tokio::test]
+async fn edits_the_contents_of_an_older_commit() {
+    let s = Scratch::new();
+    s.write("one.txt", "one\n");
+    s.commit_all("one");
+    let two = commit_as_ann(&s, "two");
+    s.write("three.txt", "three\n");
+    s.commit_all("three");
+    s.write("one.txt", "one changed\n");
+
+    let (editing, message) = rebase::edit_contents(&s.git, &exe(), id(&two))
+        .await
+        .expect("edit contents");
+    assert_eq!(message, "two");
+    assert!(editing.rebase);
+    assert!(matches!(
+        rebase::state(&s.git).await,
+        RepoState::Rebase { .. }
+    ));
+    assert_eq!(s.log(), ["one"]);
+    assert_eq!(staged(&s), "two.txt\n");
+    // The rebase stashed the change until it ends.
+    assert_eq!(s.read("one.txt"), "one\n");
+
+    s.write("two.txt", "TWO\n");
+    s.sh(&["add", "two.txt"]);
+    let c = rebase::commit_edited(&s.git, "TWO", &editing)
+        .await
+        .expect("commit");
+    assert_eq!(c.outcome, Some(Outcome::Done));
+    assert!(c.editing.is_none());
+    assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+    assert_eq!(s.log(), ["three", "TWO", "one"]);
+    assert_eq!(s.sh(&["show", "HEAD~:two.txt"]), "TWO\n");
+    assert_eq!(
+        author(&s, "HEAD~"),
+        "Ann <ann@example.com> 1000000000 +0200"
+    );
+    assert_eq!(s.read("one.txt"), "one changed\n");
+}
+
+/// Committing part of an edit leaves the rebase stopped, so that the rest
+/// can go into commits of its own. That includes files the commit added,
+/// which are untracked once unstaged. Untracked files from before don't
+/// hold the rebase up.
+#[tokio::test]
+async fn splits_a_commit_by_editing_its_contents() {
+    let s = Scratch::new();
+    s.write("one.txt", "one\n");
+    s.commit_all("one");
+    s.write("a.txt", "a\n");
+    s.write("b.txt", "b\n");
+    let two = s.commit_all("two");
+    s.write("three.txt", "three\n");
+    s.commit_all("three");
+    s.write("junk.txt", "junk\n");
+
+    let (editing, _) = rebase::edit_contents(&s.git, &exe(), id(&two))
+        .await
+        .expect("edit contents");
+    s.sh(&["reset", "-q", "--", "b.txt"]);
+    let c = rebase::commit_edited(&s.git, "two a", &editing)
+        .await
+        .expect("commit a");
+    assert_eq!(c.outcome, None);
+    let editing = c.editing.expect("the edit goes on");
+    assert!(matches!(
+        rebase::state(&s.git).await,
+        RepoState::Rebase { .. }
+    ));
+
+    s.sh(&["add", "b.txt"]);
+    let c = rebase::commit_edited(&s.git, "two b", &editing)
+        .await
+        .expect("commit b");
+    assert_eq!(c.outcome, Some(Outcome::Done));
+    assert_eq!(s.log(), ["three", "two b", "two a", "one"]);
+    assert_eq!(
+        s.sh(&["show", "--format=", "--name-only", "HEAD~2"]),
+        "a.txt\n"
+    );
+    assert_eq!(s.read("junk.txt"), "junk\n");
+}
+
+/// At an `edit` stop, editing HEAD's contents takes part in the rebase
+/// that's already running, so committing continues it.
+#[tokio::test]
+async fn edits_the_contents_at_an_edit_stop() {
+    let (s, ids) = four();
+    let r = rebase::single(&s.git, &exe(), id(&ids[1]), Action::Edit)
+        .await
+        .expect("edit");
+    assert_eq!(r, Outcome::Stopped);
+    let (editing, message) = rebase::edit_contents(&s.git, &exe(), id(&ids[1]))
+        .await
+        .expect("edit contents");
+    assert_eq!(message, "two");
+    assert!(editing.rebase);
+    let c = rebase::commit_edited(&s.git, "TWO", &editing)
+        .await
+        .expect("commit");
+    assert_eq!(c.outcome, Some(Outcome::Done));
+    assert_eq!(s.log(), ["four", "three", "TWO", "one"]);
+}
+
+/// The root commit has no parent to go back to. When it's the only
+/// commit, the branch is left with none.
+#[tokio::test]
+async fn edits_the_contents_of_the_root_commit() {
+    let s = Scratch::new();
+    let root = commit_as_ann(&s, "one");
+    let (editing, _) = rebase::edit_contents(&s.git, &exe(), id(&root))
+        .await
+        .expect("edit contents");
+    assert_eq!(staged(&s), "one.txt\n");
+    let c = rebase::commit_edited(&s.git, "ONE", &editing)
+        .await
+        .expect("commit");
+    assert!(c.editing.is_none());
+    assert_eq!(s.log(), ["ONE"]);
+    assert_eq!(author(&s, "HEAD"), "Ann <ann@example.com> 1000000000 +0200");
+
+    s.write("two.txt", "two\n");
+    s.commit_all("two");
+    let root = s.sh(&["rev-parse", "HEAD~"]);
+    assert!(
+        rebase::edit_contents(&s.git, &exe(), id(root.trim()))
+            .await
+            .is_err()
+    );
+    assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+}
+
+/// If HEAD moved since the edit started, a commit isn't part of it any
+/// more, so it gets the user as its author.
+#[tokio::test]
+async fn an_edit_ends_when_head_moves() {
+    let (s, _) = four();
+    let five = commit_as_ann(&s, "five");
+    let (editing, _) = rebase::edit_contents(&s.git, &exe(), id(&five))
+        .await
+        .expect("edit contents");
+    s.sh(&["commit", "-q", "-m", "elsewhere"]);
+    s.write("six.txt", "six\n");
+    s.sh(&["add", "six.txt"]);
+    let c = rebase::commit_edited(&s.git, "six", &editing)
+        .await
+        .expect("commit");
+    assert!(c.editing.is_none());
+    assert_ne!(author(&s, "HEAD"), "Ann <ann@example.com> 1000000000 +0200");
+}
+
 /// The message files are only needed while the rebase runs.
 #[tokio::test]
 async fn message_files_are_removed_when_the_rebase_ends() {

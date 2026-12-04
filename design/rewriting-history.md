@@ -1,8 +1,9 @@
 # Rewriting history
 
-tergi can reword, squash, fix up, drop, edit and reorder commits, either
-one at a time from the history or several at once from the rebase
-planner. All of it runs `git rebase -i`, but git never opens an editor.
+tergi can reword, squash, fix up, drop, edit and reorder commits, and
+edit what they contain, either one at a time from the history or
+several at once from the rebase planner. Most of it runs `git rebase
+-i`, but git never opens an editor.
 This document explains how that works and what tergi refuses to do.
 
 The git side is in `src/git/rebase.rs`. The planner is in
@@ -200,6 +201,46 @@ The actions in the history menu each build a plan and change one step:
   away too. Git deletes the folder when the rebase ends, so the file
   can't outlive the rebase it belongs to.
 
+## Editing a commit's contents
+
+`edit_contents` takes a commit off the branch with its changes staged,
+and returns its message, which the app puts in the message box. For
+HEAD that is `git reset --soft HEAD^`, which leaves the working tree
+alone. It works the same while a rebase is stopped at an `edit` step
+for HEAD, which `stopped_for_edit` tells from `rebase-merge/amend`. For
+an older commit it first runs `single` with `Edit`, so that the rebase
+stops at the commit, and resets from there. The root commit has no
+parent to reset to. When it is HEAD on a branch, `update-ref -d` deletes
+the branch instead, which leaves it with no commits and the changes
+staged. Otherwise tergi refuses: an older root commit would need a
+rebase, and a rebase detaches HEAD, which can't be deleted.
+
+The returned `Editing` remembers the commit, its author and author date,
+where HEAD has to be, and whether a rebase stopped for it. The app keeps
+it in `App::editing`, and while it is set, the next commit goes through
+`commit_edited` instead of `ops::commit`. That gives the commit the old
+author through `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` and
+`GIT_AUTHOR_DATE`. If HEAD isn't where the edit left it, something else
+changed the branch, and the commit is an ordinary one.
+
+After the commit, `commit_edited` continues the rebase if nothing is
+left to commit, which `changes_left` checks. Changes to tracked files
+count, and git wouldn't continue with them anyway. So do files that the
+edited commit added and that are now untracked, because unstaging a new
+file leaves it untracked, and the user may want to commit it separately.
+Other untracked files don't count, since they may have been there all
+along. If something is left, the edit goes on with HEAD at the new
+commit, so that the next commit gets the author too, and continues the
+rebase once it takes the rest. This is how the user splits a commit.
+
+The edit ends when the commit finishes it, when the user continues,
+skips or aborts from tergi, and when `read_repo_state` finds that the
+rebase it stopped is over. The ops report the new `Editing` back by
+sending a `ReadDone` event before they return, so it reaches the app
+before their result does.
+
+## Messages for rewords and squashes
+
 Reword and squash need a message first. `run_cmd` reads the current
 message in the background and opens it in an editor, `App::edit`. For
 a squash, the editor starts with the parent's message followed by this
@@ -305,7 +346,9 @@ planner closes.
 `tests/rebase.rs` runs each action against a scratch repository with
 four commits. It covers rewording HEAD, an older commit and the root
 commit, message lines that start with `#`, drop, fixup, squash, moves,
-edit with continue, a planner-style plan, autostash, a conflict that
+edit with continue, editing the contents of HEAD, an older commit, the
+root commit and HEAD at an `edit` stop, splitting a commit that way, an
+edit that ends because HEAD moved, a planner-style plan, autostash, a conflict that
 stops and aborts, skipping a reword that conflicts, amending staged
 changes into an older commit and aborting that, refusing merges in the
 range, and refusing to start during another rebase. It also drops,
@@ -347,7 +390,10 @@ rows, and that `build_todo` accepts every plan that `to_plan` accepts. In `tests
 dialogs. `edits_the_message_where_the_commit_shows_it` and
 `the_message_editor_closes_when_its_commit_goes_away` cover the message
 editor in the detail pane, and
-`rewords_a_commit_and_runs_a_plan` runs the whole flow from the keyboard.
+`rewords_a_commit_and_runs_a_plan` runs the whole flow from the keyboard,
+and `edits_the_contents_of_a_commit` does the same for `.E`.
+`aborting_ends_an_edit_of_the_contents` checks that the edit ends with
+its rebase.
 `squashes_commits_selected_with_v`,
 `selects_commits_with_shift_and_the_mouse`,
 `selects_commits_apart_with_space_and_ctrl` and

@@ -584,6 +584,242 @@ pub async fn single(git: &Git, exe: &Path, id: ObjectId, action: Action) -> Resu
     run(git, &plan, exe).await
 }
 
+/// Who wrote a commit and when, as git prints them. Editing a commit's
+/// contents makes a new commit, which gets these, so that it doesn't
+/// change who wrote the changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Author {
+    name: Vec<u8>,
+    email: Vec<u8>,
+    /// In git's own format, `<seconds> <offset>`.
+    date: Vec<u8>,
+}
+
+impl Author {
+    async fn of(git: &Git, id: ObjectId) -> Result<Author> {
+        let out = git
+            .read(&[
+                "log",
+                "-1",
+                "--format=%an%x00%ae%x00%ad",
+                "--date=raw",
+                &id.to_string(),
+            ])
+            .await?;
+        let text = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+        let mut parts = text.split(|&b| b == 0).map(<[u8]>::to_vec);
+        let (Some(name), Some(email), Some(date)) = (parts.next(), parts.next(), parts.next())
+        else {
+            bail!("Could not read the author of commit {}.", id.short());
+        };
+        Ok(Author { name, email, date })
+    }
+
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        // A leading `@` makes git read the date in its own format, whatever
+        // the number looks like.
+        vec![
+            ("GIT_AUTHOR_NAME", OsString::from_vec(self.name.clone())),
+            ("GIT_AUTHOR_EMAIL", OsString::from_vec(self.email.clone())),
+            (
+                "GIT_AUTHOR_DATE",
+                OsString::from_vec([b"@", &self.date[..]].concat()),
+            ),
+        ]
+    }
+}
+
+/// A commit whose contents are being edited, after `edit_contents` took it
+/// off the branch and staged its changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Editing {
+    /// The commit being edited.
+    pub commit: ObjectId,
+    author: Author,
+    /// Where HEAD has to be for a commit to be part of the edit. `None`
+    /// means the branch has no commits, because the edited commit was its
+    /// root.
+    head: Option<ObjectId>,
+    /// Whether a rebase stopped for the edit, so that committing should
+    /// continue it.
+    pub rebase: bool,
+}
+
+/// What `commit_edited` did.
+#[derive(Debug)]
+pub struct Committed {
+    /// Git's summary line for the commit.
+    pub summary: String,
+    /// The edit, if it goes on because changes are left to commit.
+    pub editing: Option<Editing>,
+    /// How the rebase went, if the commit continued it.
+    pub outcome: Option<Outcome>,
+}
+
+/// HEAD, or `None` on a branch with no commits.
+async fn head(git: &Git) -> Result<Option<ObjectId>> {
+    let out = git
+        .read(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .await;
+    match out {
+        Ok(out) => Ok(Some(
+            ObjectId::from_hex(out.stdout.trim_ascii()).context("bad commit id")?,
+        )),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether a rebase is stopped at an `edit` step, with HEAD still on the
+/// commit it stopped at. Git writes that commit to `amend` then.
+fn stopped_for_edit(git_dir: &Path, head: ObjectId) -> bool {
+    std::fs::read_to_string(git_dir.join("rebase-merge").join("amend"))
+        .is_ok_and(|id| id.trim() == head.to_string())
+}
+
+/// Take commit `id` off the branch, with its changes staged, so that the
+/// user can change them and commit them again. Returns the edit and the
+/// commit's message.
+///
+/// When `id` is HEAD, this is `git reset --soft HEAD^`, and the working
+/// tree stays as it is. That also works while a rebase is stopped at an
+/// `edit` step for HEAD. An older commit needs a rebase that stops at it
+/// first, which stashes uncommitted changes until the rebase ends.
+pub async fn edit_contents(git: &Git, exe: &Path, id: ObjectId) -> Result<(Editing, String)> {
+    let hex = id.to_string();
+    let parents = git
+        .read_text(&["rev-list", "--parents", "-n1", &hex])
+        .await?;
+    let parents: Vec<ObjectId> = parents
+        .split_whitespace()
+        .skip(1)
+        .map(|p| ObjectId::from_hex(p.as_bytes()))
+        .collect::<Result<_, _>>()
+        .context("bad commit id")?;
+    if parents.len() > 1 {
+        bail!("Editing merge commits isn't supported.");
+    }
+    let message = super::ops::commit_message(git, &hex).await?;
+    let author = Author::of(git, id).await?;
+    let git_dir = git_dir(git).await?;
+    let on_branch = git.read(&["symbolic-ref", "-q", "HEAD"]).await.is_ok();
+    let rebase = if head(git).await? == Some(id) {
+        match state_in(&git_dir) {
+            RepoState::Clean => false,
+            RepoState::Rebase { .. } if stopped_for_edit(&git_dir, id) => true,
+            _ => bail!("Something is in progress. Continue or abort it first."),
+        }
+    } else {
+        if parents.is_empty() {
+            bail!("The contents of the root commit can only be edited while it's the only commit.");
+        }
+        if single(git, exe, id, Action::Edit).await? != Outcome::Stopped
+            || !head(git)
+                .await?
+                .is_some_and(|h| stopped_for_edit(&git_dir, h))
+        {
+            bail!("The rebase didn't stop at the commit.");
+        }
+        true
+    };
+    match parents.first() {
+        Some(_) => {
+            git.run(&["reset", "--soft", "HEAD^"]).await?;
+        }
+        // A root commit has no parent to reset to. Deleting the branch
+        // leaves it with no commits and the changes staged, as they were
+        // before the first commit. A detached HEAD can't be deleted, though.
+        None if on_branch && !rebase => {
+            git.run(&["update-ref", "-d", "HEAD", &hex]).await?;
+        }
+        None => bail!("The contents of the root commit can only be edited on a branch."),
+    }
+    let editing = Editing {
+        commit: id,
+        author,
+        head: parents.first().copied(),
+        rebase,
+    };
+    Ok((editing, message))
+}
+
+/// Commit the staged changes with `message`, as part of `editing`. The
+/// commit gets the edited commit's author. If it leaves nothing else to
+/// commit, it continues the rebase that stopped for the edit.
+///
+/// If HEAD has moved since, something else changed the branch, and the
+/// edit is over. The commit is then an ordinary one.
+pub async fn commit_edited(git: &Git, message: &str, editing: &Editing) -> Result<Committed> {
+    if head(git).await? != editing.head {
+        return Ok(Committed {
+            summary: super::ops::commit(git, message, false).await?,
+            editing: None,
+            outcome: None,
+        });
+    }
+    let summary = super::ops::commit_with(git, message, false, editing.author.env()).await?;
+    let mut committed = Committed {
+        summary,
+        editing: None,
+        outcome: None,
+    };
+    if !editing.rebase || !matches!(state(git).await, RepoState::Rebase { .. }) {
+        return Ok(committed);
+    }
+    if !changes_left(git, editing.commit).await? {
+        committed.outcome = Some(continue_rebase(git).await?);
+    } else {
+        committed.editing = Some(Editing {
+            head: head(git).await?,
+            ..editing.clone()
+        });
+    }
+    Ok(committed)
+}
+
+/// Whether anything of an edit is left to commit: changes to tracked files,
+/// which git won't continue with, or files that the edited commit added
+/// and that are now untracked, because the user unstaged them to commit
+/// them separately. Other untracked files don't count, since they may
+/// have been there all along.
+async fn changes_left(git: &Git, edited: ObjectId) -> Result<bool> {
+    // Git exits with 1 when the index or the working tree differs from HEAD.
+    if git
+        .read(&["diff", "--quiet", "--no-ext-diff", "HEAD", "--"])
+        .await
+        .is_err()
+    {
+        return Ok(true);
+    }
+    let added = git
+        .read(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "--root",
+            &edited.to_string(),
+        ])
+        .await?
+        .stdout;
+    if added.is_empty() {
+        return Ok(false);
+    }
+    let tracked = git
+        .read(&["ls-files", "-z", "--cached", "--full-name"])
+        .await?
+        .stdout;
+    let tracked: std::collections::HashSet<&[u8]> = tracked.split(|&b| b == 0).collect();
+    let top = git.read(&["rev-parse", "--show-toplevel"]).await?.stdout;
+    let top = fs_path(top.strip_suffix(b"\n").unwrap_or(&top)).to_path_buf();
+    Ok(added
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty() && !tracked.contains(p))
+        .any(|p| top.join(fs_path(p)).symlink_metadata().is_ok()))
+}
+
 /// Drop several commits, or meld them together. A fixup or squash melds
 /// them all into the oldest of them, which keeps its place in the branch.
 /// The others move down to it, past any commits between them. A fixup

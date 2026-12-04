@@ -194,6 +194,7 @@ toggles amend.
 | `.s` / `.f` | Squash or fix up into the parent |
 | `.d` | Drop |
 | `.e` | Stop at the commit so you can edit it |
+| `.E` | Edit the commit's contents: take it off the branch with its changes staged and its message in the message box |
 | `.` Ctrl+K / Ctrl+J | Move the commit up or down |
 | `.A` | Amend the staged changes into this commit |
 | `.i` | Open the rebase planner from this commit |
@@ -283,6 +284,16 @@ Enter to run it. Esc cancels the plan. tergi asks for the new messages
 for rewords and squashes before it starts.
 
 Local changes are stashed during a rebase and restored at the end.
+
+`.E` edits what a commit contains. tergi takes the commit off the
+branch, stages its changes and puts its message in the message box, so
+you can unstage or change what you like before you commit again. The
+new commit keeps the old one's author and author date. For the latest
+commit this is a soft reset, and your other changes stay where they
+are. For an older one, tergi starts a rebase that stops at the commit,
+and committing continues it once nothing is left to commit. To split
+the commit, leave part of it unstaged: the rebase waits until you have
+committed the rest too.
 Ranges that contain merge commits are refused, because tergi doesn't
 try to recreate merges.
 

@@ -235,6 +235,16 @@ pub async fn delete_untracked(git: &Git, paths: &[impl AsRef<[u8]>]) -> Result<(
 }
 
 pub async fn commit(git: &Git, message: &str, amend: bool) -> Result<String> {
+    commit_with(git, message, amend, Vec::new()).await
+}
+
+/// Commit with extra environment variables, such as `GIT_AUTHOR_NAME`.
+pub async fn commit_with(
+    git: &Git,
+    message: &str,
+    amend: bool,
+    env: Vec<(&'static str, OsString)>,
+) -> Result<String> {
     // `--cleanup=strip` would also remove every line that starts with "#",
     // such as a subject like "#42 Fix the crash". Nothing we pass in has
     // comment lines, so only tidy up the whitespace.
@@ -246,6 +256,7 @@ pub async fn commit(git: &Git, message: &str, amend: bool) -> Result<String> {
         .run_opts(
             &args,
             &RunOpts {
+                env,
                 stdin: Some(message.as_bytes().to_vec()),
                 ..Default::default()
             },

@@ -516,6 +516,9 @@ pub struct App {
     pub amend: bool,
     /// The message the box had before amend filled in HEAD's message.
     message_before_amend: Option<String>,
+    /// The commit whose contents are being edited, which the next commit
+    /// replaces.
+    pub editing: Option<rebase::Editing>,
 
     pub split_diff: bool,
     /// Whether the user has shown or hidden the sidebar. `None` means it
@@ -674,6 +677,7 @@ impl App {
             message,
             amend: false,
             message_before_amend: None,
+            editing: None,
             split_diff: false,
             sidebar_visible: None,
             sidebar_width: 28,
@@ -725,7 +729,7 @@ impl App {
         self.spawn_ticker();
         self.watch_config();
         self.open_store();
-        self.repo_state = rebase::state_in(&self.repo.git_dir);
+        self.read_repo_state();
         self.refresh(REFRESH_ALL);
         self.select_history(0);
     }
@@ -1095,7 +1099,7 @@ impl App {
         if what & REFRESH_WORKDIR != 0 && self.workdir_load.request() {
             self.load_workdir();
         }
-        self.repo_state = rebase::state_in(&self.repo.git_dir);
+        self.read_repo_state();
     }
 
     fn load_refs(&mut self) {
@@ -1367,7 +1371,7 @@ impl App {
 
     fn on_workdir(&mut self, w: Workdir) {
         self.workdir = Some(w);
-        self.repo_state = rebase::state_in(&self.repo.git_dir);
+        self.read_repo_state();
         if self.workdir_load_ops == Some(self.ops_done) {
             self.drop_stale_folds();
         }
@@ -1737,6 +1741,17 @@ impl App {
 
     pub fn sidebar_shown(&self) -> bool {
         self.sidebar_visible.unwrap_or(self.size.0 >= 100)
+    }
+
+    /// Read what's in progress in the repository. An edit that stopped a
+    /// rebase is over once the rebase is, however it ended.
+    fn read_repo_state(&mut self) {
+        self.repo_state = rebase::state_in(&self.repo.git_dir);
+        if self.editing.as_ref().is_some_and(|e| e.rebase)
+            && !matches!(self.repo_state, RepoState::Rebase { .. })
+        {
+            self.editing = None;
+        }
     }
 
     pub fn toggle_amend(&mut self) {

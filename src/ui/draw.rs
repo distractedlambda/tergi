@@ -962,10 +962,17 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
     if app.areas.message.height > 0 {
         let label_y = d.y;
         let focused = app.edit.is_some() || app.focus == Focus::Message;
+        let editing;
         let (label, hint, text) = match &app.edit {
             Some(e) => (e.input.title.as_str(), e.input.hint.as_str(), &e.input.text),
             None if app.amend => ("Amend last commit", "", &app.message),
-            None => ("Commit message", "", &app.message),
+            None => match &app.editing {
+                Some(e) => {
+                    editing = format!("Commit the edit of {}", e.commit.short());
+                    (editing.as_str(), "", &app.message)
+                }
+                None => ("Commit message", "", &app.message),
+            },
         };
         let x = put(
             buf,
