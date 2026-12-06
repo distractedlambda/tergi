@@ -233,7 +233,7 @@ pub(crate) async fn scratch_dir(git: &Git) -> Result<PathBuf> {
 /// Fail if a rebase, merge, cherry-pick or revert is unfinished. Git would
 /// refuse to start a rebase then anyway, but `finish` would see the old
 /// operation and report that the new rebase stopped.
-async fn ensure_idle(git: &Git) -> Result<()> {
+pub(crate) async fn ensure_idle(git: &Git) -> Result<()> {
     let what = match state(git).await {
         RepoState::Clean => return Ok(()),
         RepoState::Rebase { .. } => "rebase",
@@ -269,6 +269,16 @@ const REBASE: [&str; 5] = [
 /// Run the rebase described by `plan`. `exe` is the tergi executable, used
 /// as the sequence editor.
 pub async fn run(git: &Git, plan: &Plan, exe: &Path) -> Result<Outcome> {
+    run_with(git, plan, exe, None).await
+}
+
+/// Run the rebase described by `plan`, but replay the commits onto `onto`
+/// instead of `plan.base`, which is where the range of commits starts.
+pub async fn run_onto(git: &Git, plan: &Plan, exe: &Path, onto: ObjectId) -> Result<Outcome> {
+    run_with(git, plan, exe, Some(onto)).await
+}
+
+async fn run_with(git: &Git, plan: &Plan, exe: &Path, onto: Option<ObjectId>) -> Result<Outcome> {
     if plan.steps.is_empty() {
         return Ok(Outcome::Done);
     }
@@ -287,8 +297,12 @@ pub async fn run(git: &Git, plan: &Plan, exe: &Path) -> Result<Outcome> {
     ]
     .concat();
     let base = plan.base.map(|b| b.to_string());
+    let onto = onto.map(|o| o.to_string());
     let mut args = REBASE.to_vec();
     args.extend(["-i", "--autostash"]);
+    if let Some(o) = &onto {
+        args.extend(["--onto", o]);
+    }
     match &base {
         Some(b) => args.push(b),
         None => args.push("--root"),
@@ -588,7 +602,7 @@ pub async fn single(git: &Git, exe: &Path, id: ObjectId, action: Action) -> Resu
 /// contents makes a new commit, which gets these, so that it doesn't
 /// change who wrote the changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Author {
+pub(crate) struct Author {
     name: Vec<u8>,
     email: Vec<u8>,
     /// In git's own format, `<seconds> <offset>`.
@@ -596,7 +610,7 @@ struct Author {
 }
 
 impl Author {
-    async fn of(git: &Git, id: ObjectId) -> Result<Author> {
+    pub(crate) async fn of(git: &Git, id: ObjectId) -> Result<Author> {
         let out = git
             .read(&[
                 "log",
@@ -615,7 +629,7 @@ impl Author {
         Ok(Author { name, email, date })
     }
 
-    fn env(&self) -> Vec<(&'static str, OsString)> {
+    pub(crate) fn env(&self) -> Vec<(&'static str, OsString)> {
         // A leading `@` makes git read the date in its own format, whatever
         // the number looks like.
         vec![
@@ -657,7 +671,7 @@ pub struct Committed {
 }
 
 /// HEAD, or `None` on a branch with no commits.
-async fn head(git: &Git) -> Result<Option<ObjectId>> {
+pub(crate) async fn head(git: &Git) -> Result<Option<ObjectId>> {
     let out = git
         .read(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
         .await;

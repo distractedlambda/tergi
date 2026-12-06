@@ -10,6 +10,7 @@ pub mod ops;
 pub mod patch;
 pub mod rebase;
 pub mod refs;
+pub mod split;
 pub mod status;
 pub mod words;
 pub mod workdir;

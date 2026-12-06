@@ -46,6 +46,18 @@ pub async fn apply_lines(
     mode: ApplyMode,
     selected: &(dyn Fn(usize, usize) -> bool + Sync),
 ) -> Result<()> {
+    apply_lines_with(git, file, mode, selected, Vec::new()).await
+}
+
+/// `apply_lines` with extra environment variables for git, such as
+/// `GIT_INDEX_FILE` to stage the lines in another index.
+pub async fn apply_lines_with(
+    git: &Git,
+    file: &FileDiff,
+    mode: ApplyMode,
+    selected: &(dyn Fn(usize, usize) -> bool + Sync),
+    env: Vec<(&'static str, OsString)>,
+) -> Result<()> {
     let reverse = mode != ApplyMode::Stage;
     // A commit's diff can rename or copy a file. Reverting its lines
     // changes the file where it is now, and doesn't move it back.
@@ -88,6 +100,7 @@ pub async fn apply_lines(
     git.run_opts(
         &args,
         &RunOpts {
+            env,
             stdin: Some(patch),
             ..Default::default()
         },
