@@ -100,6 +100,14 @@ impl TextArea {
         self.scroll_col = 0;
     }
 
+    /// Put the cursor at the start of the text.
+    pub fn move_to_start(&mut self) {
+        self.row = 0;
+        self.col = 0;
+        self.scroll_row = 0;
+        self.scroll_col = 0;
+    }
+
     pub fn clear(&mut self) {
         self.set_text("");
     }

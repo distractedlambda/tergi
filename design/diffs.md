@@ -122,7 +122,10 @@ running and answer one request after another. It reads
 `diff.renameLimit` from the config, but not `diff.renames`. So
 `start_diff_tree` reads that setting with `git config` and passes
 `-M`, `-C` or `--no-renames`, the way `git diff` would use it. Renames
-and copies then come out as `git show` shows them. `diff-tree` doesn't
+and copies then come out as `git show` shows them. Splitting a commit
+needs each file to have one path, so `commit::load_plain`, which loads
+`Source::Split`, asks two more `diff-tree`s, kept under their own names
+(`Names`), which always get `--no-renames`. `diff-tree` doesn't
 read `diff.relative`, `diff.ignoreSubmodules` or `diff.orderFile`
 either, which is what we want.
 

@@ -141,6 +141,16 @@ pub enum Cmd {
     /// Take the commit off the branch with its changes staged and its
     /// message in the message box (`rebase::edit_contents`).
     EditContents(ObjectId),
+    /// Start splitting the commit in two (`App::start_split`).
+    SplitCommit(ObjectId),
+    /// Pick the file, hunk or lines at the cursor for the new commit of a
+    /// split, or take them out again.
+    TogglePick,
+    /// Ask for the message of the new commit of a split, which goes before
+    /// the commit if this is true, and after it otherwise.
+    SplitOut(bool),
+    /// Stop splitting the commit, and forget what was picked.
+    StopSplit,
     Move(ObjectId, bool),
     Planner(ObjectId),
     CheckoutCommit(ObjectId),
@@ -370,7 +380,7 @@ pub struct ActionDef {
 
 /// An action on the selection. Its key works in the menu that `.` and the
 /// right mouse button open.
-fn act(key: Option<Key>, label: impl Into<String>, cmd: Cmd) -> ActionDef {
+pub(super) fn act(key: Option<Key>, label: impl Into<String>, cmd: Cmd) -> ActionDef {
     ActionDef {
         key,
         label: label.into(),
@@ -383,18 +393,22 @@ fn act(key: Option<Key>, label: impl Into<String>, cmd: Cmd) -> ActionDef {
 }
 
 impl ActionDef {
-    fn hint(mut self) -> Self {
+    pub(super) fn hint(mut self) -> Self {
         self.hint = true;
         self
     }
+    pub(super) fn hint_if(mut self, on: bool) -> Self {
+        self.hint = on;
+        self
+    }
     /// The key works by itself, and the action isn't in the menu.
-    fn direct(mut self) -> Self {
+    pub(super) fn direct(mut self) -> Self {
         self.via = Via::Direct;
         self.menu = false;
         self
     }
     /// The key works by itself, and the action is in the menu too.
-    fn keyed(mut self) -> Self {
+    pub(super) fn keyed(mut self) -> Self {
         self.via = Via::Direct;
         self
     }
@@ -474,6 +488,11 @@ pub enum Purpose {
     SetUpstream(BString),
     /// The message for the planner row with this commit.
     PlannerMessage(ObjectId),
+    /// The message of the new commit of a split, which goes before the
+    /// commit, or after it.
+    Split {
+        before: bool,
+    },
     ContextLines,
     TabWidth,
 }
@@ -682,6 +701,8 @@ pub enum Context {
     /// The commit message editor in the detail pane.
     Edit,
     Planner,
+    /// Picking the changes to split out of a commit.
+    Split,
 }
 
 impl App {
@@ -691,6 +712,9 @@ impl App {
         }
         if self.planner.is_some() {
             return Context::Planner;
+        }
+        if self.split.is_some() {
+            return Context::Split;
         }
         match self.focus {
             Focus::Sidebar => Context::Sidebar,
@@ -840,6 +864,7 @@ impl App {
             Context::Sidebar => self.sidebar_actions(),
             Context::History => self.history_actions(),
             Context::Detail => self.detail_actions(),
+            Context::Split => self.split_actions(),
             Context::Message => vec![
                 act(
                     Some(Key {
@@ -1002,6 +1027,7 @@ impl App {
                 .enabled(has_parent && !merge),
             act(Some(Key::ch('e')), "Edit commit", Cmd::Edit(id)).enabled(!merge),
             act(Some(Key::ch('E')), "Edit contents", Cmd::EditContents(id)).enabled(!merge),
+            act(Some(Key::ch('S')), "Split commit…", Cmd::SplitCommit(id)).enabled(!merge),
             act(Some(Key::ch('d')), "Drop commit", Cmd::Drop(id))
                 .hint()
                 .enabled(!merge),
@@ -1134,8 +1160,9 @@ impl App {
         ]
     }
 
-    fn detail_actions(&self) -> Vec<ActionDef> {
-        let depth = self.detail.depth();
+    /// The actions that move around the detail pane at `depth`, and fold
+    /// files and move the edges of hunks.
+    pub(super) fn detail_nav_actions(&self, depth: Depth) -> Vec<ActionDef> {
         let (into, out) = match depth {
             Depth::Files => ("Go into the hunks", "Back to the history"),
             Depth::Hunks => ("Go into the lines", "Back to the files"),
@@ -1190,6 +1217,12 @@ impl App {
                 Cmd::ResetHunkEdges,
             ));
         }
+        nav
+    }
+
+    fn detail_actions(&self) -> Vec<ActionDef> {
+        let depth = self.detail.depth();
+        let nav = self.detail_nav_actions(depth);
         let source = self.detail.source;
         match source {
             Source::Workdir => {
@@ -1278,7 +1311,7 @@ impl App {
                 v.extend(nav);
                 v
             }
-            Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } => {
+            Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } | Source::Split(_) => {
                 let mut v = Vec::new();
                 v.extend(self.revert_at_cursor());
                 if let Some(id) = source.commit_id() {
@@ -1580,6 +1613,9 @@ impl App {
                 _ => v.push(g),
             }
         }
+        if self.split.is_some() {
+            v.retain(|a| super::split::allows(&a.cmd));
+        }
         v
     }
 
@@ -1645,6 +1681,11 @@ impl App {
                 };
                 s("Drop stash?", format!("{what} will be deleted."), "Drop")
             }
+            Cmd::StopSplit if self.split.as_ref().is_some_and(|s| !s.is_empty()) => s(
+                "Stop splitting?",
+                "The changes picked so far will be forgotten.".into(),
+                "Stop",
+            ),
             Cmd::AbortOp => s(
                 "Abort?",
                 "Everything done since the operation started will be undone.".into(),
@@ -1660,6 +1701,13 @@ impl App {
     }
 
     pub fn run_cmd(&mut self, cmd: Cmd) {
+        if self.split.is_some() && !super::split::allows(&cmd) {
+            self.set_status(
+                "Finish splitting the commit (b or a), or stop (Esc) first",
+                Level::Warn,
+            );
+            return;
+        }
         let cmd = match cmd {
             Cmd::Confirmed(inner) => *inner,
             other => {
@@ -1933,6 +1981,14 @@ impl App {
             Cmd::Drop(id) => self.rebase_op("Drop commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Drop).await }),
             Cmd::Edit(id) => self.rebase_op("Edit commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Edit).await }),
             Cmd::EditContents(id) => self.edit_contents(id),
+            Cmd::SplitCommit(id) => self.spawn_read(
+                move |r| async move { crate::git::split::check(&r.git, id).await },
+                move |app, checked| match checked {
+                    Ok(()) => app.start_split(id),
+                    Err(e) => app.show_error("Can't split this commit", &e),
+                },
+            ),
+            Cmd::TogglePick | Cmd::SplitOut(_) | Cmd::StopSplit => self.run_split_cmd(&cmd),
             Cmd::Move(id, newer) => self.rebase_op("Move commit", move |r| async move { rebase::move_commit(&r.git, &exe, id, newer).await }),
             Cmd::Planner(id) => self.spawn_read(
                 move |r| async move { rebase::plan_from(&r.git, id).await },
@@ -2435,7 +2491,7 @@ impl App {
     /// the pane showed when the command ran, a commit or a comparison. If
     /// it shows something else now, or something else has taken over the
     /// screen, the user has moved on and we do nothing.
-    fn open_edit(
+    pub(super) fn open_edit(
         &mut self,
         shown: Source,
         title: &str,
@@ -2492,7 +2548,10 @@ impl App {
         let name = text.trim().to_string();
         match b.purpose {
             _ if name.is_empty()
-                && !matches!(b.purpose, Purpose::StashPush | Purpose::StashFile(_)) =>
+                && !matches!(
+                    b.purpose,
+                    Purpose::StashPush | Purpose::StashFile(_) | Purpose::Split { .. }
+                ) =>
             {
                 self.set_status("Nothing entered", Level::Warn);
                 self.cancel_input(&b);
@@ -2549,6 +2608,7 @@ impl App {
                         .map(|()| format!("Stashed {p}"))
                 });
             }
+            Purpose::Split { before } => self.finish_split(before, text),
             Purpose::PlannerMessage(id) => {
                 if let Some(p) = &mut self.planner
                     && let Some(r) = p.rows.iter_mut().find(|r| r.id == id)
@@ -2584,6 +2644,9 @@ impl App {
     }
 
     pub fn cancel_input(&mut self, b: &InputBox) {
+        if let Purpose::Split { .. } = b.purpose {
+            self.keep_split_message(b.text.text());
+        }
         // Without a message, reword and squash make no sense.
         if let Purpose::PlannerMessage(id) = b.purpose
             && let Some(p) = &mut self.planner
@@ -2772,9 +2835,11 @@ impl App {
                     return;
                 };
                 let source = self.detail.source;
+                let renames = !matches!(source, Source::Split(_));
                 self.spawn_read(
                     move |r| async move {
-                        crate::git::commit::load_against(&r.git, id, base, ctx, usize::MAX).await
+                        crate::git::commit::load_with(&r.git, id, base, ctx, usize::MAX, renames)
+                            .await
                     },
                     move |app, full| {
                         if app.detail.source != source
@@ -2827,7 +2892,7 @@ impl App {
 }
 
 /// The `(hunk, line)` indexes of the changed lines in these hunks of `f`.
-fn all_changed_lines(f: &FileDiff, hunks: Range<usize>) -> Vec<(usize, usize)> {
+pub(super) fn all_changed_lines(f: &FileDiff, hunks: Range<usize>) -> Vec<(usize, usize)> {
     f.hunks
         .get(hunks.clone())
         .unwrap_or_default()

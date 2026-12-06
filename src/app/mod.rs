@@ -5,6 +5,7 @@ pub mod doc;
 mod hunk_edges;
 pub mod input;
 pub mod planner;
+pub mod split;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ use crate::util::Generation;
 use crate::watch;
 
 pub use cmd::Cmd;
-use doc::Detail;
+use doc::{Detail, Row};
 pub use hunk_edges::side_of;
 use planner::Planner;
 
@@ -176,6 +177,8 @@ pub enum After {
     Nothing,
     ClearMessage,
     OpenPlannerDone,
+    /// Stop splitting the commit, which the operation split.
+    EndSplit,
     /// Give each file the fold it had in its section, in each section of
     /// `to`, and unfold it where it was. This is for files that were
     /// staged or unstaged as a whole. A file that gets unstaged may end up
@@ -519,6 +522,9 @@ pub struct App {
     /// The commit whose contents are being edited, which the next commit
     /// replaces.
     pub editing: Option<rebase::Editing>,
+    /// The commit being split, and the changes picked for the new commit.
+    /// While this is set, only the detail pane takes input.
+    pub split: Option<split::Split>,
 
     pub split_diff: bool,
     /// Whether the user has shown or hidden the sidebar. `None` means it
@@ -678,6 +684,7 @@ impl App {
             amend: false,
             message_before_amend: None,
             editing: None,
+            split: None,
             split_diff: false,
             sidebar_visible: None,
             sidebar_width: 28,
@@ -1214,6 +1221,18 @@ impl App {
                             self.detail.set_commit(Arc::new(c));
                             self.detail.set_commit_folds(folded);
                             self.rebuild_doc();
+                            // Nothing in the commit's header can be picked,
+                            // so a split starts at the first file.
+                            if matches!(source, doc::Source::Split(_))
+                                && let Some(Row::Meta(_)) = self.detail.rows.get(self.detail.cursor)
+                                && let Some(i) = self
+                                    .detail
+                                    .rows
+                                    .iter()
+                                    .position(|r| matches!(r, Row::File { .. }))
+                            {
+                                self.detail.cursor = i;
+                            }
                         }
                         Err(e) => {
                             self.detail.commit = None;
@@ -1499,6 +1518,13 @@ impl App {
         if self.detail.source == source {
             return;
         }
+        // While a commit is being split, the pane stays on it, whatever
+        // happens to the history's selection.
+        if let Some(s) = &self.split
+            && source != doc::Source::Split(s.commit)
+        {
+            return;
+        }
         // The message editor belongs to the commit it was opened on. This
         // happens when that commit leaves the history, for example because
         // something outside tergi rewrote the branch.
@@ -1717,6 +1743,7 @@ impl App {
                         self.message_before_amend = None;
                     }
                     After::OpenPlannerDone => self.planner = None,
+                    After::EndSplit => self.end_split(),
                     After::MoveFolds { files, to } => {
                         let mut changes = Vec::new();
                         for (from, path) in files {
@@ -1884,13 +1911,15 @@ async fn load_detail(repo: &Repo, request: Option<DetailRequest>) -> Option<Load
         context,
         store,
     } = request?;
-    let (id, base) = match source {
-        doc::Source::Commit(id) | doc::Source::Stash(id) => (id, None),
-        doc::Source::Compare { from, to } => (to, Some(from)),
+    let (id, base, renames) = match source {
+        doc::Source::Commit(id) | doc::Source::Stash(id) => (id, None, true),
+        doc::Source::Compare { from, to } => (to, Some(from), true),
+        doc::Source::Split(id) => (id, None, false),
         doc::Source::None | doc::Source::Workdir => return None,
     };
     let commit =
-        crate::git::commit::load_against(&repo.git, id, base, context, DEFAULT_LINE_LIMIT).await;
+        crate::git::commit::load_with(&repo.git, id, base, context, DEFAULT_LINE_LIMIT, renames)
+            .await;
     let folded = match (&commit, store, source.fold_key()) {
         (Ok(_), Some(store), Some(key)) => {
             crate::util::blocking(move || {

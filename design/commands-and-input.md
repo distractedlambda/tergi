@@ -25,9 +25,12 @@ instead. `background-work.md` explains why.
 
 Each pane builds a list of `ActionDef`s from its current selection:
 `history_actions`, `detail_actions`, `sidebar_actions`, plus fixed lists
-for the message box, the editor for reword and squash messages, and the
-planner. `App::actions` picks the list for
-the focused pane. `global_actions` adds the ones that work everywhere,
+for the message box, the editor for reword and squash messages, the
+planner, and splitting a commit (`split_actions`, see
+`rewriting-history.md`). `App::actions` picks the list for
+the focused pane. While a commit is being split, `split::allows` also
+filters every list, and `run_cmd` refuses the commands it doesn't
+allow. `global_actions` adds the ones that work everywhere,
 such as the palette and quit. `repo_actions` lists the git operations on
 the whole repository, such as fetch, push and stage all.
 

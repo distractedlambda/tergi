@@ -1,8 +1,8 @@
 # Rewriting history
 
-tergi can reword, squash, fix up, drop, edit and reorder commits, and
-edit what they contain, either one at a time from the history or
-several at once from the rebase planner. Most of it runs `git rebase
+tergi can reword, squash, fix up, drop, edit and reorder commits, edit
+what they contain and split them in two, either one at a time from the
+history or several at once from the rebase planner. Most of it runs `git rebase
 -i`, but git never opens an editor.
 This document explains how that works and what tergi refuses to do.
 
@@ -239,6 +239,108 @@ rebase it stopped is over. The ops report the new `Editing` back by
 sending a `ReadDone` event before they return, so it reaches the app
 before their result does.
 
+## Splitting a commit
+
+`.S` splits a commit in two. The user picks some of its changes in the
+detail pane, and they go into a new commit, either right before the
+commit or right after it. The rest stay in the commit, with its message.
+Both commits get the commit's author and author date. The committer and
+the committer date are new, as they are after a rebase. The user only
+writes the message of the new commit, which starts with the
+`Co-authored-by` lines of the commit's message (`split::co_authors`),
+below an empty line for the subject.
+
+### The mode
+
+`Cmd::SplitCommit` first runs `split::check` in the background, which
+refuses what a rebase would: merges, commits that aren't on the current
+branch or have a merge after them, and a repository in the middle of
+something else. Then `App::start_split` sets `App::split` and shows the
+commit as `Source::Split`. It only starts if the history still selects
+the commit and no dialog, planner or editor has opened in the meantime.
+
+While `App::split` is set:
+
+- `Context::Split` gives the detail pane its own actions
+  (`split_actions`): Space picks or unpicks what the cursor is on, `b`
+  and `a` split out before or after, Esc stops, and the detail pane's
+  movement and folding keys work as usual.
+- `run_cmd` refuses every command that `split::allows` doesn't list,
+  with a message that says how to get out. The list has the commands
+  that pick, finish or stop, move around the detail pane, or change how
+  things are shown. `all_actions` leaves the others out, so they aren't
+  in the help or the palette either.
+- `show_source` ignores every source but the split commit, so a reload
+  or a change of the history's selection can't take the pane away.
+- The sidebar and the history are drawn faded, as the detail pane is
+  when its contents are out of date. Clicks, right clicks and the
+  scroll wheel do nothing there, and the mouse doesn't highlight them.
+  Focus can't leave the detail pane.
+- The pane leaves three rows at its top for a header, which names the
+  commit and counts what is picked.
+
+The split loads the commit with `commit::load_plain`, which passes
+`--no-renames`. A rename then shows as a deleted file and an added one,
+but every file has one path, so a patch of the picked lines applies to
+one place, and the picks can be kept by path.
+
+`app::split::Split` keeps the picks per path: whole files in one set,
+and the picked changed lines of the other files in another, each line
+as its kind and its number on its own side. Unlike its place in the
+hunks, that stays the same when the diff loads again with another
+number of context lines, or in full. Some files can only be picked as a
+whole (`split::whole_only`): binary and too-large files, files without
+hunks (a change of mode, say), type changes, symlinks and submodules,
+whose "lines" are a path and a commit, and text that isn't UTF-8.
+The commit's diff only has that text with the bad bytes replaced, so a
+patch of it wouldn't apply. A file with all its lines picked counts as a
+whole file too.
+
+The pane marks what is picked with ✓, and with ◦ for a file, a hunk or
+a pair of lines that is partly picked. Picked lines get a tinted
+background in the gutter.
+
+`b` and `a` open the message editor in the detail pane, as for a
+reword. They refuse if nothing is picked, or everything is. If the
+user cancels the editor, `Split::message` keeps what they wrote, and
+the editor starts with it next time. A message that is empty, or has
+nothing but the prefilled co-authors, opens the editor again.
+
+### The git side
+
+`split::split` builds the first of the two commits' trees in a scratch
+index, `.git/tergi/split-index`, so the user's index and working tree
+stay as they are:
+
+- Splitting out before, the first commit is the parent with the picked
+  changes. The index starts as the parent's tree, or empty for a root
+  commit, and the picked lines go in forward, as when staging them.
+- Splitting out after, the first commit is the commit without them. The
+  index starts as the commit's tree, and the picked lines go in in
+  reverse, as when unstaging them.
+
+Whole files go in with `update-index --index-info`, with the mode and
+blob of the other side of the diff, or a zero mode to remove the file.
+Picked lines go in with `ops::apply_lines_with`, which runs `git apply
+--cached` with `GIT_INDEX_FILE` set. `write-tree` gives the tree. If
+it is the tree that the first commit would have with nothing picked,
+or with everything picked, tergi refuses.
+
+The second of the two commits always has the commit's own tree. Both
+are made with `git commit-tree`, with the author from `Author::env`.
+The commit that keeps the message gets its bytes as `cat-file` prints
+them, and the encoding that the commit's header names. The new message
+goes through `git stripspace`, which keeps lines that start with `#`,
+as committing from tergi does.
+
+If the commit is HEAD, `update-ref` moves the branch to the second
+commit, naming the old HEAD, so it fails if the branch moved. Otherwise
+`rebase::run_onto` replays the commits after it onto the second commit
+with `git rebase -i --autostash --onto`. The trees don't change, so
+that can't conflict. When the operation is done, `After::EndSplit`
+ends the mode. If it fails, the mode stays, with the picks and the
+message, so the user can try again or stop.
+
 ## Messages for rewords and squashes
 
 Reword and squash need a message first. `run_cmd` reads the current
@@ -394,6 +496,20 @@ editor in the detail pane, and
 and `edits_the_contents_of_a_commit` does the same for `.E`.
 `aborting_ends_an_edit_of_the_contents` checks that the edit ends with
 its rebase.
+`splits_picked_changes_out_before_a_commit` and
+`splits_picked_changes_out_after_a_commit` split a commit from the
+keyboard, picking files and hunks, and check the co-authors in the
+message and the authors of both commits.
+`splitting_keeps_to_the_detail_pane` checks that the other panes take
+no clicks or focus while splitting, and that Esc asks first when
+something is picked.
+
+`tests/split.rs` runs `split::split` itself: picked lines and whole
+files before an older commit and after HEAD, added and deleted files
+split by lines, modes, the root commit, picks that change nothing or
+everything, merges and commits off the branch, and messages with `#`
+lines and a non-UTF-8 encoding. `tests/ui_props.rs` has a step that
+starts a split, so its random sessions pick, split and stop too.
 `squashes_commits_selected_with_v`,
 `selects_commits_with_shift_and_the_mouse`,
 `selects_commits_apart_with_space_and_ctrl` and
@@ -407,3 +523,6 @@ the current executable is the test runner, not tergi.
 - Ranges with merge commits are refused.
 - Moving a commit with Ctrl+J or Ctrl+K runs a whole rebase for one
   step. The planner is the way to make several moves at once.
+- Splitting shows a renamed file as a deleted file and an added one.
+  Picking one of them without the other splits the rename in two.
+- Splitting keeps the author date, but not the committer date.

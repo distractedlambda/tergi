@@ -37,7 +37,7 @@ use common::ui::Ui;
 use tergi::app::cmd::{Cmd, Overlay};
 use tergi::app::doc::Source;
 use tergi::app::input::{Target, palette_filter};
-use tergi::app::{AppEvent, Focus, REFRESH_ALL};
+use tergi::app::{AppEvent, Focus, REFRESH_ALL, Selected};
 
 /// Files that the steps write and delete. Some of them are in the
 /// repository from the start.
@@ -132,6 +132,10 @@ enum Step {
     /// Open the palette and run one of its commands.
     Palette(Index),
     FocusGained,
+    /// Start splitting the commit that the history selects, as `.S` does,
+    /// and wait for it to load. Keys and clicks seldom get there on their
+    /// own.
+    Split,
     Write(usize, Content),
     Remove(usize),
     RemoveDir,
@@ -266,6 +270,10 @@ fn step() -> impl Strategy<Value = Step> {
         1 => size().prop_map(|(w, h)| Step::Resize(w, h)),
         5 => any::<Index>().prop_map(Step::Palette),
         1 => Just(Step::FocusGained),
+        2 => Just(Step::Split),
+        // Space picks changes while splitting, and stages or folds them
+        // otherwise.
+        2 => Just(Step::Key(KeyCode::Char(' '), KeyModifiers::NONE)),
         3 => (0..PATHS.len(), content()).prop_map(|(p, c)| Step::Write(p, c)),
         1 => (0..PATHS.len()).prop_map(Step::Remove),
         1 => Just(Step::RemoveDir),
@@ -559,6 +567,12 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
             ))));
         }
         Step::FocusGained => ui.handle(AppEvent::Input(Event::FocusGained)),
+        Step::Split => {
+            if let Selected::Commit(id) = ui.app.history.selected {
+                ui.run_cmd(Cmd::SplitCommit(id));
+                wait_quiet(ui)?;
+            }
+        }
         Step::Write(p, c) => write(s, PATHS[*p], c),
         Step::Remove(p) => {
             let _ = std::fs::remove_file(s.file(PATHS[*p]));
@@ -679,6 +693,19 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
             "planner row {} of {} is selected\n{}",
             p.selected,
             p.rows.len(),
+            screen()
+        );
+    }
+
+    // A split keeps the detail pane on its commit, and the other panes
+    // out of reach, until it ends.
+    if let Some(sp) = &a.split {
+        prop_assert_eq!(a.detail.source, Source::Split(sp.commit), "{}", screen());
+        prop_assert!(a.planner.is_none(), "{}", screen());
+        prop_assert!(
+            a.focus == Focus::Detail,
+            "{:?} has focus while splitting\n{}",
+            a.focus,
             screen()
         );
     }

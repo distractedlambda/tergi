@@ -34,13 +34,16 @@ pub enum Source {
         from: ObjectId,
         to: ObjectId,
     },
+    /// A commit that is being split, loaded without renames
+    /// (`commit::load_plain`).
+    Split(ObjectId),
 }
 
 impl Source {
     /// The commit this source shows, if it shows one.
     pub fn commit_id(&self) -> Option<ObjectId> {
         match self {
-            Source::Commit(id) | Source::Stash(id) => Some(*id),
+            Source::Commit(id) | Source::Stash(id) | Source::Split(id) => Some(*id),
             Source::None | Source::Workdir | Source::Compare { .. } => None,
         }
     }
@@ -49,7 +52,7 @@ impl Source {
     pub fn is_commit(&self) -> bool {
         matches!(
             self,
-            Source::Commit(_) | Source::Stash(_) | Source::Compare { .. }
+            Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } | Source::Split(_)
         )
     }
 
@@ -58,7 +61,9 @@ impl Source {
     /// because its folds are kept by section.
     pub fn fold_key(&self) -> Option<Vec<u8>> {
         match self {
-            Source::Commit(id) | Source::Stash(id) => Some(id.as_bytes().to_vec()),
+            Source::Commit(id) | Source::Stash(id) | Source::Split(id) => {
+                Some(id.as_bytes().to_vec())
+            }
             Source::Compare { from, to } => Some([from.as_bytes(), to.as_bytes()].concat()),
             Source::None | Source::Workdir => None,
         }
@@ -512,17 +517,19 @@ impl Detail {
 
         match &self.source {
             Source::None => {}
-            Source::Commit(_) | Source::Stash(..) | Source::Compare { .. } => match &commit {
-                Some(c) => {
-                    self.build_meta(c, labels, theme, cfg);
-                    self.build_files(Section::Commit, &c.files, split, cfg);
+            Source::Commit(_) | Source::Stash(..) | Source::Compare { .. } | Source::Split(_) => {
+                match &commit {
+                    Some(c) => {
+                        self.build_meta(c, labels, theme, cfg);
+                        self.build_files(Section::Commit, &c.files, split, cfg);
+                    }
+                    None => self.rows.push(Row::Empty(if self.loading {
+                        "Loading…".into()
+                    } else {
+                        String::new()
+                    })),
                 }
-                None => self.rows.push(Row::Empty(if self.loading {
-                    "Loading…".into()
-                } else {
-                    String::new()
-                })),
-            },
+            }
             Source::Workdir => match workdir {
                 Some(w) => {
                     let mut any = false;

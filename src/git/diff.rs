@@ -5,7 +5,7 @@ use bstr::{BStr, BString, ByteSlice as _};
 
 use crate::git::ObjectId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineKind {
     Context,
     Add,

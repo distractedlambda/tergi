@@ -1344,6 +1344,234 @@ fn aborting_ends_an_edit_of_the_contents() {
     assert_eq!(s.log(), ["Add c", "Add b", "Add a"]);
 }
 
+/// Commit everything as Ann, at a fixed time.
+fn commit_as_ann(s: &Scratch, msg: &str) {
+    s.sh(&["add", "-A"]);
+    s.sh(&[
+        "commit",
+        "-q",
+        "-m",
+        msg,
+        "--author=Ann <ann@example.com>",
+        "--date=@1000000000 +0200",
+    ]);
+}
+
+/// A commit to split, with two hunks in `a.txt` and a new `b.txt`, between
+/// two others.
+fn repo_to_split(msg: &str) -> Scratch {
+    let s = Scratch::new();
+    s.write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    s.commit_all("Base");
+    s.write("a.txt", "top\n1\n2\n3\n4\n5\n6\n7\n8\n9\nbottom\n");
+    s.write("b.txt", "b\n");
+    commit_as_ann(&s, msg);
+    s.write("c.txt", "c\n");
+    s.commit_all("Later");
+    s
+}
+
+/// Select the middle commit of `repo_to_split` and start splitting it.
+fn start_split(s: &Scratch) -> Ui {
+    let mut ui = Ui::open(s);
+    ui.wait_loaded(3);
+    ui.select_commit(2);
+    ui.dot('S');
+    ui.wait("the split", |u| {
+        u.app.split.is_some()
+            && u.app.detail.source == Source::Split(u.app.history.commits[1].id)
+            && u.app.detail.commit.is_some()
+    });
+    assert_eq!(ui.app.focus, Focus::Detail);
+    ui
+}
+
+/// The row of the file at `path` in the commit's diff.
+fn file_row(ui: &Ui, path: &str) -> usize {
+    let files = &ui.app.detail.commit.as_ref().expect("commit").files;
+    let fi = files
+        .iter()
+        .position(|f| f.path() == path.as_bytes())
+        .expect("file");
+    ui.app
+        .detail
+        .rows
+        .iter()
+        .position(|r| matches!(r, Row::File { file, .. } if *file == fi))
+        .expect("file row")
+}
+
+fn author_of(s: &Scratch, rev: &str) -> String {
+    s.sh(&["log", "-1", "--format=%an <%ae> %ad", "--date=raw", rev])
+        .trim()
+        .to_string()
+}
+
+fn edit_text(ui: &Ui) -> String {
+    ui.app.edit.as_ref().expect("the editor").input.text.text()
+}
+
+/// Picking a file and a hunk of another one and splitting them out before
+/// the commit makes a commit of them with a new message and the original
+/// author, and leaves the rest with the original message.
+#[test]
+fn splits_picked_changes_out_before_a_commit() {
+    let s = repo_to_split("Change things\n\nCo-authored-by: Bo <bo@example.com>");
+    let mut ui = start_split(&s);
+    assert!(ui.screen().contains("Splitting"), "{}", ui.screen());
+    // The cursor starts on the first file, and Space picks all of it, and
+    // takes it out again.
+    assert_eq!(ui.app.detail.cursor, file_row(&ui, "a.txt"));
+    ui.key(KeyCode::Char(' '));
+    assert!(
+        ui.screen()
+            .contains("Picked 2 changed lines in 1 of 2 files"),
+        "{}",
+        ui.screen()
+    );
+    ui.key(KeyCode::Char(' '));
+    assert!(ui.app.split.as_ref().is_some_and(|s| s.is_empty()));
+
+    // Pick the first hunk of a.txt, and all of b.txt.
+    let hunk = file_row(&ui, "a.txt") + 1;
+    assert!(matches!(
+        ui.app.detail.rows[hunk],
+        Row::Hunk { hunk: 0, .. }
+    ));
+    ui.app.detail_move_to(hunk, false);
+    ui.key(KeyCode::Char(' '));
+    ui.app.detail_move_to(file_row(&ui, "b.txt"), false);
+    ui.key(KeyCode::Char(' '));
+    assert!(
+        ui.screen()
+            .contains("Picked 2 changed lines in 2 of 2 files"),
+        "{}",
+        ui.screen()
+    );
+
+    // The message starts with the co-authors, below an empty subject.
+    ui.key(KeyCode::Char('b'));
+    assert_eq!(edit_text(&ui), "\n\nCo-authored-by: Bo <bo@example.com>");
+    ui.type_text("Add the top and b");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the split to finish", |u| {
+        u.app.split.is_none() && u.app.busy.is_none()
+    });
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(
+        s.log(),
+        ["Later", "Change things", "Add the top and b", "Base"],
+        "{}",
+        ui.screen()
+    );
+    let ann = "Ann <ann@example.com> 1000000000 +0200";
+    assert_eq!(author_of(&s, "HEAD~1"), ann);
+    assert_eq!(author_of(&s, "HEAD~2"), ann);
+    assert_eq!(
+        s.sh(&["log", "-1", "--format=%B", "HEAD~2"]),
+        "Add the top and b\n\nCo-authored-by: Bo <bo@example.com>\n\n"
+    );
+    assert_eq!(
+        s.sh(&["show", "HEAD~2:a.txt"]),
+        "top\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    );
+    assert_eq!(
+        s.sh(&["diff", "--name-only", "HEAD~2", "HEAD~1"]),
+        "a.txt\n"
+    );
+    // The pane goes back to what the history selects.
+    ui.wait("the history", |u| u.app.history.commits.len() == 4);
+    assert!(matches!(ui.app.detail.source, Source::Commit(_)));
+}
+
+/// Splitting out after the commit asks again for a message if none is
+/// written.
+#[test]
+fn splits_picked_changes_out_after_a_commit() {
+    let s = repo_to_split("Change things");
+    let mut ui = start_split(&s);
+    // Nothing is picked yet.
+    ui.key(KeyCode::Char('a'));
+    assert!(ui.app.edit.is_none());
+    ui.app.detail_move_to(file_row(&ui, "b.txt"), false);
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Char('a'));
+    assert_eq!(edit_text(&ui), "");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert!(ui.app.edit.is_some(), "{}", ui.screen());
+    assert!(ui.app.busy.is_none());
+    ui.type_text("Add b");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the split to finish", |u| {
+        u.app.split.is_none() && u.app.busy.is_none()
+    });
+    assert_eq!(
+        s.log(),
+        ["Later", "Add b", "Change things", "Base"],
+        "{}",
+        ui.screen()
+    );
+    assert_eq!(
+        s.sh(&["diff", "--name-only", "HEAD~2", "HEAD~1"]),
+        "b.txt\n"
+    );
+}
+
+/// While a commit is being split, the history and the sidebar take no
+/// clicks, focus stays in the detail pane, and the git menu doesn't open.
+/// Esc asks before it drops what is picked.
+#[test]
+fn splitting_keeps_to_the_detail_pane() {
+    let s = repo_to_split("Change things");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    ui.select_commit(2);
+    let row = ui.find_hit(|t| *t == Target::HistoryRow(3));
+    let before = ui.term.backend().buffer()[(row.x + 4, row.y)].fg;
+    ui.dot('S');
+    ui.wait("the split", |u| {
+        u.app.split.is_some() && u.app.detail.commit.is_some()
+    });
+    // The history is drawn faded.
+    let after = ui.term.backend().buffer()[(row.x + 4, row.y)].fg;
+    assert_ne!(before, after);
+    let selected = ui.app.history.selected;
+    ui.click(MouseButton::Left, row);
+    assert_eq!(ui.app.history.selected, selected);
+    assert!(ui.app.split.is_some());
+    ui.key(KeyCode::Tab);
+    assert_eq!(ui.app.focus, Focus::Detail);
+    ui.key(KeyCode::Char(','));
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert!(
+        ui.screen().contains("Finish splitting the commit"),
+        "{}",
+        ui.screen()
+    );
+
+    // With nothing picked, Esc stops at once.
+    ui.key(KeyCode::Esc);
+    assert!(ui.app.split.is_none());
+    ui.wait("the commit", |u| {
+        matches!(u.app.detail.source, Source::Commit(_)) && u.app.detail.commit.is_some()
+    });
+
+    ui.dot('S');
+    ui.wait("the split", |u| {
+        u.app.split.is_some() && u.app.detail.commit.is_some()
+    });
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Esc);
+    assert!(
+        matches!(ui.app.overlays.last(), Some(Overlay::Confirm { .. })),
+        "{}",
+        ui.screen()
+    );
+    ui.key(KeyCode::Char('y'));
+    assert!(ui.app.split.is_none());
+    assert_eq!(s.log(), ["Later", "Change things", "Base"]);
+}
+
 /// The message editor takes the place of the commit message in the
 /// detail pane, rather than opening a dialog.
 #[test]

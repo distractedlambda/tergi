@@ -195,6 +195,7 @@ toggles amend.
 | `.d` | Drop |
 | `.e` | Stop at the commit so you can edit it |
 | `.E` | Edit the commit's contents: take it off the branch with its changes staged and its message in the message box |
+| `.S` | Split the commit in two: pick the changes that go into a new commit before or after it |
 | `.` Ctrl+K / Ctrl+J | Move the commit up or down |
 | `.A` | Amend the staged changes into this commit |
 | `.i` | Open the rebase planner from this commit |
@@ -294,6 +295,17 @@ are. For an older one, tergi starts a rebase that stops at the commit,
 and committing continues it once nothing is left to commit. To split
 the commit, leave part of it unstaged: the rebase waits until you have
 committed the rest too.
+
+`.S` splits a commit in two without touching your index or working
+tree. The detail pane shows the commit, and the other panes fade until
+you are done. Pick files, hunks or lines with Space (or select lines
+with `v` first), then press `b` to put them in a new commit before the
+commit, or `a` to put them in one after it. You write the new commit's
+message, which starts with the commit's `Co-authored-by` lines. The
+rest of the changes keep the commit's message, and both commits keep
+its author and author date. Esc stops without changing anything. While
+splitting, a renamed file shows as a deleted file and an added one.
+
 Ranges that contain merge commits are refused, because tergi doesn't
 try to recreate merges.
 

@@ -398,7 +398,10 @@ impl App {
     pub fn ascend(&mut self) {
         self.detail.anchor = None;
         if self.detail.depth() == Depth::Files {
-            self.focus = Focus::History;
+            // While a commit is being split, the history takes no input.
+            if self.split.is_none() {
+                self.focus = Focus::History;
+            }
         } else if let Some(i) = self.detail.parent_row() {
             self.detail.cursor = i;
             self.ensure_doc_visible();
@@ -835,6 +838,15 @@ impl App {
         {
             return;
         }
+        // While a commit is being split, the other panes take no input.
+        if self.split.is_some()
+            && matches!(
+                target,
+                Target::SidebarRow(_) | Target::HistoryRow(_) | Target::Message
+            )
+        {
+            return;
+        }
         match target {
             Target::Splitter(s) => self.drag = Some(Drag::Splitter(s)),
             Target::SidebarRow(i) => {
@@ -1030,6 +1042,7 @@ impl App {
             }
             // The panes behind the planner have no menu while it's open.
             _ if self.planner.is_some() => return,
+            Some(Target::SidebarRow(_) | Target::HistoryRow(_)) if self.split.is_some() => return,
             Some(&Target::SidebarRow(i)) => {
                 self.focus = Focus::Sidebar;
                 self.sidebar_select(i);
@@ -1149,6 +1162,9 @@ impl App {
             if let Some(p) = &mut self.planner {
                 apply(&mut p.scroll, p.rows.len().saturating_sub(1));
             }
+            return;
+        }
+        if self.split.is_some() && !inside(self.areas.detail_frame) {
             return;
         }
         if inside(self.areas.sidebar_frame) {

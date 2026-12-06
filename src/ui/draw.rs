@@ -15,6 +15,7 @@ use crate::app::cmd::{ActionDef, Cmd, Context, Overlay, SideKey, SideRow};
 use crate::app::doc::{Row, Section, Source};
 use crate::app::input::{Target, palette_filter};
 use crate::app::planner::PlanAction;
+use crate::app::split::Picked;
 use crate::app::{App, DETAIL_GRACE, Drag, Focus, HISTORY_ROW_HEIGHT, Level, Splitter, side_of};
 use crate::git::diff::{DiffLine, FileStatus, LineKind};
 use crate::git::graph::DOWN;
@@ -97,6 +98,12 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             let lit = focus == Some(Focus::History) && !editing;
             pane_frame(a, buf, a.areas.history_frame, t.bg, lit);
             draw_history(a, buf, &mut hits);
+            // While a commit is being split, only the detail pane takes
+            // input, and the others fade to show it.
+            if a.split.is_some() {
+                fade(buf, a.areas.sidebar_frame, t.bg);
+                fade(buf, a.areas.history_frame, t.bg);
+            }
             let lit = matches!(focus, Some(Focus::Detail | Focus::Message)) || editing;
             pane_frame(a, buf, a.areas.detail_frame, t.bg, lit);
             draw_detail(a, buf, &mut hits);
@@ -137,6 +144,10 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     }
     request_visible_highlights(app);
 }
+
+/// The rows at the top of the detail pane that say which commit is being
+/// split, and what is picked: two lines of text and a blank one.
+const SPLIT_HEADER: u16 = 3;
 
 fn layout(app: &mut App, area: Rect) {
     let banner = u16::from(app.repo_state != RepoState::Clean && area.height > 4);
@@ -182,6 +193,9 @@ fn layout(app: &mut App, area: Rect) {
         app.areas.message = Rect::new(d.x + 1, d.y + 1, d.width.saturating_sub(2), lines);
         let used = (lines + 2).min(d.height);
         app.areas.doc = Rect::new(d.x, d.y + used, d.width, d.height - used);
+    } else if app.split.is_some() && d.height > SPLIT_HEADER + 3 {
+        app.areas.message = Rect::default();
+        app.areas.doc = Rect::new(d.x, d.y + SPLIT_HEADER, d.width, d.height - SPLIT_HEADER);
     } else if app.edit.is_none() && app.detail.source == Source::Workdir && d.height > 8 {
         let lines = app.message.line_count().clamp(2, 8) as u16;
         app.areas.message = Rect::new(d.x + 1, d.y + 1, d.width.saturating_sub(2), lines);
@@ -251,9 +265,7 @@ fn keep_detail_picture(app: &mut App, buf: &mut Buffer) {
                 if let (Some(from), Some(to)) = (pic.cell(p), buf.cell_mut(p)) {
                     to.clone_from(from);
                     if waited {
-                        let cell_bg = mix(to.bg, bg, 50);
-                        to.fg = mix(to.fg, cell_bg, 60);
-                        to.bg = cell_bg;
+                        fade_cell(to, bg);
                     }
                 }
             }
@@ -271,6 +283,37 @@ fn keep_detail_picture(app: &mut App, buf: &mut Buffer) {
         }
         _ => {}
     }
+}
+
+/// Fade the cells of `r` towards the background `bg`, for parts of the
+/// screen that are out of date or take no input.
+fn fade(buf: &mut Buffer, r: Rect, bg: Color) {
+    for p in r.positions() {
+        if let Some(c) = buf.cell_mut(p) {
+            fade_cell(c, bg);
+        }
+    }
+}
+
+fn fade_cell(c: &mut ratatui::buffer::Cell, bg: Color) {
+    let cell_bg = mix(c.bg, bg, 50);
+    c.fg = mix(c.fg, cell_bg, 60);
+    c.bg = cell_bg;
+}
+
+/// The mark for something picked for the new commit of a split, and its
+/// color.
+fn pick_mark(t: &Theme, p: Picked) -> (&'static str, Color) {
+    match p {
+        Picked::All => ("✓", t.accent),
+        Picked::Some => ("◦", t.accent),
+        Picked::None => (" ", t.dim),
+    }
+}
+
+/// The background of the line numbers of a picked line.
+fn pick_bg(t: &Theme) -> Color {
+    mix(t.accent, t.bg, 70)
 }
 
 /// Mix `pct` percent of `b` into `a`. Colors that aren't RGB stay as they
@@ -297,6 +340,10 @@ fn hovered(app: &App, r: Rect) -> bool {
         return false;
     }
     let (x, y) = app.mouse;
+    let faded = [app.areas.sidebar_frame, app.areas.history_frame];
+    if app.split.is_some() && faded.iter().any(|f| f.contains(Position::new(x, y))) {
+        return false;
+    }
     x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
 }
 
@@ -1030,8 +1077,71 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             Target::Message
         };
         hits.push((m, target));
+    } else if app.split.is_some() && app.areas.doc.y > d.y {
+        draw_split_header(app, buf, d);
     }
     draw_doc(app, buf, hits);
+}
+
+/// Say which commit is being split, and how much is picked.
+fn draw_split_header(app: &App, buf: &mut Buffer, d: Rect) {
+    let Some(s) = &app.split else { return };
+    let t = &app.theme;
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let commit = app.detail.commit.as_ref().filter(|c| c.id == s.commit);
+    let subject = commit.and_then(|c| c.message.lines().next()).unwrap_or("");
+    let end = d.right().saturating_sub(1);
+    let mut x = put(
+        buf,
+        d.x + 1,
+        d.y,
+        "Splitting",
+        end.saturating_sub(d.x + 1),
+        bold.fg(t.accent),
+    );
+    x = put(
+        buf,
+        x + 1,
+        d.y,
+        &s.commit.short(),
+        end.saturating_sub(x + 1),
+        bold.fg(t.accent),
+    );
+    put(
+        buf,
+        x + 1,
+        d.y,
+        subject,
+        end.saturating_sub(x + 1),
+        bold.fg(t.fg),
+    );
+    let files = commit.map_or(&[][..], |c| c.files.as_slice());
+    let text = if s.is_empty() {
+        "Pick the changes that go into a new commit".to_string()
+    } else {
+        let (n, lines) = s.counts(files);
+        let plural = |n: usize, word: &str| {
+            if n == 1 {
+                format!("{n} {word}")
+            } else {
+                format!("{n} {word}s")
+            }
+        };
+        format!(
+            "Picked {} in {} of {}",
+            plural(lines, "changed line"),
+            n,
+            plural(files.len(), "file"),
+        )
+    };
+    put(
+        buf,
+        d.x + 1,
+        d.y + 1,
+        &text,
+        end.saturating_sub(d.x + 1),
+        Style::default().fg(t.dim),
+    );
 }
 
 fn status_color(t: &Theme, s: FileStatus) -> Color {
@@ -1072,12 +1182,13 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 && matches!(app.drag, None | Some(Drag::HunkEdge { .. }))
         };
         let in_sel = sel.is_some_and(|(lo, hi)| (lo..=hi).contains(&i));
-        let cx = LineCx {
+        let mut cx = LineCx {
             app,
             a,
             g,
             in_sel,
             is_cursor,
+            picked: [false; 2],
         };
         match row {
             Row::Empty(text) => {
@@ -1167,6 +1278,17 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     1,
                     st.fg(t.dim),
                 );
+                if let Some(s) = &app.split {
+                    let (mark, fg) = pick_mark(t, s.file(f));
+                    x = put(
+                        buf,
+                        x + 1,
+                        y,
+                        mark,
+                        1,
+                        st.fg(fg).add_modifier(Modifier::BOLD),
+                    );
+                }
                 x = put(
                     buf,
                     x + 1,
@@ -1227,12 +1349,21 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 };
                 fill(buf, rr, bg);
                 let header = h.header();
+                let mut x = a.x + 1;
+                if let Some(s) = &app.split
+                    && let Some(f) = app.section_files(*sec).get(*file)
+                {
+                    let picked = s.hunks(f, det.shown_hunks(*sec, *file, *hunk));
+                    let (mark, fg) = pick_mark(t, picked);
+                    let style = Style::default().bg(bg).fg(fg).add_modifier(Modifier::BOLD);
+                    x = put(buf, x, y, mark, 1, style) + 1;
+                }
                 put(
                     buf,
-                    a.x + 1,
+                    x,
                     y,
                     &header,
-                    a.width.saturating_sub(2),
+                    a.right().saturating_sub(x + 1),
                     Style::default().bg(bg).fg(t.dim),
                 );
             }
@@ -1279,6 +1410,7 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .get(&(*sec, *file))
                     .and_then(|m| m.get(*hunk))
                     .map(|m| m.marks(*line));
+                cx.picked = [app.split_line(f, l); 2];
                 cx.unified(buf, y, i, l, spans, marks);
             }
             Row::Extra {
@@ -1327,6 +1459,11 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .get(&(*sec as u8, *file))
                     .and_then(|x| x.lines.get(*hunk));
                 let marks = det.marks.get(&(*sec, *file)).and_then(|m| m.get(*hunk));
+                let picked = |l: &Option<usize>| {
+                    l.and_then(|l| h.lines.get(l))
+                        .is_some_and(|l| app.split_line(f, l))
+                };
+                cx.picked = [picked(left), picked(right)];
                 if !det.is_split() {
                     // A removed line and the added line it became, shown as
                     // one.
@@ -1364,6 +1501,9 @@ struct LineCx<'a> {
     g: u16,
     in_sel: bool,
     is_cursor: bool,
+    /// Whether the line on each side of the row is picked for the new
+    /// commit of a split. A row with one line has it on both sides.
+    picked: [bool; 2],
 }
 
 impl LineCx<'_> {
@@ -1382,6 +1522,8 @@ impl LineCx<'_> {
             t.line_sel
         } else if self.is_cursor {
             t.sel
+        } else if self.picked.contains(&true) {
+            pick_bg(t)
         } else {
             bg
         };
@@ -1427,8 +1569,14 @@ impl LineCx<'_> {
         fill(buf, Rect::new(a.x, y, a.width, 1), bg);
         let tx = self.gutter(buf, y, bg, l.old_no, l.new_no);
         let sign = match l.kind {
+            _ if self.picked[0] => "✓",
             LineKind::Add | LineKind::Del => "▎",
             LineKind::Context => " ",
+        };
+        let fg = match l.kind {
+            _ if self.picked[0] => t.accent,
+            LineKind::Add => t.add_fg,
+            _ => t.del_fg,
         };
         put(
             buf,
@@ -1436,11 +1584,14 @@ impl LineCx<'_> {
             y,
             sign,
             1,
-            Style::default().bg(bg).fg(if l.kind == LineKind::Add {
-                t.add_fg
-            } else {
-                t.del_fg
-            }),
+            Style::default()
+                .bg(bg)
+                .fg(fg)
+                .add_modifier(if self.picked[0] {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         );
         draw_code(
             buf,
@@ -1484,7 +1635,13 @@ impl LineCx<'_> {
         let bg = t.bg;
         fill(buf, Rect::new(a.x, y, a.width, 1), bg);
         let tx = self.gutter(buf, y, bg, old.old_no, new.new_no);
-        put(buf, tx, y, "▎", 1, Style::default().bg(bg).fg(t.accent));
+        let sign = match self.picked {
+            [true, true] => pick_mark(t, Picked::All).0,
+            [false, false] => "▎",
+            _ => pick_mark(t, Picked::Some).0,
+        };
+        let style = Style::default().bg(bg).fg(t.accent);
+        put(buf, tx, y, sign, 1, style.add_modifier(Modifier::BOLD));
 
         let text = inline_text(&old.text, &new.text, pieces);
         // Where each piece starts in `text`.
@@ -1570,14 +1727,28 @@ impl LineCx<'_> {
         };
         let (bg, emph) = line_colors(t, l.kind);
         fill(buf, r, bg);
+        let picked = self.picked[usize::from(side)] && l.kind != LineKind::Context;
         let gutter_bg = if self.in_sel {
             t.line_sel
         } else if self.is_cursor {
             t.sel
+        } else if picked {
+            pick_bg(t)
         } else {
             bg
         };
         fill(buf, Rect::new(x0, y, (g + 2).min(w), 1), gutter_bg);
+        if picked && g + 1 < w {
+            let style = Style::default().bg(gutter_bg).fg(t.accent);
+            put(
+                buf,
+                x0 + g + 1,
+                y,
+                "✓",
+                1,
+                style.add_modifier(Modifier::BOLD),
+            );
+        }
         if self.in_sel && side == 0 {
             put(
                 buf,
@@ -1833,8 +2004,9 @@ fn draw_bottom(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
         .filter(|a| a.hint && a.enabled)
         .collect();
     let ctx = app.context();
-    // While a commit message is being edited, nothing else can run.
-    if ctx != Context::Edit {
+    // While a commit message is being edited, nothing else can run, and
+    // neither can the git menu while a commit is being split.
+    if !matches!(ctx, Context::Edit | Context::Split) {
         actions.extend(app.repo_actions().into_iter().filter(|a| a.hint));
     }
     // The keys that work everywhere go at the right end, so that the
@@ -1848,6 +2020,7 @@ fn draw_bottom(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
                 && match ctx {
                     Context::Message | Context::Edit => false,
                     Context::Planner => matches!(a.cmd, Cmd::Help | Cmd::RepoMenu),
+                    Context::Split => matches!(a.cmd, Cmd::Help | Cmd::ContextMenu),
                     _ => true,
                 }
         })
