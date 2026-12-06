@@ -354,3 +354,24 @@ async fn keeps_lines_that_start_with_a_hash_and_the_encoding() {
     let raw = s.sh(&["cat-file", "commit", "HEAD~1"]);
     assert!(raw.contains("\nencoding ISO-8859-1\n"), "{raw}");
 }
+
+/// The lines of a file that isn't UTF-8 can be picked, and keep their
+/// bytes. "caf\xe9" is "café" in Latin-1.
+#[tokio::test]
+async fn splits_lines_of_a_file_that_is_not_utf8() {
+    let s = Scratch::new();
+    std::fs::write(s.file("f.txt"), b"caf\xe9\n1\n2\n3\n4\n5\n6\n7\nb\xe9\n").expect("write");
+    let base = s.commit_all("base");
+    std::fs::write(s.file("f.txt"), b"caf\xe9\nONE\n2\n3\n4\n5\n6\n7\nb\xff\n").expect("write");
+    let change = s.commit_all("change");
+    let fs = files(&s, &change).await;
+    let f = find(&fs, "f.txt");
+    assert!(!split::whole_only(&f));
+    let mut sp = spec(&change, true);
+    sp.lines = vec![(f.clone(), lines(&f, &["1", "ONE"]))];
+    split::split(&s.git, &exe(), &sp).await.expect("split");
+    let blob = |rev: &str| s.sh_bytes(&[b"show", format!("{rev}:f.txt").as_bytes()]);
+    assert_eq!(blob("HEAD~1"), b"caf\xe9\nONE\n2\n3\n4\n5\n6\n7\nb\xe9\n");
+    assert_eq!(blob("HEAD"), b"caf\xe9\nONE\n2\n3\n4\n5\n6\n7\nb\xff\n");
+    assert_eq!(s.sh(&["rev-parse", "HEAD~2"]), s.sh(&["rev-parse", &base]));
+}

@@ -41,9 +41,8 @@ pub struct Spec {
 /// Whether the changes to a file of a commit's diff can only be split out
 /// all together. That's the case for files without lines to pick, such as
 /// binary files, and for files whose lines a patch can't hold: symlinks
-/// and submodules, whose "lines" are a path and a commit, type changes,
-/// and text that isn't UTF-8, which the commit's diff only has with the
-/// bad bytes replaced.
+/// and submodules, whose "lines" are a path and a commit, and type
+/// changes.
 ///
 /// `files` must come from `commit::load_plain`, so that a file has one
 /// path.
@@ -55,10 +54,6 @@ pub fn whole_only(f: &FileDiff) -> bool {
         || f.status == FileStatus::TypeChange
         || special(&f.old_mode)
         || special(&f.new_mode)
-        || f.hunks
-            .iter()
-            .flat_map(|h| &h.lines)
-            .any(|l| l.text.contains(char::REPLACEMENT_CHARACTER))
 }
 
 /// Fail if commit `id` can't be split: if it's a merge, isn't on the

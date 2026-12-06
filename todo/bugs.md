@@ -117,16 +117,3 @@ are `#not`, a line feed, `$()#(é]case ,-x`, a line feed, and
 `()#b[<time -command [\x0breturnfor &&-x\cA{{a,b}(|'--\cA' in `
 (where `\x0b` is a vertical tab). Smaller texts with an unclosed `(`
 don't show it, so the cause isn't known yet.
-
-## Reverting lines of a commit's file that isn't UTF-8
-
-`.V` on lines of a commit, in the detail pane, fails with "patch does
-not apply" when the file's text isn't valid UTF-8, for example a
-Latin-1 file with `caf\xe9` on a line near the change. `blob_text` in
-`src/git/commit.rs` reads each side of a commit's diff with
-`String::from_utf8_lossy`, so the diff's lines have U+FFFD where the
-file has other bytes. `ops::apply_lines` builds its patch from those
-lines, so the context and removed lines of the patch don't match the
-file. Splitting a commit avoids this by only letting such files be
-picked whole (`split::whole_only`). A fix would keep the raw bytes of
-each line, or refuse to revert lines of such a file.

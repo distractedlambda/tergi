@@ -290,11 +290,11 @@ as its kind and its number on its own side. Unlike its place in the
 hunks, that stays the same when the diff loads again with another
 number of context lines, or in full. Some files can only be picked as a
 whole (`split::whole_only`): binary and too-large files, files without
-hunks (a change of mode, say), type changes, symlinks and submodules,
-whose "lines" are a path and a commit, and text that isn't UTF-8.
-The commit's diff only has that text with the bad bytes replaced, so a
-patch of it wouldn't apply. A file with all its lines picked counts as a
-whole file too.
+hunks (a change of mode, say), type changes, and symlinks and
+submodules, whose "lines" are a path and a commit. Text that isn't
+UTF-8 can be picked by lines, because the commit's diff keeps each
+line's bytes. A file with all its lines picked counts as a whole file
+too.
 
 The pane marks what is picked with ✓, and with ◦ for a file, a hunk or
 a pair of lines that is partly picked. Picked lines get a tinted

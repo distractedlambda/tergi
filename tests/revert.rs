@@ -162,3 +162,43 @@ async fn revert_refuses_lines_that_changed_since() {
     assert!(result.is_err(), "{result:?}");
     assert_eq!(s.read("f.txt"), "1\n2\nTHREE\n4\n5\n");
 }
+
+/// Lines of a file that isn't UTF-8 keep their bytes in the commit's
+/// diff, so a patch of them matches the file. "caf\xe9" is "café" in
+/// Latin-1.
+#[tokio::test]
+async fn revert_lines_of_a_file_that_is_not_utf8() {
+    let s = Scratch::new();
+    std::fs::write(s.file("f.txt"), b"caf\xe9\nx\na\xe9\nend\n").expect("write");
+    s.commit_all("init");
+    std::fs::write(s.file("f.txt"), b"caf\xe9\ny\na\xff\nend\n").expect("write");
+    s.commit_all("change");
+
+    // Swapping one bad byte for another is a change too, though both
+    // lines show the same.
+    let f = in_commit(&s, "HEAD", "f.txt").await;
+    let changed: Vec<&[u8]> = f.hunks[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind != LineKind::Context)
+        .map(|l| l.bytes())
+        .collect();
+    assert_eq!(changed, [&b"x"[..], b"a\xe9", b"y", b"a\xff"]);
+
+    apply_lines(&s.git, &f, ApplyMode::Revert, &select(&f, &["x", "y"]))
+        .await
+        .expect("revert");
+    assert_eq!(
+        std::fs::read(s.file("f.txt")).expect("read"),
+        b"caf\xe9\nx\na\xff\nend\n"
+    );
+    // The other pair has `y` around it, so it needs the file as it was.
+    s.sh(&["checkout", "--", "f.txt"]);
+    apply_lines(&s.git, &f, ApplyMode::Revert, &select(&f, &["a\u{fffd}"]))
+        .await
+        .expect("revert");
+    assert_eq!(
+        std::fs::read(s.file("f.txt")).expect("read"),
+        b"caf\xe9\ny\na\xe9\nend\n"
+    );
+}

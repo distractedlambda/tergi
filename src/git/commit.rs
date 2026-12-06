@@ -2,6 +2,7 @@
 //! against another commit. Git reads the commits, lists the changed files
 //! and hands over the blobs. imara-diff diffs the texts.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -634,19 +635,21 @@ fn files_of(
         f.old_mode = c.old.as_ref().map(|s| s.mode.clone());
         f.new_mode = c.new.as_ref().map(|s| s.mode.clone());
 
-        let old_text = c.old.as_ref().map(|s| blob_text(s, blobs));
-        let new_text = c.new.as_ref().map(|s| blob_text(s, blobs));
-        let binary = old_text.as_ref().is_some_and(|t| t.is_none())
-            || new_text.as_ref().is_some_and(|t| t.is_none());
-        let old_text = old_text.flatten();
-        let new_text = new_text.flatten();
+        let old_data = c.old.as_ref().map(|s| blob_data(s, blobs));
+        let new_data = c.new.as_ref().map(|s| blob_data(s, blobs));
+        let binary = old_data.as_ref().is_some_and(|t| t.is_none())
+            || new_data.as_ref().is_some_and(|t| t.is_none());
+        let old_data = old_data.flatten();
+        let new_data = new_data.flatten();
         if binary {
             f.binary = true;
             texts.push(FileTexts::default());
         } else {
+            // Diff the bytes rather than the text, so that lines that
+            // aren't UTF-8 keep their bytes, which a patch of them needs.
             f.hunks = diff_texts(
-                old_text.as_deref().unwrap_or("").as_bytes(),
-                new_text.as_deref().unwrap_or("").as_bytes(),
+                old_data.as_deref().unwrap_or_default(),
+                new_data.as_deref().unwrap_or_default(),
                 context,
             );
             f.hunks.iter_mut().for_each(super::align::realign);
@@ -654,9 +657,10 @@ fn files_of(
                 f.too_large = true;
                 f.hunks.clear();
             }
+            let text = |d: Option<Cow<[u8]>>| d.map(|d| Arc::from(String::from_utf8_lossy(&d)));
             texts.push(FileTexts {
-                old: old_text,
-                new: new_text,
+                old: text(old_data),
+                new: text(new_data),
             });
         }
         files.push(f);
@@ -671,17 +675,21 @@ fn sort_by_path(files: Vec<FileDiff>, texts: Vec<FileTexts>) -> (Vec<FileDiff>, 
     paired.into_iter().unzip()
 }
 
-/// The text of one side of a change, or `None` if it looks binary.
+/// The contents of one side of a change, or `None` if it looks binary.
 /// Submodule entries are shown the way git shows them.
-fn blob_text(side: &Side, blobs: &HashMap<ObjectId, Vec<u8>>) -> Option<Arc<str>> {
+fn blob_data<'a>(side: &Side, blobs: &'a HashMap<ObjectId, Vec<u8>>) -> Option<Cow<'a, [u8]>> {
     if side.mode == "160000" {
-        return Some(format!("Subproject commit {}\n", side.id).into());
+        return Some(
+            format!("Subproject commit {}\n", side.id)
+                .into_bytes()
+                .into(),
+        );
     }
     let data = blobs.get(&side.id).map_or(&[][..], Vec::as_slice);
     if is_binary(data) {
         return None;
     }
-    Some(String::from_utf8_lossy(data).into())
+    Some(data.into())
 }
 
 /// How many bytes at the start of a file `is_binary` looks at, as git
