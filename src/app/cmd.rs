@@ -1016,6 +1016,15 @@ impl App {
             )),
             _ => None,
         };
+        // `git rebase` takes any revision, so the commit's hash will do.
+        let rebase_onto = self.refs.head_branch.as_ref().map(|branch| {
+            act(
+                Some(Key::ch('R')),
+                format!("Rebase {branch} onto this commit"),
+                Cmd::RebaseOnto(id.to_string().into()),
+            )
+            .enabled(self.refs.head != Some(id))
+        });
         let mut v = vec![
             act(Some(Key::ch('r')), "Reword", Cmd::Reword(id))
                 .hint()
@@ -1074,6 +1083,7 @@ impl App {
             act(Some(Key::ch('V')), "Revert", Cmd::Revert(id)),
         ]);
         v.extend(fast_forward);
+        v.extend(rebase_onto);
         v.extend([
             act(
                 Some(Key::ch('X')),

@@ -275,6 +275,14 @@ Even so, a commit far above `HEAD` can mean a search through most of
 the history. So the last answer is kept, keyed by the two commits, and
 forgotten whenever a batch of the walk changes the list.
 
+The menu also offers to rebase the current branch onto any commit but
+`HEAD` itself. That is the same `RebaseOnto` command as the branch menus
+use, holding the commit's hash instead of a ref name, since
+`git rebase` takes any revision. It needs no check like the one above:
+when the commit is already an ancestor, git reports the branch as up to
+date and changes nothing. With a detached `HEAD`, there is no branch,
+so it isn't offered.
+
 ## Drawing
 
 `draw_history` only draws the entries that are visible, so a long
@@ -330,6 +338,8 @@ how many whole entries fit in the pane, which is how far paging moves.
   `first_load_starts_at_the_top` and `stashes_show_in_the_history`.
   `fast_forwards_only_to_commits_ahead` checks which commits offer a
   fast-forward, and that a detached `HEAD` offers none.
+  `rebases_the_current_branch_onto_a_commit` rebases onto a commit
+  that no branch points at.
 - `hidden_branches_and_stashes_give_no_tips_or_labels` in
   `src/git/refs.rs` checks the filtering, and the tests in
   `src/state.rs` check saving and reading the database, and waiting

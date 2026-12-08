@@ -204,6 +204,7 @@ toggles amend.
 | `.t` | The same for the tags at the commit |
 | `.C` / `.V` | Cherry-pick or revert |
 | `.F` | Fast-forward the current branch to here, if the commit is ahead of it |
+| `.R` | Rebase the current branch onto this commit |
 | `.X` | Reset the current branch to here |
 | `.y` | Copy the hash |
 

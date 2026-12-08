@@ -1788,6 +1788,53 @@ fn fast_forward_fails_rather_than_lose_changes() {
     assert_eq!(s.read("one.txt"), "mine\n");
 }
 
+#[test]
+fn rebases_the_current_branch_onto_a_commit() {
+    let s = branch_behind();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(5);
+    let rebase = |ui: &Ui| {
+        ui.app
+            .actions(Context::History)
+            .into_iter()
+            .find(|a| matches!(a.cmd, Cmd::RebaseOnto(_)))
+            .map(|a| (a.label, a.enabled))
+    };
+    select_rev(&mut ui, &s, "main");
+    assert_eq!(
+        rebase(&ui),
+        Some(("Rebase main onto this commit".to_string(), false))
+    );
+
+    // A commit with no branch at it, and an uncommitted change that
+    // comes back afterwards.
+    s.sh(&["checkout", "-q", "aside"]);
+    s.write("aside2.txt", "aside2\n");
+    s.commit_all("aside2");
+    s.sh(&["checkout", "-q", "main"]);
+    s.write("zero.txt", "changed\n");
+    ui.run_cmd(Cmd::Refresh);
+    ui.wait_loaded(6);
+    select_rev(&mut ui, &s, "aside~1");
+    assert_eq!(
+        rebase(&ui),
+        Some(("Rebase main onto this commit".to_string(), true))
+    );
+    ui.dot('R');
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log(), ["one", "aside", "zero"]);
+    assert_eq!(s.sh(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    assert_eq!(s.read("zero.txt"), "changed\n");
+
+    // With a detached HEAD, there is no branch to rebase.
+    s.sh(&["checkout", "-q", "--detach", "main~1"]);
+    ui.run_cmd(Cmd::Refresh);
+    ui.wait("the detached HEAD", |u| u.app.refs.head_branch.is_none());
+    select_rev(&mut ui, &s, "ahead");
+    assert_eq!(rebase(&ui), None);
+}
+
 /// Commits "one" to "four", each adding a file.
 fn four_commits() -> Scratch {
     let s = Scratch::new();
