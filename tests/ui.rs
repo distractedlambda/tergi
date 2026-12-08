@@ -986,6 +986,39 @@ fn each_file_scrolls_sideways_on_its_own() {
 }
 
 #[test]
+fn lines_without_a_partner_are_marked_all_the_way() {
+    let s = Scratch::new();
+    s.write("a.txt", "keep\nthe cat sat\n");
+    s.commit_all("init");
+    s.write("a.txt", "keep\nthe dog sat\nbrand new\n");
+    s.commit_all("change");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    ui.draw();
+    let t = ui.app.theme.clone();
+    let buf = ui.term.backend().buffer().clone();
+    let a = ui.app.areas.doc;
+    // The background where `text` starts on the screen, and at the right
+    // edge of the pane on that row.
+    let bgs = |text: &str| {
+        for y in a.y..a.bottom() {
+            let row: String = (a.x..a.right()).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(at) = row.find(text) {
+                let x = a.x + row[..at].chars().count() as u16;
+                return (buf[(x, y)].bg, buf[(a.right() - 1, y)].bg);
+            }
+        }
+        panic!("no {text:?} on the screen");
+    };
+    // The line that was changed into another has marks on its changed
+    // word only.
+    assert_eq!(bgs("the dog"), (t.add_bg, t.add_bg));
+    assert_eq!(bgs("dog"), (t.add_emph, t.add_bg));
+    assert_eq!(bgs("brand new"), (t.add_emph, t.add_bg));
+}
+
+#[test]
 fn sideways_scrolling_stops_at_the_end_of_the_longest_line() {
     let s = Scratch::new();
     s.write("a.txt", "a\n");

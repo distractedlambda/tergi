@@ -2900,6 +2900,14 @@ token rather than for each cell. A trailing
 carriage return is left out, so CRLF files don't show a stray symbol.
 Selected lines get the selection background instead.
 
+In the unified view, an added or removed line without a partner has
+its whole text on the stronger background, as if it were one mark.
+Otherwise the removed pieces of a pair shown as one line, on the
+stronger red, would look more removed than the removed lines next to
+them, on the weaker red. The rest of the row keeps the weaker color,
+so the line's end still shows. The side-by-side view doesn't need
+this, since a line without a partner is next to a blank side there.
+
 In the unified view, a bar in the column between the line numbers and
 the code marks added and removed lines, in green or red. Context lines
 leave that column blank.

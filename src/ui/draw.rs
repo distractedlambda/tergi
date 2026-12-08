@@ -1405,11 +1405,19 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .get(&(*sec as u8, *file))
                     .and_then(|h| h.lines.get(*hunk))
                     .and_then(|h| h.get(*line));
-                let marks = det
-                    .marks
-                    .get(&(*sec, *file))
-                    .and_then(|m| m.get(*hunk))
-                    .map(|m| m.marks(*line));
+                let hm = det.marks.get(&(*sec, *file)).and_then(|m| m.get(*hunk));
+                // A line that was added or removed without a partner is
+                // marked all the way, like the removed or added pieces of
+                // a pair shown as one line, so that it doesn't look less
+                // changed than they do.
+                let whole = [(0, l.text.len())];
+                let marks = hm.map(|m| {
+                    if l.kind != LineKind::Context && m.partner(*line).is_none() {
+                        &whole[..]
+                    } else {
+                        m.marks(*line)
+                    }
+                });
                 cx.picked = [app.split_line(f, l); 2];
                 cx.unified(buf, y, i, l, spans, marks);
             }
