@@ -125,7 +125,7 @@ authors gave those colors.
 A palette doesn't cover everything we draw. There is no color for the
 background of an added line, for example. `Theme::build` makes those by
 mixing two palette colors, much as an editor draws a color at partial
-opacity. An added line's background is 15% green over the background,
+opacity. An added line's background is 10% green over the background,
 and a hunk header's is halfway between the background and a surface
 shade.
 
