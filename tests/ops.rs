@@ -591,6 +591,96 @@ async fn ref_names_that_look_like_options() {
     assert_eq!(s.read("base.txt"), "dirty\n");
 }
 
+/// The upstream of each branch, as `for-each-ref` shows it.
+fn upstream(s: &Scratch, branch: &str) -> String {
+    s.sh(&[
+        "for-each-ref",
+        "--format=%(upstream:short)",
+        &format!("refs/heads/{branch}"),
+    ])
+    .trim()
+    .to_string()
+}
+
+/// A bare repository added to `s` as remote `name`, which gets `main`.
+fn bare_remote(s: &Scratch, dir: &tempfile::TempDir, name: &str) -> String {
+    let p = dir.path().join(name);
+    let p = p.to_str().expect("UTF-8 temporary path").to_string();
+    s.sh(&["init", "-q", "--bare", &p]);
+    s.sh(&["remote", "add", name, &p]);
+    s.sh(&["push", "-q", name, "main"]);
+    s.sh(&["fetch", "-q", name]);
+    p
+}
+
+#[tokio::test]
+async fn new_branches_have_no_upstream() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    bare_remote(&s, &dir, "origin");
+    // From a remote branch, git would make it the upstream.
+    ops::create_branch(&s.git, "a", "refs/remotes/origin/main", false)
+        .await
+        .expect("branch");
+    ops::create_branch(&s.git, "b", "refs/remotes/origin/main", true)
+        .await
+        .expect("branch and check out");
+    // With this, git would make a local branch the upstream too.
+    s.sh(&["config", "branch.autoSetupMerge", "always"]);
+    ops::create_branch(&s.git, "c", "main", false)
+        .await
+        .expect("branch");
+    for b in ["a", "b", "c"] {
+        assert_eq!(upstream(&s, b), "", "upstream of {b}");
+    }
+}
+
+#[tokio::test]
+async fn push_branch_goes_to_the_upstream_on_its_remote() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let origin = bare_remote(&s, &dir, "origin");
+    let other = bare_remote(&s, &dir, "other");
+    let heads = |p: &str| s.sh(&["--git-dir", p, "branch", "--format=%(refname:short)"]);
+    s.sh(&["branch", "feat"]);
+    s.sh(&["push", "-q", "-u", "origin", "feat:feature"]);
+    // A tag with the branch's name mustn't get pushed instead.
+    s.sh(&["tag", "feat"]);
+    s.write("b.txt", "b\n");
+    s.sh(&["add", "-A"]);
+    s.sh(&["commit", "-q", "-m", "Add b"]);
+    s.sh(&["branch", "-f", "feat", "main"]);
+    let tip = s.sh(&["rev-parse", "refs/heads/feat"]);
+    let push = async |remote: &str, opts: ops::PushOpts| {
+        ops::push_branch(&s.git, "feat", remote, &opts, |_| {})
+            .await
+            .expect("push");
+    };
+
+    // On the upstream's remote, it updates the upstream.
+    push("origin", ops::PushOpts::default()).await;
+    assert_eq!(heads(&origin), "feature\nmain\n");
+    assert_eq!(s.sh(&["--git-dir", &origin, "rev-parse", "feature"]), tip);
+    // Elsewhere, a branch with its own name. The upstream stays.
+    push("other", ops::PushOpts::default()).await;
+    assert_eq!(heads(&other), "feat\nmain\n");
+    assert_eq!(s.sh(&["--git-dir", &other, "rev-parse", "feat"]), tip);
+    assert_eq!(upstream(&s, "feat"), "origin/feature");
+    // Or the one it names, which it can make the upstream.
+    let opts = ops::PushOpts {
+        dest: Some("named".into()),
+        set_upstream: true,
+        force: false,
+    };
+    push("other", opts).await;
+    assert_eq!(heads(&other), "feat\nmain\nnamed\n");
+    assert_eq!(upstream(&s, "feat"), "other/named");
+}
+
 /// The editor setting is a shell command, and it can name a program by a
 /// path that isn't UTF-8.
 #[tokio::test]

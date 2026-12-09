@@ -3929,35 +3929,59 @@ fn pushes_a_tag_where_git_push_would() {
     assert_eq!((tags(0).as_str(), tags(1).as_str()), ("v2\n", "v1\n"));
 }
 
+/// Bare repositories added to `s` as remotes with these names, and their
+/// paths. They live in `dir`.
+fn bare_remotes(s: &Scratch, dir: &tempfile::TempDir, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| {
+            let p = dir.path().join(name);
+            let p = p.to_str().expect("UTF-8 temporary path").to_string();
+            s.sh(&["init", "-q", "--bare", &p]);
+            s.sh(&["remote", "add", name, &p]);
+            p
+        })
+        .collect()
+}
+
+/// The branches of the bare repository at `path`, one per line.
+fn heads_of(s: &Scratch, path: &str) -> String {
+    s.sh(&["--git-dir", path, "branch", "--format=%(refname:short)"])
+}
+
+/// The labels of the open menu's items, and the one that is selected.
+fn wait_for_menu(ui: &mut Ui, title: &str) -> (Vec<String>, usize) {
+    ui.wait("the menu", |u| {
+        matches!(u.app.overlays.last(), Some(Overlay::Menu(m)) if m.title.as_deref() == Some(title))
+    });
+    match ui.app.overlays.last() {
+        Some(Overlay::Menu(m)) => (
+            m.items.iter().map(|a| a.label.clone()).collect(),
+            m.selected,
+        ),
+        _ => unreachable!(),
+    }
+}
+
 #[test]
-fn pushes_a_branch_without_an_upstream_where_git_push_would() {
+fn pushing_a_branch_without_an_upstream_asks_which_remote() {
     let s = Scratch::new();
     s.write("a.txt", "a\n");
     s.commit_all("Add a");
-    let remotes = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().expect("tempdir");
     // "lima" comes before "origin" in `git remote`.
-    let mut paths = Vec::new();
-    for name in ["lima", "origin"] {
-        let p = remotes.path().join(name);
-        let p = p.to_str().expect("UTF-8 temporary path").to_string();
-        s.sh(&["init", "-q", "--bare", &p]);
-        s.sh(&["remote", "add", name, &p]);
-        paths.push(p);
-    }
-    let heads = |i: usize| {
-        s.sh(&[
-            "--git-dir",
-            &paths[i],
-            "branch",
-            "--format=%(refname:short)",
-        ])
-    };
+    let paths = bare_remotes(&s, &dir, &["lima", "origin"]);
+    let heads = |i: usize| heads_of(&s, &paths[i]);
     s.sh(&["branch", "other"]);
     let mut ui = Ui::open(&s);
     ui.wait_loaded(1);
 
+    // The menu starts on the remote that `git push` would choose.
     ui.git('P');
     ui.key(KeyCode::Char('P'));
+    let menu = wait_for_menu(&mut ui, "main has no upstream. Push to:");
+    assert_eq!(menu, (vec!["lima".into(), "origin".into()], 1));
+    ui.key(KeyCode::Enter);
     ui.settle();
     assert_eq!((heads(0).as_str(), heads(1).as_str()), ("", "main\n"));
     assert_eq!(
@@ -3975,15 +3999,158 @@ fn pushes_a_branch_without_an_upstream_where_git_push_would() {
     });
     ui.git('P');
     ui.key(KeyCode::Char('P'));
+    let menu = wait_for_menu(&mut ui, "other has no upstream. Push to:");
+    assert_eq!(menu.1, 0);
+    // But the user can choose another.
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Enter);
     ui.settle();
     assert_eq!(
         (heads(0).as_str(), heads(1).as_str()),
-        ("other\n", "main\n")
+        ("", "main\nother\n")
     );
     assert_eq!(
         s.sh(&["rev-parse", "--abbrev-ref", "other@{u}"]),
-        "lima/other\n"
+        "origin/other\n"
     );
+}
+
+/// Open the dialog that pushes main to a remote, and wait for it.
+fn open_push_dialog(ui: &mut Ui) {
+    ui.git('P');
+    ui.key(KeyCode::Char('t'));
+    ui.wait("the push dialog", |u| {
+        matches!(u.app.overlays.last(), Some(Overlay::Push(_)))
+    });
+}
+
+/// The push dialog's chosen row, whether its boxes are checked, and the
+/// row with the cursor.
+fn push_dialog(ui: &Ui) -> (usize, bool, bool, usize) {
+    match ui.app.overlays.last() {
+        Some(Overlay::Push(d)) => (d.target, d.set_upstream, d.force, d.selected),
+        _ => panic!("the push dialog isn't open\n{}", ui.screen()),
+    }
+}
+
+#[test]
+fn the_push_dialog_pushes_to_one_remote_or_all_of_them() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = bare_remotes(&s, &dir, &["lima", "origin"]);
+    s.sh(&["push", "-q", "-u", "origin", "main"]);
+    let tip = |i: usize| s.sh(&["--git-dir", &paths[i], "rev-parse", "main"]);
+    let up = || s.sh(&["rev-parse", "--abbrev-ref", "main@{u}"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+
+    // It starts on the upstream's remote, and with the boxes unchecked.
+    // The rows are lima, origin, all remotes, upstream and force.
+    open_push_dialog(&mut ui);
+    assert!(ui.screen().contains("Push main to:"), "{}", ui.screen());
+    assert_eq!(push_dialog(&ui), (1, false, false, 1));
+    // Enter on a remote pushes there.
+    ui.key(KeyCode::Up);
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    assert_eq!(heads_of(&s, &paths[0]), "main\n");
+    assert_eq!(up(), "origin/main\n");
+
+    // A branch can't have every remote as its upstream, so that box does
+    // nothing when pushing to all of them.
+    s.write("b.txt", "b\n");
+    let head = s.commit_all("Add b");
+    ui.wait_loaded(2);
+    open_push_dialog(&mut ui);
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Char(' '));
+    assert_eq!(push_dialog(&ui), (2, false, false, 3));
+    ui.key(KeyCode::Char('P'));
+    ui.settle();
+    assert_eq!(
+        (tip(0).trim(), tip(1).trim()),
+        (head.as_str(), head.as_str())
+    );
+    assert_eq!(up(), "origin/main\n");
+
+    // The boxes start over each time. Make lima the upstream, by mouse.
+    open_push_dialog(&mut ui);
+    assert_eq!(push_dialog(&ui), (1, false, false, 1));
+    for row in [0, 3] {
+        let r = ui.find_hit(|t| *t == Target::Checkbox(row));
+        ui.click(MouseButton::Left, r);
+    }
+    assert_eq!(push_dialog(&ui), (0, true, false, 3));
+    let r = ui.find_hit(|t| *t == Target::Button(Cmd::SubmitInput));
+    ui.click(MouseButton::Left, r);
+    ui.settle();
+    assert_eq!(up(), "lima/main\n");
+
+    // Without an upstream, the box starts out checked.
+    s.sh(&["branch", "--unset-upstream"]);
+    ui.wait("the upstream to go", |u| {
+        u.app
+            .refs
+            .current_branch()
+            .is_some_and(|b| b.upstream.is_none())
+    });
+    open_push_dialog(&mut ui);
+    assert!(push_dialog(&ui).1);
+}
+
+#[test]
+fn setting_an_upstream_that_does_not_exist_offers_to_create_it() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = bare_remotes(&s, &dir, &["origin"]);
+    s.sh(&["push", "-q", "origin", "main:existing"]);
+    s.sh(&["fetch", "-q", "origin"]);
+    let up = || {
+        s.sh(&[
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            "refs/heads/main",
+        ])
+    };
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    let set_upstream = |ui: &mut Ui, name: &str| {
+        ui.run_cmd(Cmd::SetUpstream("main".into()));
+        match ui.app.overlays.last_mut() {
+            Some(Overlay::Input(b)) => b.text.set_text(name),
+            _ => panic!("no input\n{}", ui.screen()),
+        }
+        ui.key(KeyCode::Enter);
+    };
+
+    // A branch that exists is tracked right away.
+    set_upstream(&mut ui, "origin/existing");
+    ui.settle();
+    assert_eq!(up(), "origin/existing\n");
+
+    // One that doesn't gets created first, if the user wants.
+    set_upstream(&mut ui, "origin/topic");
+    match ui.app.overlays.last() {
+        Some(Overlay::Confirm { title, body, .. }) => {
+            assert_eq!(title, "Create remote branch?");
+            assert!(body.contains("origin has no branch topic"), "{body}");
+        }
+        _ => panic!("no question\n{}", ui.screen()),
+    }
+    ui.key(KeyCode::Char('n'));
+    assert!(ui.app.overlays.is_empty());
+    assert_eq!(up(), "origin/existing\n");
+    set_upstream(&mut ui, "origin/topic");
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    assert_eq!(heads_of(&s, &paths[0]), "existing\ntopic\n");
+    assert_eq!(up(), "origin/topic\n");
 }
 
 #[test]

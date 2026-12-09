@@ -158,6 +158,7 @@ The commands are:
 | Fetch | `git fetch --multiple --progress --prune --end-of-options <remote>...`, or `--no-prune` |
 | Pull | `git pull --progress`, plus `--ff-only`, `--rebase --autostash` or `--no-rebase --no-edit` depending on the choice |
 | Push | `git push --progress`, plus `--force-with-lease` for a force push |
+| Push to a remote | `git push --progress [--force-with-lease] [--set-upstream] --end-of-options <remote> refs/heads/<branch>:refs/heads/<dest>` |
 | Push tag | `git push --progress --end-of-options <remote> refs/tags/<tag>` |
 
 `,F` doesn't fetch right away. It opens a dialog (`Overlay::Fetch`)
@@ -191,15 +192,41 @@ the push menu names it. So the `Push` command
 carries the branch name, and the task checks that the branch is still
 checked out before it runs git. If it isn't, nothing is pushed.
 
-Two pushes have to name a remote: a branch without an upstream gets
-`-u --end-of-options <remote> <branch>`, and a tag gets its remote
-before the refspec, because git reads the first word after `push` as
-one. For both, `ops::push_remote` picks the remote a plain `git push`
-would use: the checked-out branch's `pushRemote`, then
-`remote.pushDefault`, then the branch's remote, then `origin`, and the
-first configured remote only when none of those is set. `git remote`
-lists remotes in alphabetical order, so just taking the first one would
-push to some other remote whose name sorts before `origin`.
+The other pushes name a remote, which goes before the refspec, because
+git reads the first word after `push` as one. A tag goes to the remote
+that `ops::push_remote` picks, the one a plain `git push` would use: the
+checked-out branch's `pushRemote`, then `remote.pushDefault`, then the
+branch's remote, then `origin`, and the first configured remote only
+when none of those is set. `git remote` lists remotes in alphabetical
+order, so just taking the first one would push to some other remote
+whose name sorts before `origin`.
+
+A branch gets no upstream until the user gives it one. `create_branch`
+passes `--no-track`, so a branch made from a remote branch, or with
+`branch.autoSetupMerge=always`, has none. Checking out a remote branch
+still makes a local branch that tracks it, as `git checkout` would.
+
+Pushing a branch without an upstream (or whose upstream is gone) asks
+which remote to push to, in a menu that starts on the one
+`push_remote` picks (`App::choose_push_remote`). The push menu's
+"Push to…" opens `Overlay::Push`, which lists the configured remotes
+and "All remotes", with a box for `--set-upstream` and one for
+`--force-with-lease`. Its boxes aren't saved: the upstream box starts
+checked only for a branch without an upstream, and force never does.
+Both run `Cmd::PushTo` with the remotes and an `ops::PushOpts`.
+`ops::push_branch` pushes to one remote at a time, naming both ends of
+the refspec in full. That pushes the branch the user chose whether or
+not it is checked out, and a tag with the same name can't be taken for
+it. On the remote that the branch's upstream is on, the other end is
+the upstream (`branch.<name>.merge`), so a branch that tracks a branch
+with another name updates that one. Elsewhere it has the branch's own
+name, unless `PushOpts::dest` names another.
+
+Set upstream runs `git branch --set-upstream-to`, which fails when the
+branch to track doesn't exist. So when the name the user typed isn't a
+local or remote branch tergi knows, but starts with a configured remote
+(`Refs::split_remote_branch`), it asks whether to create it, and pushes
+there with `--set-upstream` if so.
 
 ## Fast-forward
 
@@ -258,11 +285,18 @@ works. The app suspends while it runs (see `background-work.md`).
 
 ## Tests
 
-- `pushes_a_tag_where_git_push_would` and
-  `pushes_a_branch_without_an_upstream_where_git_push_would` in
-  `tests/ui.rs` check that a tag, or a branch without an upstream, goes
-  to `origin` rather than a remote listed before it, and to
+- `pushes_a_tag_where_git_push_would` in `tests/ui.rs` checks that a
+  tag goes to `origin` rather than a remote listed before it, and to
   `remote.pushDefault` when that is set.
+  `pushing_a_branch_without_an_upstream_asks_which_remote` checks that
+  the menu for a branch without an upstream starts on the same remote,
+  and that the one chosen becomes the upstream.
+- `the_push_dialog_pushes_to_one_remote_or_all_of_them` and
+  `setting_an_upstream_that_does_not_exist_offers_to_create_it` in
+  `tests/ui.rs` cover the push dialog and Set upstream.
+  `new_branches_have_no_upstream` and
+  `push_branch_goes_to_the_upstream_on_its_remote` in `tests/ops.rs`
+  check `--no-track` and the refspecs `push_branch` uses.
 - `force_push_only_pushes_the_branch_the_menu_named` in `tests/ui.rs`
   checks that a force push chosen from the menu for one branch doesn't
   push another one that was checked out in the meantime.

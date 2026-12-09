@@ -737,6 +737,15 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
                 d.rows(),
                 screen()
             ),
+            Overlay::Push(d) => prop_assert!(
+                d.selected < d.rows() && d.target < d.list_len(),
+                "push dialog row {} of {} is selected, and {} of {} is chosen\n{}",
+                d.selected,
+                d.rows(),
+                d.target,
+                d.list_len(),
+                screen()
+            ),
             Overlay::Palette {
                 input,
                 items,

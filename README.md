@@ -369,6 +369,21 @@ It remembers them for each repository, in the same place as the hidden
 branches. A remote added since then starts out checked. Fetching one
 remote from the sidebar shares the prune choice with this dialog.
 
+`,P` opens the push menu for the checked out branch. `P` pushes it to
+its upstream and `f` force pushes it with `--force-with-lease`. A
+branch without an upstream asks which remote to push to first, and the
+branch it creates there becomes the upstream. New branches start
+without one, even when made from a remote branch. `t` opens a dialog
+that pushes to any one of the remotes, or to all of them. Enter on a
+remote pushes there. It has a `--set-upstream` box, to make the branch
+on that remote the new upstream, and one to force push. They start out unchecked each
+time, except that the upstream box is checked for a branch without an
+upstream.
+
+Set upstream (`.u` on a branch in the sidebar) takes a name like
+`origin/main`. If the remote has no such branch yet, tergi offers to
+push the branch there to create it.
+
 Fetch, pull and push run the `git` command, so your credential helpers,
 SSH config and hooks all work as usual. tergi never asks for passwords
 or passphrases itself. Store HTTPS credentials in a credential helper,

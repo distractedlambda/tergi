@@ -194,6 +194,11 @@ Only the top one gets keys and clicks. The kinds are:
   or for one (`running-git.md`). Its rows are `Target::Checkbox`es. Space or a
   click checks one, and `F` or Enter fetches, as its Fetch button
   (`Cmd::SubmitInput`) does.
+- `Push`: the dialog that pushes a branch to one remote or all of them.
+  It is drawn like the fetch dialog, with `draw_choices`, but its list
+  is one to choose from, and its two boxes come after it. Space or a
+  click chooses a remote or checks a box, Enter on a remote pushes
+  there, and `P` or its Push button pushes to the chosen one.
 - `Palette`: the command palette.
 - `Log`: the command log.
 - `Message`: an error or other long message.

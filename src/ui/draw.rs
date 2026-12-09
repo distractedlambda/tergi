@@ -2369,102 +2369,64 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 );
             }
             Overlay::Fetch(d) => {
-                const PRUNE: &str = "--prune";
                 let heading = match &d.single {
                     Some(r) => format!("Fetch from {}", r.to_str_lossy()),
                     None => "Remotes:".to_string(),
                 };
-                let names: Vec<String> = d
+                let list: Vec<Choice> = d
                     .remotes
                     .iter()
-                    .map(|(r, _)| r.to_str_lossy().into_owned())
+                    .enumerate()
+                    .map(|(i, (r, _))| {
+                        Choice::check(d.checked(i), r.to_str_lossy().into_owned(), t.fg)
+                    })
                     .collect();
-                let longest = names
+                // The prune box is a flag, not a remote.
+                let options = [Choice::check(d.prune, "--prune".into(), t.warn)];
+                let dialog = ChoiceDialog {
+                    title: "Fetch",
+                    heading: &heading,
+                    list: &list,
+                    options: &options,
+                    selected: d.selected,
+                    submit: "Fetch (F)",
+                };
+                draw_choices(t, mouse, buf, hits, area, top, &dialog, &mut d.scroll);
+            }
+            Overlay::Push(d) => {
+                let heading = format!("Push {} to:", d.branch.to_str_lossy());
+                let mut list: Vec<Choice> = d
+                    .remotes
                     .iter()
-                    .map(|n| width(n, 4))
-                    .chain([width(PRUNE, 4)])
-                    .max()
-                    .unwrap_or(0);
-                let w = (longest as u16 + 10)
-                    .max(width(&heading, 4) as u16 + 4)
-                    .max(48)
-                    .min(area.width.saturating_sub(4));
-                let n = names.len();
-                // The dialog for one remote has no list, so the heading is
-                // followed by a blank line and the prune box.
-                let visible = n.min(usize::from(area.height.saturating_sub(9)).max(1));
-                // Keep the cursor in view when it is on a remote.
-                if d.selected < n {
-                    if d.selected < d.scroll {
-                        d.scroll = d.selected;
-                    } else if d.selected >= d.scroll + visible {
-                        d.scroll = d.selected + 1 - visible;
-                    }
+                    .enumerate()
+                    .map(|(i, r)| Choice::radio(d.checked(i), r.to_str_lossy().into_owned(), t.fg))
+                    .collect();
+                if d.list_len() > d.remotes.len() {
+                    list.push(Choice::radio(
+                        d.checked(d.remotes.len()),
+                        "All remotes".into(),
+                        t.fg,
+                    ));
                 }
-                d.scroll = d.scroll.min(n - visible);
-                let h = visible as u16 + 7;
-                let r = centered(area, w, h);
-                frame(buf, r, t, Some("Fetch"));
-                if top {
-                    hits.push((r, Target::Overlay));
-                }
-                put(
-                    buf,
-                    r.x + 2,
-                    r.y + 1,
-                    &heading,
-                    r.width.saturating_sub(4),
-                    Style::default().bg(t.panel).fg(t.dim),
-                );
-                let rows = (d.scroll..d.scroll + visible)
-                    .map(|i| (i, r.y + 2 + (i - d.scroll) as u16, names[i].as_str()))
-                    .chain([(n, r.y + 3 + visible as u16, PRUNE)]);
-                for (i, iy, label) in rows {
-                    // On a short screen, the frame cuts the dialog off.
-                    if iy + 1 >= r.bottom() {
-                        continue;
-                    }
-                    let ir = Rect::new(r.x + 1, iy, r.width.saturating_sub(2), 1);
-                    let bg = if i == d.selected {
-                        t.sel
-                    } else if hover(ir) {
-                        t.hover
-                    } else {
-                        t.panel
-                    };
-                    fill(buf, ir, bg);
-                    let mark = if d.checked(i) { "[✕] " } else { "[ ] " };
-                    let x = ir.x + 1;
-                    let max = ir.width.saturating_sub(2);
-                    let end = put(buf, x, iy, mark, max, Style::default().bg(bg).fg(t.accent));
-                    put(
-                        buf,
-                        end,
-                        iy,
-                        label,
-                        max.saturating_sub(end - x),
-                        // The prune box is a flag, not a remote.
-                        Style::default()
-                            .bg(bg)
-                            .fg(if i == n { t.warn } else { t.fg }),
-                    );
-                    if top {
-                        hits.push((ir, Target::Checkbox(i)));
-                    }
-                }
-                draw_dialog_buttons(
-                    t,
-                    mouse,
-                    buf,
-                    hits,
-                    r.right().saturating_sub(2),
-                    r.bottom().saturating_sub(2),
-                    vec![
-                        ("Cancel (esc)", Cmd::CloseOverlay, None),
-                        ("Fetch (F)", Cmd::SubmitInput, Some(t.badge_head)),
-                    ],
-                    top,
-                );
+                let l = list.len();
+                let options = [
+                    Choice::check(
+                        d.checked(l),
+                        "--set-upstream".into(),
+                        // A branch can't have every remote as its upstream.
+                        if d.upstream_applies() { t.warn } else { t.dim },
+                    ),
+                    Choice::check(d.checked(l + 1), "Force (with lease)".into(), t.warn),
+                ];
+                let dialog = ChoiceDialog {
+                    title: "Push",
+                    heading: &heading,
+                    list: &list,
+                    options: &options,
+                    selected: d.selected,
+                    submit: "Push (P)",
+                };
+                draw_choices(t, mouse, buf, hits, area, top, &dialog, &mut d.scroll);
             }
             Overlay::Palette {
                 input,
@@ -2643,6 +2605,151 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
         app.areas.input = r;
     }
     cursor
+}
+
+/// A row of a `ChoiceDialog`: a box to check, or one of a list to choose
+/// from.
+struct Choice {
+    mark: &'static str,
+    label: String,
+    fg: Color,
+}
+
+impl Choice {
+    fn check(on: bool, label: String, fg: Color) -> Choice {
+        let mark = if on { "[✕] " } else { "[ ] " };
+        Choice { mark, label, fg }
+    }
+
+    fn radio(on: bool, label: String, fg: Color) -> Choice {
+        let mark = if on { "(•) " } else { "( ) " };
+        Choice { mark, label, fg }
+    }
+}
+
+/// A dialog like the fetch dialog: a heading, a list that scrolls when it
+/// doesn't fit, a few options under it, and a button. Its rows are
+/// numbered from the top of the list on through the options, and each is
+/// a `Target::Checkbox` with its number.
+struct ChoiceDialog<'a> {
+    title: &'a str,
+    heading: &'a str,
+    list: &'a [Choice],
+    options: &'a [Choice],
+    selected: usize,
+    submit: &'a str,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_choices(
+    t: &Theme,
+    mouse: (u16, u16),
+    buf: &mut Buffer,
+    hits: &mut Hits,
+    area: Rect,
+    top: bool,
+    d: &ChoiceDialog,
+    scroll: &mut usize,
+) {
+    let hover =
+        |r: Rect| mouse.0 >= r.x && mouse.0 < r.right() && mouse.1 >= r.y && mouse.1 < r.bottom();
+    let longest = d
+        .list
+        .iter()
+        .chain(d.options)
+        .map(|c| width(&c.label, 4))
+        .max()
+        .unwrap_or(0);
+    let w = (longest as u16 + 10)
+        .max(width(d.heading, 4) as u16 + 4)
+        .max(48)
+        .min(area.width.saturating_sub(4));
+    let n = d.list.len();
+    let opts = d.options.len() as u16;
+    // Without a list, the heading is followed by a blank line and the
+    // options.
+    let visible = n.min(usize::from(area.height.saturating_sub(8 + opts)).max(1));
+    // Keep the cursor in view when it is in the list.
+    if d.selected < n {
+        if d.selected < *scroll {
+            *scroll = d.selected;
+        } else if d.selected >= *scroll + visible {
+            *scroll = d.selected + 1 - visible;
+        }
+    }
+    *scroll = (*scroll).min(n - visible);
+    let h = visible as u16 + opts + 6;
+    let r = centered(area, w, h);
+    frame(buf, r, t, Some(d.title));
+    if top {
+        hits.push((r, Target::Overlay));
+    }
+    put(
+        buf,
+        r.x + 2,
+        r.y + 1,
+        d.heading,
+        r.width.saturating_sub(4),
+        Style::default().bg(t.panel).fg(t.dim),
+    );
+    let first = *scroll;
+    let rows = (first..first + visible)
+        .map(|i| (i, r.y + 2 + (i - first) as u16, &d.list[i]))
+        .chain(
+            d.options
+                .iter()
+                .enumerate()
+                .map(|(k, c)| (n + k, r.y + 3 + (visible + k) as u16, c)),
+        );
+    for (i, iy, c) in rows {
+        // On a short screen, the frame cuts the dialog off.
+        if iy + 1 >= r.bottom() {
+            continue;
+        }
+        let ir = Rect::new(r.x + 1, iy, r.width.saturating_sub(2), 1);
+        let bg = if i == d.selected {
+            t.sel
+        } else if hover(ir) {
+            t.hover
+        } else {
+            t.panel
+        };
+        fill(buf, ir, bg);
+        let x = ir.x + 1;
+        let max = ir.width.saturating_sub(2);
+        let end = put(
+            buf,
+            x,
+            iy,
+            c.mark,
+            max,
+            Style::default().bg(bg).fg(t.accent),
+        );
+        put(
+            buf,
+            end,
+            iy,
+            &c.label,
+            max.saturating_sub(end - x),
+            Style::default().bg(bg).fg(c.fg),
+        );
+        if top {
+            hits.push((ir, Target::Checkbox(i)));
+        }
+    }
+    draw_dialog_buttons(
+        t,
+        mouse,
+        buf,
+        hits,
+        r.right().saturating_sub(2),
+        r.bottom().saturating_sub(2),
+        vec![
+            ("Cancel (esc)", Cmd::CloseOverlay, None),
+            (d.submit, Cmd::SubmitInput, Some(t.badge_head)),
+        ],
+        top,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

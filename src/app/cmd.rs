@@ -127,12 +127,24 @@ pub enum Cmd {
     },
     Pull(PullMode),
     PullMenu,
-    /// Push the branch, which was checked out when the user chose this.
+    /// Push the branch to its upstream. It was checked out when the user
+    /// chose this. A branch without an upstream asks which remote to
+    /// push to first, and the branch there becomes its upstream.
     Push {
         branch: BString,
         force: bool,
     },
     PushMenu,
+    /// Open the dialog that pushes the branch to a remote it names, or to
+    /// all of them.
+    PushToDialog(BString),
+    /// Push the branch to each of these remotes, which were configured
+    /// when the user chose this.
+    PushTo {
+        branch: BString,
+        remotes: Vec<BString>,
+        opts: ops::PushOpts,
+    },
 
     Reword(ObjectId),
     Squash(ObjectId),
@@ -575,6 +587,103 @@ impl FetchDialog {
     }
 }
 
+/// The dialog that `Cmd::PushToDialog` opens. It lists the configured
+/// remotes, and "All remotes" after them when there are several, to
+/// choose one of. Then come a box for making the branch on the chosen
+/// remote the upstream, and one for `--force-with-lease`. Each time it
+/// opens, the boxes start out the same way: the upstream box is checked
+/// only for a branch without an upstream, and force is unchecked.
+pub struct PushDialog {
+    pub branch: BString,
+    pub remotes: Vec<BString>,
+    /// The chosen row of the list: one of `remotes`, or "All remotes" at
+    /// `remotes.len()`.
+    pub target: usize,
+    pub set_upstream: bool,
+    pub force: bool,
+    /// The row with the cursor: one of the list, or one of the two boxes,
+    /// which come after it.
+    pub selected: usize,
+    /// The first row of the list shown, when it doesn't all fit.
+    pub scroll: usize,
+}
+
+/// A row of the push dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushRow {
+    Remote(usize),
+    All,
+    Upstream,
+    Force,
+}
+
+impl PushDialog {
+    /// The rows of the list: the remotes, and "All remotes" when there
+    /// is more than one.
+    pub fn list_len(&self) -> usize {
+        let n = self.remotes.len();
+        n + usize::from(n > 1)
+    }
+
+    /// The list, then the two boxes.
+    pub fn rows(&self) -> usize {
+        self.list_len() + 2
+    }
+
+    pub fn row(&self, i: usize) -> PushRow {
+        let n = self.remotes.len();
+        let l = self.list_len();
+        match i {
+            i if i < n => PushRow::Remote(i),
+            i if i < l => PushRow::All,
+            i if i == l => PushRow::Upstream,
+            _ => PushRow::Force,
+        }
+    }
+
+    /// Whether the upstream box applies. A branch has one upstream, so it
+    /// doesn't when pushing to all the remotes.
+    pub fn upstream_applies(&self) -> bool {
+        self.target < self.remotes.len()
+    }
+
+    /// Whether row `i` is checked, or chosen.
+    pub fn checked(&self, i: usize) -> bool {
+        match self.row(i) {
+            PushRow::Remote(_) | PushRow::All => self.target == i,
+            PushRow::Upstream => self.set_upstream && self.upstream_applies(),
+            PushRow::Force => self.force,
+        }
+    }
+
+    /// Choose row `i` of the list, or check or uncheck its box.
+    pub fn toggle(&mut self, i: usize) {
+        match self.row(i) {
+            PushRow::Remote(_) | PushRow::All => self.target = i,
+            PushRow::Upstream if self.upstream_applies() => self.set_upstream = !self.set_upstream,
+            PushRow::Upstream => {}
+            PushRow::Force => self.force = !self.force,
+        }
+    }
+
+    /// The command that pushes what the dialog chose.
+    pub fn cmd(&self) -> Cmd {
+        let remotes = match self.remotes.get(self.target) {
+            Some(r) => vec![r.clone()],
+            None => self.remotes.clone(),
+        };
+        Cmd::PushTo {
+            branch: self.branch.clone(),
+            remotes,
+            opts: ops::PushOpts {
+                dest: None,
+                set_upstream: self.set_upstream && self.upstream_applies(),
+                force: self.force,
+            },
+        }
+    }
+}
+
 pub enum Overlay {
     Menu(Menu),
     Confirm {
@@ -585,6 +694,7 @@ pub enum Overlay {
     },
     Input(InputBox),
     Fetch(FetchDialog),
+    Push(PushDialog),
     Palette {
         input: TextArea,
         items: Vec<ActionDef>,
@@ -1943,6 +2053,7 @@ impl App {
                 let items = vec![
                     act(Some(Key::ch('P')), "Push", Cmd::Push { branch: branch.clone(), force: false }),
                     act(Some(Key::ch('f')), "Force push (with lease)", Cmd::Push { branch: branch.clone(), force: true }),
+                    act(Some(Key::ch('t')), "Push to…", Cmd::PushToDialog(branch.clone())),
                 ];
                 self.open_menu(&format!("Push {branch}"), items, Some(&Cmd::PushMenu));
             }
@@ -1951,8 +2062,12 @@ impl App {
                     self.set_status(format!("Can't push: {branch} doesn't exist any more"), Level::Error);
                     return;
                 };
-                let has_upstream = branch.upstream.is_some() && !branch.upstream_gone;
-                let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
+                // Without an upstream, git would have nowhere to push to,
+                // so ask which remote.
+                if branch.upstream.is_none() || branch.upstream_gone {
+                    self.choose_push_remote(branch.name, force);
+                    return;
+                }
                 self.spawn_op("Push", After::Nothing, move |r, progress| async move {
                     // Without a refspec, git pushes whatever is checked out
                     // when it runs. We leave the refspec out so that settings
@@ -1960,25 +2075,67 @@ impl App {
                     if ops::head_branch(&r.git).await.as_ref() != Some(&branch.name) {
                         return Err(anyhow::anyhow!("{} isn't checked out any more, so nothing was pushed.", branch.name));
                     }
-                    let mut args = vec![os_str(b"push"), os_str(b"--progress")];
+                    let mut args = vec!["push", "--progress"];
                     if force {
-                        args.push(os_str(b"--force-with-lease"));
-                    }
-                    // With no upstream to push to, name the remote that git
-                    // would have chosen, and make it the upstream.
-                    let remote;
-                    if !has_upstream {
-                        let Some(r) = ops::push_remote(&r.git, &remotes).await else {
-                            return Err(anyhow::anyhow!("This repository has no remotes, so nothing was pushed."));
-                        };
-                        remote = r;
-                        args.extend([os_str(b"-u"), os_str(b"--end-of-options"), os_str(&remote), os_str(&branch.name)]);
+                        args.push("--force-with-lease");
                     }
                     r.git
                         .run_streaming(&args, &crate::git::cli::RunOpts::default(), |l| {
                             progress(l.to_string());
                         }).await
                         .map(|_| "Pushed".to_string())
+                });
+            }
+            Cmd::PushToDialog(branch) => {
+                let Some(b) = self.refs.branch(branch.as_ref()) else {
+                    self.set_status(format!("Can't push: {branch} doesn't exist any more"), Level::Error);
+                    return;
+                };
+                let set_upstream = b.upstream.is_none() || b.upstream_gone;
+                let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
+                if remotes.is_empty() {
+                    self.set_status("This repository has no remotes to push to", Level::Error);
+                    return;
+                }
+                // Start on the remote that a plain push would go to.
+                self.spawn_read(
+                    {
+                        let remotes = remotes.clone();
+                        move |r| async move { ops::push_remote(&r.git, &remotes).await }
+                    },
+                    move |app, guess| {
+                        if !app.overlays.is_empty() {
+                            return;
+                        }
+                        let target = guess.and_then(|g| remotes.iter().position(|r| *r == g)).unwrap_or(0);
+                        app.overlays.push(Overlay::Push(PushDialog { branch, remotes, target, set_upstream, force: false, selected: target, scroll: 0 }));
+                    },
+                );
+            }
+            Cmd::PushTo { branch, remotes, opts } => {
+                self.spawn_op("Push", After::Nothing, move |r, progress| async move {
+                    let mut done: Vec<&BString> = Vec::new();
+                    for remote in &remotes {
+                        let pushed = ops::push_branch(&r.git, &branch, remote, &opts, |l| progress(l.to_string())).await;
+                        if let Err(e) = pushed {
+                            return Err(match done.as_slice() {
+                                [] => e,
+                                _ => e.context(format!(
+                                    "{branch} was pushed to {}, but not to {remote}.",
+                                    done.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
+                                )),
+                            });
+                        }
+                        done.push(remote);
+                    }
+                    let to = match remotes.as_slice() {
+                        [one] => one.to_string(),
+                        _ => "all remotes".to_string(),
+                    };
+                    Ok(match &opts.dest {
+                        Some(d) => format!("Pushed {branch} to {to} as {d}"),
+                        None => format!("Pushed {branch} to {to}"),
+                    } + if opts.set_upstream { " and set its upstream" } else { "" })
                 });
             }
 
@@ -2280,7 +2437,12 @@ impl App {
                 });
             }
             Cmd::SetUpstream(b) => {
-                let guess = format!("{}/{b}", self.refs.remotes.first().map_or("origin".into(), |r| r.to_str_lossy()));
+                let configured = &self.refs.remotes[..self.refs.configured_remotes];
+                let remote = configured.iter().find(|r| *r == "origin").or(configured.first());
+                let guess = match self.refs.branch(b.as_ref()).and_then(|b| b.upstream.as_ref()) {
+                    Some(up) => up.to_string(),
+                    None => format!("{}/{b}", remote.map_or("origin".into(), |r| r.to_str_lossy())),
+                };
                 self.open_input("Set upstream", &format!("Remote branch for {b} to track"), false, &guess, Purpose::SetUpstream(b));
             }
             Cmd::Merge(b) => self.spawn_op("Merge", After::Nothing, move |r, _| async move { ops::merge(&r.git, &b).await.map(|()| format!("Merged {b}")) }),
@@ -2470,6 +2632,55 @@ impl App {
         }));
     }
 
+    /// Ask which remote to push `branch`, which has no upstream, to, and
+    /// make the branch there its upstream. The menu starts on the remote
+    /// that a plain `git push` would go to.
+    fn choose_push_remote(&mut self, branch: BString, force: bool) {
+        let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
+        if remotes.is_empty() {
+            self.set_status(
+                format!("{branch} has no upstream, and this repository has no remotes to push to"),
+                Level::Error,
+            );
+            return;
+        }
+        self.spawn_read(
+            {
+                let remotes = remotes.clone();
+                move |r| async move { ops::push_remote(&r.git, &remotes).await }
+            },
+            move |app, guess| {
+                if !app.overlays.is_empty() {
+                    return;
+                }
+                let selected = guess
+                    .and_then(|g| remotes.iter().position(|r| *r == g))
+                    .unwrap_or(0);
+                let opts = ops::PushOpts {
+                    dest: None,
+                    set_upstream: true,
+                    force,
+                };
+                let items = remotes
+                    .iter()
+                    .map(|r| {
+                        let cmd = Cmd::PushTo {
+                            branch: branch.clone(),
+                            remotes: vec![r.clone()],
+                            opts: opts.clone(),
+                        };
+                        act(None, r.to_str_lossy(), cmd)
+                    })
+                    .collect();
+                let title = format!("{branch} has no upstream. Push to:");
+                app.overlays.push(Overlay::Menu(Menu {
+                    selected,
+                    ..Menu::new(Some(title), items)
+                }));
+            },
+        );
+    }
+
     /// Fetch what the fetch dialog chose, and remember the choices for
     /// next time. With no remote chosen, the dialog stays open. The
     /// dialog for one remote only changes the prune choice.
@@ -2606,6 +2817,27 @@ impl App {
                 });
             }
             Purpose::SetUpstream(branch) => {
+                // git won't track a branch that doesn't exist. When the
+                // name is a branch of a remote that we haven't seen there,
+                // offer to create it by pushing.
+                let exists = self.refs.branch(name.as_bytes().as_bstr()).is_some()
+                    || self.refs.remote_branch(name.as_bytes().as_bstr()).is_some();
+                if !exists
+                    && let Some((remote, dest)) = self.refs.split_remote_branch(name.as_bytes())
+                {
+                    let (remote, dest) = (BString::from(remote), BString::from(dest));
+                    self.overlays.push(Overlay::Confirm {
+                        title: "Create remote branch?".into(),
+                        body: format!("{remote} has no branch {dest}. Push {branch} to create it there, and make it the upstream?"),
+                        yes: Cmd::PushTo {
+                            branch,
+                            remotes: vec![remote],
+                            opts: ops::PushOpts { dest: Some(dest), set_upstream: true, force: false },
+                        },
+                        yes_label: "Push".into(),
+                    });
+                    return;
+                }
                 self.spawn_op("Set upstream", After::Nothing, move |r, _| async move {
                     ops::set_upstream(&r.git, &branch, &name)
                         .await

@@ -609,6 +609,26 @@ impl App {
                     self.submit_fetch(d);
                 }
             }
+            Overlay::Push(d) => {
+                let n = d.rows();
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    self.overlays.pop();
+                } else if up {
+                    d.selected = (d.selected + n - 1) % n;
+                } else if down {
+                    d.selected = (d.selected + 1) % n;
+                } else if k.code == KeyCode::Char(' ') {
+                    d.toggle(d.selected);
+                } else if matches!(k.code, KeyCode::Enter | KeyCode::Char('P')) {
+                    // Enter on a remote pushes to that one.
+                    if k.code == KeyCode::Enter && d.selected < d.list_len() {
+                        d.target = d.selected;
+                    }
+                    if let Some(Overlay::Push(d)) = self.overlays.pop() {
+                        self.run_cmd(d.cmd());
+                    }
+                }
+            }
             Overlay::Input(b) => match b
                 .text
                 .handle_key_with(k, self.cfg.vim_keys.then_some(&mut self.register))
@@ -1006,6 +1026,7 @@ impl App {
             Target::Button(Cmd::SubmitInput) => match self.overlays.pop() {
                 Some(Overlay::Input(b)) => self.submit_input(b),
                 Some(Overlay::Fetch(d)) => self.submit_fetch(d),
+                Some(Overlay::Push(d)) => self.run_cmd(d.cmd()),
                 _ => {}
             },
             Target::Button(cmd) => {
@@ -1032,12 +1053,17 @@ impl App {
                 }
             }
             Target::MenuItem(i) => self.choose_menu_item(i),
-            Target::Checkbox(i) => {
-                if let Some(Overlay::Fetch(d)) = self.overlays.last_mut() {
+            Target::Checkbox(i) => match self.overlays.last_mut() {
+                Some(Overlay::Fetch(d)) => {
                     d.selected = i;
                     d.toggle(i);
                 }
-            }
+                Some(Overlay::Push(d)) => {
+                    d.selected = i;
+                    d.toggle(i);
+                }
+                _ => {}
+            },
             Target::PaletteItem(i) => {
                 if let Some(Overlay::Palette { items, .. }) = self.overlays.last() {
                     let cmd = items.get(i).map(|a| a.cmd.clone());
@@ -1204,6 +1230,10 @@ impl App {
                 }
                 Overlay::Menu(m) => apply(&mut m.scroll, m.items.len()),
                 Overlay::Fetch(d) => apply(&mut d.scroll, d.remotes.len()),
+                Overlay::Push(d) => {
+                    let n = d.list_len();
+                    apply(&mut d.scroll, n);
+                }
                 _ => {}
             }
             return;

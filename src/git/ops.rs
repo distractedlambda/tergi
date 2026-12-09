@@ -203,13 +203,9 @@ pub async fn head_branch(git: &Git) -> Option<BString> {
 /// ones.
 pub async fn push_remote(git: &Git, remotes: &[BString]) -> Option<BString> {
     let get = async |key: &[u8]| {
-        let out = git
-            .read(&[os_str(b"config"), os_str(b"--get"), os_str(key)])
-            .await
-            .ok()?;
-        let value = out.stdout.trim_ascii_end();
+        let value = config_value(git, key).await?;
         // A branch's remote is "." when it tracks a local branch.
-        (!value.is_empty() && value != b".").then(|| BString::from(value))
+        (value != ".").then_some(value)
     };
     let branch = head_branch(git).await;
     let key = |name: &[u8]| -> Option<Vec<u8>> {
@@ -235,6 +231,73 @@ pub async fn push_remote(git: &Git, remotes: &[BString]) -> Option<BString> {
         .find(|r| *r == "origin")
         .or(remotes.first())
         .cloned()
+}
+
+/// The value of config `key`, or `None` when it isn't set or is empty.
+async fn config_value(git: &Git, key: &[u8]) -> Option<BString> {
+    let out = git
+        .read(&[os_str(b"config"), os_str(b"--get"), os_str(key)])
+        .await
+        .ok()?;
+    let value = out.stdout.trim_ascii_end();
+    (!value.is_empty()).then(|| BString::from(value))
+}
+
+/// How `push_branch` pushes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushOpts {
+    /// The branch to update on the remote, without `refs/heads/`. With
+    /// none, it is the branch's upstream when the upstream is on that
+    /// remote, and otherwise a branch with the same name as the local one.
+    pub dest: Option<BString>,
+    /// Make the remote branch the local branch's upstream (`-u`).
+    pub set_upstream: bool,
+    /// `--force-with-lease`.
+    pub force: bool,
+}
+
+/// Push local branch `branch` to `remote`.
+///
+/// This names both ends of the refspec in full, so it pushes `branch`
+/// whether or not it is checked out, and a tag with the same name can't
+/// get in the way. `progress` gets git's progress lines.
+pub async fn push_branch(
+    git: &Git,
+    branch: impl AsRef<[u8]>,
+    remote: impl AsRef<[u8]>,
+    opts: &PushOpts,
+    progress: impl FnMut(&str),
+) -> Result<()> {
+    let (branch, remote) = (branch.as_ref(), remote.as_ref());
+    let dest: BString = match &opts.dest {
+        Some(d) => [b"refs/heads/".as_slice(), d].concat().into(),
+        None => {
+            let key = |k: &[u8]| [b"branch.".as_slice(), branch, b".", k].concat();
+            let merge = match config_value(git, &key(b"remote")).await {
+                Some(r) if r == remote => config_value(git, &key(b"merge")).await,
+                _ => None,
+            };
+            merge
+                .filter(|m| m.starts_with(b"refs/heads/"))
+                .unwrap_or_else(|| [b"refs/heads/".as_slice(), branch].concat().into())
+        }
+    };
+    let refspec = [b"refs/heads/".as_slice(), branch, b":", &dest].concat();
+    let mut args = vec![os_str(b"push"), os_str(b"--progress")];
+    if opts.force {
+        args.push(os_str(b"--force-with-lease"));
+    }
+    if opts.set_upstream {
+        args.push(os_str(b"--set-upstream"));
+    }
+    args.extend([
+        os_str(b"--end-of-options"),
+        os_str(remote),
+        os_str(&refspec),
+    ]);
+    git.run_streaming(&args, &RunOpts::default(), progress)
+        .await?;
+    Ok(())
 }
 
 /// Throw away unstaged changes to tracked files.
@@ -335,7 +398,9 @@ pub async fn checkout_remote(
 }
 
 /// Create a branch named `name`, which the user typed, at the ref or
-/// commit `at`.
+/// commit `at`. The branch has no upstream, even when `at` is a remote
+/// branch or `branch.autoSetupMerge` is `always`. Pushing it the first
+/// time asks where to.
 pub async fn create_branch(
     git: &Git,
     name: &str,
@@ -345,6 +410,7 @@ pub async fn create_branch(
     if checkout {
         git.run(&[
             OsStr::new("checkout"),
+            OsStr::new("--no-track"),
             OsStr::new("-b"),
             OsStr::new(name),
             OsStr::new("--end-of-options"),
@@ -354,6 +420,7 @@ pub async fn create_branch(
     } else {
         git.run(&[
             OsStr::new("branch"),
+            OsStr::new("--no-track"),
             OsStr::new("--end-of-options"),
             OsStr::new(name),
             arg(&at),

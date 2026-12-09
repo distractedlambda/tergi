@@ -307,6 +307,19 @@ impl Refs {
     pub fn branch(&self, name: &BStr) -> Option<&Branch> {
         self.branches.iter().find(|b| b.name == name)
     }
+
+    pub fn remote_branch(&self, full_name: &BStr) -> Option<&RemoteBranch> {
+        self.remote_branches
+            .iter()
+            .find(|b| b.full_name() == full_name)
+    }
+
+    /// Split `name`, such as `origin/main`, into a configured remote and
+    /// a branch name on it, the way `split_remote` splits a ref.
+    pub fn split_remote_branch<'a>(&self, name: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+        let configured = &self.remotes[..self.configured_remotes];
+        split_remote(configured, name).filter(|(r, _)| configured.iter().any(|c| c == r))
+    }
 }
 
 /// Split a ref name below `refs/remotes/` into the remote and the branch.
