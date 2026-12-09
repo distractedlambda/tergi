@@ -1332,14 +1332,25 @@ fn vim_keys_edit_and_commit_the_message() {
     assert_ne!(ui.app.focus, Focus::Message);
     ui.git('c');
     assert_eq!(ui.app.vim_mode(), Some(Mode::Insert));
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.cursor_mode(), Some(Mode::Normal));
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.cursor_mode(), None);
+    ui.git('c');
 
     // One-line prompts don't take vim keys.
     ui.key(KeyCode::Esc);
     ui.key(KeyCode::Esc);
     ui.palette("tab width");
     assert_eq!(ui.app.vim_mode(), None);
+    // They're always typing, so the cursor is insert mode's bar.
+    assert_eq!(ui.app.cursor_mode(), Some(Mode::Insert));
     ui.key(KeyCode::Esc);
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.key_with(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    assert_eq!(ui.app.cursor_mode(), Some(Mode::Insert));
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.cursor_mode(), None);
 }
 
 #[test]

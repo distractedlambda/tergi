@@ -754,6 +754,24 @@ impl App {
         (self.cfg.vim_keys && t.multiline).then(|| t.vim_mode())
     }
 
+    /// The vim mode whose cursor shape to draw. With vim keys on, the
+    /// one-line boxes and the palette, which are always typing, get
+    /// insert mode's.
+    pub fn cursor_mode(&self) -> Option<Mode> {
+        if !self.cfg.vim_keys {
+            return None;
+        }
+        if let Some(Overlay::Palette { .. }) = self.overlays.last() {
+            return Some(Mode::Insert);
+        }
+        let t = self.key_text()?;
+        Some(if t.multiline {
+            t.vim_mode()
+        } else {
+            Mode::Insert
+        })
+    }
+
     /// The mouse pointer shape for whatever is under the mouse.
     pub fn pointer_shape(&self) -> &'static str {
         match self.target_at(self.mouse.0, self.mouse.1) {

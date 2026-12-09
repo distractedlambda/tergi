@@ -219,7 +219,8 @@ visual mode, and so does Esc.
 Esc in normal mode leave the message box, or cancel the editor or
 dialog. The mode shows at the right of the box's title, and in
 terminals that can change it, the cursor is a block in normal mode and
-a bar in insert mode.
+a bar in insert mode. The one-line prompts and the palette, which
+are always typing, get the bar too.
 
 Deletes and yanks go into one register that all the boxes share. It's
 not the system clipboard. There's no block selection (Ctrl+V), no `gv`,

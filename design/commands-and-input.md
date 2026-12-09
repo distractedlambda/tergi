@@ -113,8 +113,11 @@ new `TextArea` each time they open. The message box lives on, so
 Normal mode answers Esc, `ZQ` and `:q` with `Outcome::Cancel`, and
 `ZZ`, `:wq` and `:x` with `Outcome::Submit`, so the callers handle them
 as they handle Esc and Ctrl+Enter. In insert mode, Esc only changes the
-mode, so `App::actions` drops the Esc hint there. `App::vim_mode` tells
-the main loop which cursor shape to ask for.
+mode, so `App::actions` drops the Esc hint there. `App::cursor_mode`
+tells the main loop which cursor shape to ask for. It's the box's mode,
+or insert mode for a one-line prompt or the palette, which are always
+typing. It's apart from `App::vim_mode`, which stays `None` for those,
+because Esc there still closes them.
 
 The code follows Vim's own functions, and their comments name them:
 `fwd_word`, `end_word`, `findpar`, `current_word`, `do_pending_operator`,

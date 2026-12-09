@@ -81,7 +81,7 @@ async fn run(path: &Path) -> Result<()> {
                 terminal::set_pointer(shape);
                 pointer = shape;
             }
-            let mode = app.vim_mode();
+            let mode = app.cursor_mode();
             if mode != cursor_mode {
                 terminal::set_cursor_shape(mode);
                 cursor_mode = mode;
