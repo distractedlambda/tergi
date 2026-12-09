@@ -36,6 +36,9 @@ fn have_nvim() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum K {
     Ch(char),
+    /// A character that Neovim gets as it is, where `Ch` would map it:
+    /// `Y` in visual mode, which Neovim doesn't map to `y$` there.
+    Raw(char),
     Esc,
     Enter,
     Bs,
@@ -51,7 +54,7 @@ enum K {
 impl K {
     fn event(self) -> KeyEvent {
         let code = match self {
-            K::Ch(c) => KeyCode::Char(c),
+            K::Ch(c) | K::Raw(c) => KeyCode::Char(c),
             K::Esc => KeyCode::Esc,
             K::Enter => KeyCode::Enter,
             K::Bs => KeyCode::Backspace,
@@ -73,7 +76,7 @@ impl K {
             // drops mapped keys that were typed ahead, which a person
             // typing after the beep wouldn't see.
             K::Ch('Y') => "y$".to_string(),
-            K::Ch(c) => c.to_string(),
+            K::Ch(c) | K::Raw(c) => c.to_string(),
             K::Esc => "<Esc>".to_string(),
             K::Enter => "<CR>".to_string(),
             K::Bs => "<BS>".to_string(),
@@ -183,6 +186,115 @@ fn typing() -> impl Strategy<Value = Vec<K>> {
     })
 }
 
+/// A count and a motion, but no count before `0`, which would make it
+/// part of the count.
+fn counted_motion() -> impl Strategy<Value = Vec<K>> {
+    (count(), motion()).prop_map(|(n, m)| {
+        if m == [K::Ch('0')] {
+            m
+        } else {
+            [n, m].concat()
+        }
+    })
+}
+
+/// What to do with a visual selection: an operator, or Esc. Counts only
+/// go before keys that ignore them or repeat them in both, because a count
+/// before `I` repeats the typing, which tergi doesn't. There's no `A`:
+/// Neovim decides whether it appends after the last character from
+/// display columns that an earlier command left behind, and on a
+/// character of several bytes it inserts inside the character. The unit
+/// tests in src/ui/textarea/vim.rs cover it.
+fn visual_end() -> impl Strategy<Value = Vec<K>> {
+    prop_oneof![
+        5 => prop::sample::select(vec![
+            K::Ch('x'),
+            K::Ch('X'),
+            K::Ch('D'),
+            K::Ch('y'),
+            K::Raw('Y'),
+            K::Ch('J'),
+            K::Ch('~'),
+            K::Ch('u'),
+            K::Ch('U'),
+            K::Del,
+            K::Esc,
+        ])
+        .prop_map(|k| vec![k]),
+        3 => (count(), prop::sample::select(vec!['d', 'y', 'p', 'P']))
+            .prop_map(|(mut keys, c)| {
+                keys.push(K::Ch(c));
+                keys
+            }),
+        3 => (
+            prop::sample::select(vec!['c', 's', 'C', 'S', 'R', 'I']),
+            typing()
+        )
+            .prop_map(|(c, typed)| [vec![K::Ch(c)], typed].concat()),
+        1 => arg().prop_map(|c| vec![K::Ch('r'), K::Ch(c)]),
+    ]
+}
+
+/// `v` or `V`, then motions, text objects, `o` and switches between `v`
+/// and `V`, then what to do with the selection, or the key that started
+/// it again, which leaves visual mode.
+fn visual() -> impl Strategy<Value = Vec<K>> {
+    #[derive(Debug, Clone)]
+    enum Step {
+        Keys(Vec<K>),
+        Object(Vec<K>),
+        Switch,
+    }
+    let step = prop_oneof![
+        6 => counted_motion().prop_map(Step::Keys),
+        1 => Just(Step::Keys(vec![K::Ch('o')])),
+        1 => Just(Step::Switch),
+        2 => (
+            count(),
+            prop::sample::select(vec!['i', 'a']),
+            prop::sample::select(vec!['w', 'W'])
+        )
+            .prop_map(|(n, a, b)| Step::Object([n, vec![K::Ch(a), K::Ch(b)]].concat())),
+    ];
+    (
+        any::<bool>(),
+        prop::collection::vec(step, 0..4),
+        prop_oneof![5 => visual_end().prop_map(Some), 1 => Just(None)],
+    )
+        .prop_map(|(lines, steps, end)| {
+            // Which visual mode it's in, so that a switch doesn't leave
+            // it, which the keys after it don't expect. A text object
+            // makes it `v`, unless it fails, so after one it's unknown.
+            let mut line = Some(lines);
+            let key = |line: bool| K::Ch(if line { 'V' } else { 'v' });
+            // Esc drops a count that Del left, as in `12<Del>`, because
+            // a count before `v` sets the size of the selection, which
+            // tergi leaves out.
+            let mut keys = vec![K::Esc, key(lines)];
+            for s in steps {
+                match s {
+                    Step::Keys(k) => keys.extend(k),
+                    Step::Object(k) => {
+                        keys.extend(k);
+                        line = None;
+                    }
+                    Step::Switch => {
+                        if let Some(l) = &mut line {
+                            *l = !*l;
+                            keys.push(key(*l));
+                        }
+                    }
+                }
+            }
+            match (end, line) {
+                (Some(e), _) => keys.extend(e),
+                (None, Some(l)) => keys.push(key(l)),
+                (None, None) => keys.push(K::Esc),
+            }
+            keys
+        })
+}
+
 fn command() -> impl Strategy<Value = Vec<K>> {
     let op_target = prop_oneof![
         6 => motion(),
@@ -254,16 +366,11 @@ fn command() -> impl Strategy<Value = Vec<K>> {
             keys
         });
     prop_oneof![
-        // A count before `0` makes it part of the count. Counts before
-        // inserts, which repeat the typing, aren't supported.
-        5 => (count(), motion()).prop_map(|(n, m)| {
-            if m == [K::Ch('0')] {
-                m
-            } else {
-                [n, m].concat()
-            }
-        }),
+        // Counts before inserts, which repeat the typing, aren't
+        // supported.
+        5 => counted_motion(),
         5 => op,
+        4 => visual(),
         3 => simple,
         1 => (count(), arg()).prop_map(|(mut keys, c)| {
             keys.push(K::Ch('r'));

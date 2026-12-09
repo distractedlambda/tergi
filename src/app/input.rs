@@ -61,7 +61,7 @@ impl App {
 
     fn handle_paste(&mut self, s: &str) {
         match self.overlays.last_mut() {
-            Some(Overlay::Input(b)) => b.text.insert_str(s),
+            Some(Overlay::Input(b)) => b.text.paste(s),
             Some(Overlay::Palette {
                 input, selected, ..
             }) => {
@@ -70,8 +70,8 @@ impl App {
             }
             Some(_) => {}
             None => match &mut self.edit {
-                Some(e) => e.input.text.insert_str(s),
-                None if self.focus == Focus::Message => self.message.insert_str(s),
+                Some(e) => e.input.text.paste(s),
+                None if self.focus == Focus::Message => self.message.paste(s),
                 None => {}
             },
         }

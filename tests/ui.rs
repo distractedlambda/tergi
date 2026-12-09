@@ -1305,6 +1305,15 @@ fn vim_keys_edit_and_commit_the_message() {
     // The register is the app's, so it outlives the box. `cw` put the
     // word it changed there.
     assert_eq!(ui.app.register.text(), "Fix");
+    // Visual mode shows beside the title, and Esc there stays in the box.
+    ui.type_text("wv");
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Visual));
+    assert!(ui.screen().contains("-- VISUAL --"), "{}", ui.screen());
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.focus, Focus::Message);
+    ui.type_text("vey");
+    assert_eq!(ui.app.register.text(), "the");
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Normal));
 
     ui.type_text("ZZ");
     ui.settle();

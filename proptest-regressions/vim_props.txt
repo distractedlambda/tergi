@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c923e5ac6662f4503137c0265b3f9c27ccfb884d11192599dd046f2beef62682 # shrinks to c = Case { lines: ["", "\t."], row: 1, grapheme: 0, register: ("Z", false), keys: [Ch('v'), Ch('b'), Ch('r'), Ch('é'), Ch('d'), Ch('d'), Ch('v'), Ch('A'), Ch('a'), Esc] }
+cc 64b2aaebbf53a088a1d1803b30f364836654fa1756a7a5704482d63f0bdeeda4 # shrinks to c = Case { lines: ["é"], row: 0, grapheme: 0, register: ("Z", false), keys: [Ch('v'), Ch('A'), Ch('a'), Esc] }
+cc 9adf66bb114c5d137437a00904a86bf4b57fe73a74c3413b99477b167d685539 # shrinks to c = Case { lines: ["\t"], row: 0, grapheme: 0, register: ("Z", false), keys: [Ch('v'), Ch('$'), Ch('A'), Ch('a'), Esc] }
+cc 5c5540f3e5c7acd335a48194f3eb0ed602abb5b24af1ec2ca78762409dbf1218 # shrinks to c = Case { lines: ["", ""], row: 0, grapheme: 0, register: ("Z", false), keys: [Ch('1'), Ch('0'), Del, Ch('0'), Ch('V'), Ch('d')] }

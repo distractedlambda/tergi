@@ -205,7 +205,15 @@ normal mode, which has:
   `yy`, and the text objects `iw` `aw` `iW` `aW`;
 - `x` `X` `D` `C` `s` `S` `Y` `p` `P` `J` `~` `r`, counts, `u` and
   Ctrl+R;
-- `i` `a` `I` `A` `o` `O` to go back to insert mode.
+- `i` `a` `I` `A` `o` `O` to go back to insert mode;
+- `v` and `V` to select characters or whole lines.
+
+In visual mode, the motions and `iw` `aw` `iW` `aW` move one end of the
+selection, and `o` goes to the other end. `d` `x` `c` `s` `y` `J` `~`
+`u` `U` `r` `p` `P` work on the selection, and `X` `D` `C` `S` `R` `Y`
+on its whole lines. `I` and `A` insert before or after it. `v` and `V`
+switch between the two kinds of selection, the same key again leaves
+visual mode, and so does Esc.
 
 `ZZ`, `:wq` and `:x` commit or save, as Ctrl+Enter does. `ZQ`, `:q` and
 Esc in normal mode leave the message box, or cancel the editor or
@@ -214,8 +222,9 @@ terminals that can change it, the cursor is a block in normal mode and
 a bar in insert mode.
 
 Deletes and yanks go into one register that all the boxes share. It's
-not the system clipboard. There's no visual mode, no `.` to repeat, no
-named registers, no search and no counts before `i`, `a` or `o`. The
+not the system clipboard. There's no block selection (Ctrl+V), no `gv`,
+no `.` to repeat, no named registers, no search and no counts before
+`i`, `a`, `o` or `v`. The
 keys follow Neovim's defaults where Vim's differ, so `Y` yanks to the
 end of the line, and `G` and `dd` keep the cursor's column.
 

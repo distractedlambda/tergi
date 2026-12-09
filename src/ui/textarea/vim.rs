@@ -2,7 +2,9 @@
 //!
 //! The text box starts in insert mode, where it takes the keys of the
 //! modeless text box. Esc switches to normal mode, which has Vim's
-//! motions, operators, counts, undo and an unnamed register. The code
+//! motions, operators, counts, undo and an unnamed register, and `v` and
+//! `V` start visual mode, where the motions select text for an operator
+//! to work on. The code
 //! follows Vim's own functions closely, such as `fwd_word` and
 //! `do_pending_operator`, down to their odd corners, and
 //! `tests/vim_props.rs` checks it against Neovim. Where Vim and Neovim
@@ -12,7 +14,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Outcome, TAB, TextArea, next_grapheme, prev_grapheme};
+use super::{Outcome, TAB, TextArea, next_grapheme, prev_grapheme, snap};
 use crate::ui::text::{cells, width};
 
 /// The most a count can be. Commands repeat step by step, so a huge
@@ -27,6 +29,24 @@ pub enum Mode {
     #[default]
     Insert,
     Normal,
+    /// `v`, which selects characters.
+    Visual,
+    /// `V`, which selects whole lines.
+    VisualLine,
+}
+
+impl Mode {
+    pub fn is_visual(self) -> bool {
+        matches!(self, Mode::Visual | Mode::VisualLine)
+    }
+}
+
+/// What `~`, `u` and `U` do to the case of letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Toggle,
+    Lower,
+    Upper,
 }
 
 /// The text that `p` puts, shared by all the text boxes. Deletes and
@@ -133,6 +153,9 @@ pub(super) struct State {
     old_col: usize,
     /// The text after `:` while it's being typed.
     pub(super) cmdline: Option<String>,
+    /// The end of the visual selection that stays put while the cursor
+    /// moves, as Vim's `VIsual`.
+    visual: Pos,
     undo: Vec<Change>,
     redo: Vec<Change>,
     /// Whether the top of `undo` is a change that is still going on, such
@@ -167,6 +190,8 @@ impl State {
         let mode = match self.mode {
             Mode::Insert => "-- INSERT --",
             Mode::Normal => "-- NORMAL --",
+            Mode::Visual => "-- VISUAL --",
+            Mode::VisualLine => "-- VISUAL LINE --",
         };
         let mut keys = String::new();
         if let Some((op, n)) = self.op {
@@ -209,6 +234,11 @@ impl State {
         }
     }
 
+    /// Put the fixed end of the visual selection at `(row, col)`.
+    pub(super) fn set_visual(&mut self, row: usize, col: usize) {
+        self.visual = Pos { row, col };
+    }
+
     pub(super) fn clear_command(&mut self) {
         self.count = 0;
         self.op = None;
@@ -220,15 +250,62 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct Pos {
     row: usize,
     col: usize,
 }
 
+/// What part of line `row` the visual selection covers, for drawing: the
+/// byte range, and whether the line break after it is in it too. The
+/// selection includes the character under the cursor.
+pub(super) fn selected(t: &TextArea, row: usize) -> Option<(usize, usize, bool)> {
+    let v = &t.vim;
+    if !v.mode.is_visual() {
+        return None;
+    }
+    // Paste and `set_text` leave visual mode, so the fixed end is on the
+    // text, but don't trust that for drawing.
+    let last = t.lines.len() - 1;
+    let fixed = Pos {
+        row: v.visual.row.min(last),
+        col: v.visual.col.min(t.lines[v.visual.row.min(last)].len()),
+    };
+    let cursor = Pos {
+        row: t.row,
+        col: t.col,
+    };
+    let (start, end) = if fixed < cursor {
+        (fixed, cursor)
+    } else {
+        (cursor, fixed)
+    };
+    if row < start.row || row > end.row {
+        return None;
+    }
+    let line = &t.lines[row];
+    if v.mode == Mode::VisualLine {
+        return Some((0, line.len(), true));
+    }
+    let from = if row == start.row {
+        snap(line, start.col)
+    } else {
+        0
+    };
+    if row < end.row {
+        return Some((from, line.len(), true));
+    }
+    let col = snap(line, end.col);
+    let to = next_grapheme(line, col);
+    Some((from, to, col == line.len()))
+}
+
 /// What a motion tells the operator after it, as Vim's `oparg_T`.
 #[derive(Debug, Clone, Copy, Default)]
 struct Oap {
+    /// Whether the operator works on a visual selection, as Vim's
+    /// `is_VIsual`.
+    visual: bool,
     linewise: bool,
     inclusive: bool,
     /// Vim's `CA_NO_ADJ_OP_END`: don't turn an exclusive motion that
@@ -359,9 +436,9 @@ pub(super) fn handle_key(t: &mut TextArea, key: KeyEvent, reg: &mut Register) ->
     ed.t.vim.old_col = ed.t.vim.curswant;
     let out = match ed.t.vim.mode {
         Mode::Insert => ed.insert_key(key),
-        Mode::Normal => ed.normal_key(key),
+        Mode::Normal | Mode::Visual | Mode::VisualLine => ed.normal_key(key),
     };
-    if ed.t.vim.mode == Mode::Normal {
+    if ed.t.vim.mode != Mode::Insert {
         ed.sync_undo();
         ed.check_cursor();
     }
@@ -512,11 +589,15 @@ impl Ed<'_> {
         self.t.vim.curswant_fresh = false;
     }
 
+    fn visual(&self) -> bool {
+        self.t.vim.mode.is_visual()
+    }
+
     /// Put the cursor on the character at display column `want`. In
-    /// normal mode it stays on the last character, and in insert mode it
-    /// can go past it.
+    /// normal mode it stays on the last character, and in insert and
+    /// visual mode it can go past it.
     fn coladvance(&mut self, want: usize) {
-        let insert = self.t.vim.mode == Mode::Insert;
+        let insert = self.t.vim.mode != Mode::Normal;
         let line = &self.t.lines[self.t.row];
         let mut col = 0;
         let mut last = None;
@@ -557,9 +638,15 @@ impl Ed<'_> {
 
     /// Keep the cursor on a character in normal mode. A column inside a
     /// character moves to its start, as Vim's `mb_adjust_cursor` does.
+    /// Visual mode lets it go past the last character, to take in the line
+    /// break.
     fn check_cursor(&mut self) {
         self.t.row = self.t.row.min(self.last_row());
         let line = &self.t.lines[self.t.row];
+        if self.t.vim.mode.is_visual() && self.t.col >= line.len() {
+            self.t.col = line.len();
+            return;
+        }
         // The column may not even be on a character boundary, after undo
         // brings back a cursor from different text.
         let col = self.t.col.min(line.len().saturating_sub(1));
@@ -827,6 +914,14 @@ impl Ed<'_> {
         }
         let ch = plain_char(&key);
         if key.code == KeyCode::Esc {
+            // Vim's `nv_esc` leaves visual mode, even in the middle of a
+            // command.
+            if self.visual() {
+                self.t.vim.clear_command();
+                self.t.vim.mode = Mode::Normal;
+                self.set_curswant();
+                return Outcome::Handled;
+            }
             if self.t.vim.busy() {
                 self.t.vim.clear_command();
                 return Outcome::Handled;
@@ -875,6 +970,9 @@ impl Ed<'_> {
         }
         let count0 = std::mem::take(&mut self.t.vim.count);
         let count1 = count0.max(1);
+        if self.visual() {
+            return self.visual_key(&key, ch, count1);
+        }
         let Some(c) = ch else {
             return match key.code {
                 KeyCode::Delete => {
@@ -910,6 +1008,17 @@ impl Ed<'_> {
             }
             'Z' => self.t.vim.pending = Pending::Z,
             ':' => self.t.vim.cmdline = Some(String::new()),
+            // Vim's `n_start_visual_mode`. A count would select that many
+            // characters, or the size of the last selection again, which
+            // this leaves out.
+            'v' | 'V' => {
+                self.t.vim.mode = if c == 'v' {
+                    Mode::Visual
+                } else {
+                    Mode::VisualLine
+                };
+                self.t.vim.visual = self.pos();
+            }
             'i' => self.start_insert(),
             'a' => {
                 if !self.gchar().is_empty() {
@@ -992,10 +1101,16 @@ impl Ed<'_> {
             })),
             Pending::Replace => {
                 let count = std::mem::take(&mut self.t.vim.count).max(1);
-                self.replace(count, c);
+                if self.visual() {
+                    self.visual_replace(c);
+                } else {
+                    self.replace(count, c);
+                }
             }
             Pending::Object { inner } => {
-                if matches!(c, 'w' | 'W') {
+                if matches!(c, 'w' | 'W') && self.visual() {
+                    self.visual_object(inner, c == 'W');
+                } else if matches!(c, 'w' | 'W') {
                     self.run_object(inner, c == 'W');
                 } else {
                     self.t.vim.clear_command();
@@ -1111,7 +1226,7 @@ impl Ed<'_> {
                     if wrap && self.t.row > 0 {
                         self.t.row -= 1;
                         self.t.col = self.line().len();
-                        if self.t.col > 0 {
+                        if self.t.col > 0 && !self.visual() {
                             self.t.col = prev_grapheme(self.line(), self.t.col);
                         }
                         self.set_curswant();
@@ -1130,8 +1245,15 @@ impl Ed<'_> {
                 true
             }
             Motion::Right { wrap } => {
+                // Visual mode can go onto the end of the line, as Vim's
+                // `past_line`.
+                let past_line = self.visual();
                 for n in (1..=count1).rev() {
-                    if self.oneright() {
+                    if past_line && !self.gchar().is_empty() {
+                        self.t.col = next_grapheme(self.line(), self.t.col);
+                        continue;
+                    }
+                    if !past_line && self.oneright() {
                         continue;
                     }
                     if wrap && self.t.row < self.last_row() {
@@ -1209,8 +1331,11 @@ impl Ed<'_> {
                     return false;
                 }
                 // In Vim, the cursor is past the end of the line only
-                // in insert mode. `coladvance` put it there in normal
-                // mode if the operator will change the text.
+                // in insert and visual mode. `coladvance` put it there in
+                // normal mode if the operator will change the text.
+                if self.visual() {
+                    return true;
+                }
                 let len = self.line().len();
                 self.t.col = if len == 0 {
                     0
@@ -1298,8 +1423,8 @@ impl Ed<'_> {
             self.fwd_word(count1, big, op.is_some())
         };
         // Don't leave the cursor on the end of the line, unless it didn't
-        // move forward.
-        if start < self.pos() && self.t.col > 0 && self.gchar().is_empty() {
+        // move forward or visual mode lets it be there.
+        if start < self.pos() && self.t.col > 0 && self.gchar().is_empty() && !self.visual() {
             self.t.col = prev_grapheme(self.line(), self.t.col);
             oap.inclusive = true;
         }
@@ -1504,31 +1629,86 @@ impl Ed<'_> {
         }
     }
 
-    /// Vim's `current_word`, for `iw`, `aw`, `iW` and `aW`.
-    fn current_word(&mut self, oap: &mut Oap, mut count: usize, include: bool, big: bool) -> bool {
-        let mut inclusive = true;
-        let mut include_white = false;
-        self.back_in_line(big);
-        let start = self.pos();
-        if (self.cls(big) == 0) == include {
-            if !self.end_word(1, big, true, true) {
-                return false;
-            }
-        } else {
-            self.fwd_word(1, big, true);
-            if self.t.col == 0 {
-                self.decl();
-            } else {
-                self.oneleft();
-            }
-            if include {
-                include_white = true;
+    /// Vim's `bckend_word`, which `current_word` uses to grow a visual
+    /// selection backward.
+    fn bckend_word(&mut self, big: bool) -> bool {
+        let sclass = self.cls(big);
+        match self.dec() {
+            -1 => return false,
+            1 => return true,
+            _ => {}
+        }
+        if sclass != 0 {
+            while self.cls(big) == sclass {
+                if self.dec() != 0 {
+                    return true;
+                }
             }
         }
-        oap.start = Some(start);
-        count -= 1;
+        while self.cls(big) == 0 {
+            if self.t.col == 0 && self.line_empty() {
+                break;
+            }
+            if self.dec() != 0 {
+                return true;
+            }
+        }
+        true
+    }
+
+    /// Vim's `current_word`, for `iw`, `aw`, `iW` and `aW`. In visual
+    /// mode, it selects the word if the selection is one character, and
+    /// otherwise grows the selection by `count` words at the cursor's end.
+    fn current_word(&mut self, oap: &mut Oap, mut count: usize, include: bool, big: bool) -> bool {
+        let visual = self.visual();
+        let mut inclusive = true;
+        let mut include_white = false;
+        let mut start = Pos::default();
+        if !visual || self.pos() == self.t.vim.visual {
+            self.back_in_line(big);
+            start = self.pos();
+            if (self.cls(big) == 0) == include {
+                if !self.end_word(1, big, true, true) {
+                    return false;
+                }
+            } else {
+                self.fwd_word(1, big, true);
+                if self.t.col == 0 {
+                    self.decl();
+                } else {
+                    self.oneleft();
+                }
+                if include {
+                    include_white = true;
+                }
+            }
+            if visual {
+                self.t.vim.visual = start;
+            } else {
+                oap.start = Some(start);
+            }
+            count -= 1;
+        }
         while count > 0 {
             inclusive = true;
+            if visual && self.pos() < self.t.vim.visual {
+                // With the cursor at the start, grow backward.
+                if self.decl() == -1 {
+                    return false;
+                }
+                if include != (self.cls(big) != 0) {
+                    if !self.bck_word(1, big, true) {
+                        return false;
+                    }
+                } else {
+                    if !self.bckend_word(big) {
+                        return false;
+                    }
+                    self.incl();
+                }
+                count -= 1;
+                continue;
+            }
             if self.incl() == -1 {
                 return false;
             }
@@ -1552,12 +1732,21 @@ impl Ed<'_> {
             if self.oneleft() {
                 self.back_in_line(big);
                 if self.cls(big) == 0 && self.t.col > 0 {
-                    oap.start = Some(self.pos());
+                    if visual {
+                        self.t.vim.visual = self.pos();
+                    } else {
+                        oap.start = Some(self.pos());
+                    }
                 }
             }
             self.set(end);
         }
-        oap.inclusive = inclusive;
+        if visual {
+            // A word is characters, even in a selection of lines.
+            self.t.vim.mode = Mode::Visual;
+        } else {
+            oap.inclusive = inclusive;
+        }
         true
     }
 
@@ -1599,15 +1788,35 @@ impl Ed<'_> {
                 }
             }
         }
-        let empty = !oap.linewise
+        self.apply_op(op, start, end, oap, end_adjusted, old_col);
+    }
+
+    /// Whether an operator's region has nothing in it, as Vim's
+    /// `oap->empty`.
+    fn region_empty(&self, op: Op, start: Pos, end: Pos, oap: &Oap) -> bool {
+        !oap.linewise
             && start == end
-            && (!oap.inclusive || (op == Op::Yank && self.gchar_at(end).is_empty()));
+            && (!oap.inclusive || (op == Op::Yank && self.gchar_at(end).is_empty()))
+    }
+
+    /// The rest of Vim's `do_pending_operator`: run the operator from
+    /// `start` to `end`, with the cursor on `start`.
+    fn apply_op(
+        &mut self,
+        op: Op,
+        start: Pos,
+        end: Pos,
+        mut oap: Oap,
+        end_adjusted: bool,
+        old_col: usize,
+    ) {
+        let empty = self.region_empty(op, start, end, &oap);
         match op {
             Op::Yank => {
                 if oap.linewise {
                     self.yank_lines(start.row, end.row);
                 } else {
-                    self.yank_chars(start, end, oap.inclusive);
+                    self.yank_chars(start, end, oap.inclusive, oap.visual);
                 }
                 self.set(start);
             }
@@ -1638,9 +1847,9 @@ impl Ed<'_> {
 
     /// Vim's `op_yank_reg` for characters. Characters from the start of a
     /// line to the start of a later one are whole lines, so the register
-    /// holds them as lines.
-    fn yank_chars(&mut self, start: Pos, end: Pos, inclusive: bool) {
-        if !inclusive && start.col == 0 && end.col == 0 && end.row > start.row {
+    /// holds them as lines, unless they were selected in visual mode.
+    fn yank_chars(&mut self, start: Pos, end: Pos, inclusive: bool, visual: bool) {
+        if !inclusive && !visual && start.col == 0 && end.col == 0 && end.row > start.row {
             return self.yank_lines(start.row, end.row - 1);
         }
         let to = self.inclusive_end(end, inclusive);
@@ -1666,8 +1875,13 @@ impl Ed<'_> {
             return;
         }
         // A delete over several lines that leaves only blanks after it
-        // takes the whole lines, as `d}` does.
-        if !oap.linewise && end.row > start.row && op == Op::Delete && self.inindent() {
+        // takes the whole lines, as `d}` does, but not a selection.
+        if !oap.linewise
+            && !oap.visual
+            && end.row > start.row
+            && op == Op::Delete
+            && self.inindent()
+        {
             let to = self.inclusive_end(end, oap.inclusive);
             let rest = &self.t.lines[to.row][to.col..];
             if rest.trim_start_matches([' ', '\t']).is_empty() {
@@ -1704,19 +1918,26 @@ impl Ed<'_> {
         if end.row == start.row && op == Op::Delete && self.t.lines[start.row].is_empty() {
             return;
         }
-        self.yank_chars(start, end, oap.inclusive);
+        self.yank_chars(start, end, oap.inclusive, oap.visual);
         self.remove(start, self.inclusive_end(end, oap.inclusive));
     }
 
     /// Vim's `do_put`, for `p` and `P`.
     fn put(&mut self, count: usize, after: bool) {
         let reg = self.reg.clone();
-        if reg.linewise {
+        self.put_reg(&reg, count, after, reg.linewise);
+    }
+
+    /// Put `reg`, as lines if `lines` even if it holds characters, as
+    /// Vim's `PUT_LINE`.
+    fn put_reg(&mut self, reg: &Register, count: usize, after: bool, lines: bool) {
+        if lines {
             let lines: Vec<String> = reg.text.split('\n').map(str::to_string).collect();
             let row = if after { self.t.row + 1 } else { self.t.row };
             self.begin_change();
             let all = std::iter::repeat_n(lines, count).flatten();
             self.t.lines.splice(row..row, all);
+            self.t.vim.emptied = false;
             self.t.row = row;
             self.beginline(true, false);
             self.set_curswant();
@@ -1737,6 +1958,7 @@ impl Ed<'_> {
         }
         let start = self.pos();
         self.insert(&reg.text.repeat(count));
+        self.t.vim.emptied = false;
         if reg.text.contains('\n') {
             self.set(start);
         } else {
@@ -1799,7 +2021,7 @@ impl Ed<'_> {
             let g = &line[self.t.col..end];
             let mut chars = g.chars();
             if let Some(c) = chars.next() {
-                let swapped = swap(c);
+                let swapped = convert(c, Case::Toggle);
                 if swapped != c {
                     let mut s = String::from(swapped);
                     s.push_str(chars.as_str());
@@ -1833,17 +2055,293 @@ impl Ed<'_> {
         self.t.col = col + s.len() - c.len_utf8();
         self.set_curswant();
     }
+
+    // Visual mode. The motions work as in normal mode, but can put the
+    // cursor on the end of a line. The other keys run an operator on the
+    // selection, as Vim's `nv_*` functions do when `VIsual_active` is
+    // set, and then `do_pending_operator` takes the selection for the
+    // region.
+
+    fn visual_key(&mut self, key: &KeyEvent, ch: Option<char>, count0: usize) -> Outcome {
+        let Some(c) = ch else {
+            if key.code == KeyCode::Delete {
+                self.visual_operator(Op::Delete, false);
+                return Outcome::Handled;
+            }
+            return Outcome::Ignored;
+        };
+        match c {
+            'v' | 'V' => {
+                let mode = if c == 'v' {
+                    Mode::Visual
+                } else {
+                    Mode::VisualLine
+                };
+                // The same key again leaves visual mode.
+                self.t.vim.mode = if self.t.vim.mode == mode {
+                    Mode::Normal
+                } else {
+                    mode
+                };
+            }
+            'o' | 'O' => {
+                let cursor = self.pos();
+                let fixed = std::mem::replace(&mut self.t.vim.visual, cursor);
+                self.set(fixed);
+                self.set_curswant();
+            }
+            // Vim's `v_visop`: the capitals work on whole lines.
+            'd' | 'x' => self.visual_operator(Op::Delete, false),
+            'X' | 'D' => self.visual_operator(Op::Delete, true),
+            'c' | 's' => self.visual_operator(Op::Change, false),
+            'C' | 'S' | 'R' => self.visual_operator(Op::Change, true),
+            'y' => self.visual_operator(Op::Yank, false),
+            'Y' => self.visual_operator(Op::Yank, true),
+            'J' => {
+                let (start, end, _) = self.visual_region(false, true);
+                self.join(end.row - start.row + 1);
+            }
+            '~' => self.visual_case(Case::Toggle),
+            'u' => self.visual_case(Case::Lower),
+            'U' => self.visual_case(Case::Upper),
+            'r' => self.t.vim.pending = Pending::Replace,
+            'p' | 'P' => self.visual_put(count0.max(1), c == 'P'),
+            'I' | 'A' => self.visual_insert(c == 'A'),
+            'i' | 'a' => {
+                self.t.vim.count = count0;
+                self.t.vim.pending = Pending::Object { inner: c == 'i' };
+            }
+            ':' => {
+                // Vim would run the command on the selected lines. These
+                // commands only save or cancel, so leave visual mode.
+                self.t.vim.mode = Mode::Normal;
+                self.t.vim.cmdline = Some(String::new());
+            }
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Handled
+    }
+
+    /// The visual part of Vim's `do_pending_operator`: leave visual mode
+    /// and give the region the selection covers, with the cursor on its
+    /// start. `lines` makes it whole lines, as the capitals do, and
+    /// `on_lines` is for an operator that always works on lines, as Vim's
+    /// `op_on_lines`.
+    fn visual_region(&mut self, lines: bool, on_lines: bool) -> (Pos, Pos, Oap) {
+        let lines = lines || self.t.vim.mode == Mode::VisualLine;
+        self.t.vim.mode = Mode::Normal;
+        let cursor = self.pos();
+        let mut from = self.t.vim.visual;
+        if lines {
+            from.col = 0;
+        }
+        let (start, mut end) = if from < cursor {
+            (from, cursor)
+        } else {
+            (cursor, from)
+        };
+        self.set(start);
+        self.set_curswant();
+        let mut oap = Oap {
+            visual: true,
+            linewise: lines,
+            inclusive: true,
+            ..Oap::default()
+        };
+        // A selection that ends on the end of a line takes the line break.
+        if !lines && self.gchar_at(end).is_empty() {
+            oap.inclusive = false;
+            if !on_lines && end.row < self.last_row() {
+                end = Pos {
+                    row: end.row + 1,
+                    col: 0,
+                };
+            }
+        }
+        (start, end, oap)
+    }
+
+    fn visual_operator(&mut self, op: Op, lines: bool) {
+        let old_col = self.t.vim.old_col;
+        let (start, end, oap) = self.visual_region(lines, false);
+        self.apply_op(op, start, end, oap, false, old_col);
+    }
+
+    /// The first and last characters that `op_tilde` and `op_replace`
+    /// change. The last one comes before the first when there are none.
+    fn char_region(&self, start: Pos, mut end: Pos, oap: &Oap) -> (Pos, Pos) {
+        if oap.linewise {
+            let line = &self.t.lines[end.row];
+            end.col = prev_grapheme(line, line.len());
+            return (
+                Pos {
+                    row: start.row,
+                    col: 0,
+                },
+                end,
+            );
+        }
+        if !oap.inclusive {
+            // Vim's `dec`.
+            if end.col > 0 {
+                end.col = prev_grapheme(&self.t.lines[end.row], end.col);
+            } else if end.row > 0 {
+                end.row -= 1;
+                end.col = self.t.lines[end.row].len();
+            }
+        }
+        (start, end)
+    }
+
+    /// Change each character from `from` through `to` with `f`, leaving
+    /// the line breaks.
+    fn map_graphemes(&mut self, from: Pos, to: Pos, mut f: impl FnMut(&str) -> String) {
+        let rows = self.t.lines.iter_mut().enumerate();
+        for (row, line) in rows.take(to.row + 1).skip(from.row) {
+            let a = if row == from.row { from.col } else { 0 };
+            let b = if row == to.row {
+                next_grapheme(line, to.col)
+            } else {
+                line.len()
+            };
+            if a >= b {
+                continue;
+            }
+            let mut out = line[..a].to_string();
+            for g in line[a..b].graphemes(true) {
+                out.push_str(&f(g));
+            }
+            out.push_str(&line[b..]);
+            *line = out;
+        }
+    }
+
+    /// Vim's `op_tilde`, for `~`, `u` and `U`. Like Vim, it changes the
+    /// first `char` of each character and leaves composing ones alone.
+    fn visual_case(&mut self, case: Case) {
+        let (start, end, oap) = self.visual_region(false, false);
+        self.begin_change();
+        let (from, to) = self.char_region(start, end, &oap);
+        self.map_graphemes(from, to, |g| {
+            let mut chars = g.chars();
+            let mut out: String = chars.next().map(|c| convert(c, case)).into_iter().collect();
+            out.push_str(chars.as_str());
+            out
+        });
+    }
+
+    /// Vim's `op_replace`, for `r`.
+    fn visual_replace(&mut self, c: char) {
+        let (start, end, oap) = self.visual_region(false, false);
+        if self.t.vim.emptied || self.region_empty(Op::Delete, start, end, &oap) {
+            return;
+        }
+        self.begin_change();
+        let (from, to) = self.char_region(start, end, &oap);
+        self.map_graphemes(from, to, |_| c.to_string());
+        self.set(from);
+    }
+
+    /// `I` and `A`, which `v_visop` makes work on lines. `op_insert` then
+    /// starts insert mode where the first line of the selection starts, or
+    /// after where its last line ends.
+    fn visual_insert(&mut self, append: bool) {
+        let to_end = self.t.vim.curswant == usize::MAX;
+        let (start, end, _) = self.visual_region(true, false);
+        if append {
+            // Vim stays before the last character if it starts in the
+            // display column the selection starts in. It only works that
+            // out for one line that `$` didn't end, and otherwise uses
+            // columns from an earlier command, which this takes to
+            // differ.
+            let line = &self.t.lines[end.row];
+            let differ = end.row != start.row || to_end || {
+                let start_col = width(&line[..start.col], TAB);
+                let end_col = cells(line, TAB)
+                    .find(|c| c.byte == end.col)
+                    .map_or(width(&line[..end.col], TAB), |c| c.col + c.width - 1);
+                start_col != end_col
+            };
+            self.set(end);
+            self.check_cursor();
+            if !self.line_empty() && differ {
+                self.t.col = next_grapheme(self.line(), self.t.col);
+            }
+        }
+        self.start_insert();
+    }
+
+    /// `iw`, `aw`, `iW` and `aW`, which select a word or grow the
+    /// selection, as Vim's `nv_object`.
+    fn visual_object(&mut self, inner: bool, big: bool) {
+        let count1 = std::mem::take(&mut self.t.vim.count).max(1);
+        self.current_word(&mut Oap::default(), count1, !inner, big);
+        self.set_curswant();
+        self.t.vim.clear_command();
+    }
+
+    /// Vim's `nv_put` in visual mode: replace the selection with the
+    /// register. `p` leaves what it replaced in the register, and `P`
+    /// leaves the register as it was.
+    fn visual_put(&mut self, count: usize, keep: bool) {
+        let reg = self.reg.clone();
+        let lines = self.t.vim.mode == Mode::VisualLine;
+        let (start, end, oap) = self.visual_region(false, false);
+        let empty = self.region_empty(Op::Delete, start, end, &oap);
+        self.apply_op(Op::Delete, start, end, oap, false, 0);
+        if keep {
+            *self.reg = reg.clone();
+        }
+        let emptied = self.t.vim.emptied;
+        // Vim puts after the cursor when the delete left it before where
+        // the selection started, at the end of a line or of the text.
+        let mut after = false;
+        if lines {
+            after = self.t.row < start.row;
+        } else if !empty && self.t.col > 0 && self.gchar().is_empty() {
+            self.t.col = prev_grapheme(self.line(), self.t.col);
+            after = true;
+        }
+        if !reg.set {
+            return;
+        }
+        if reg.linewise && !lines {
+            // Lines go between the two halves of the line, as Vim's
+            // `PUT_LINE_SPLIT`.
+            self.begin_change();
+            let mut at = self.t.col;
+            if after && !self.gchar().is_empty() {
+                at = next_grapheme(self.line(), at);
+            }
+            let row = self.t.row;
+            let tail = self.t.lines[row].split_off(at);
+            self.t.lines.insert(row + 1, tail);
+            after = true;
+        }
+        self.put_reg(&reg, count, after, reg.linewise || lines);
+        // Deleting every line left an empty one, which goes now.
+        if emptied && self.t.lines.len() > 1 && self.t.lines[self.last_row()].is_empty() {
+            self.t.lines.pop();
+            if self.t.row > self.last_row() {
+                self.t.row = self.last_row();
+                self.coladvance(usize::MAX);
+            }
+        }
+    }
 }
 
-/// Swap the case of a character, if it has one other case.
-fn swap(c: char) -> char {
+/// Change the case of a character, if it has one other case, as Vim's
+/// `swapchar`. Vim makes `ß` into `ẞ`, where Rust gives `SS`.
+fn convert(c: char, case: Case) -> char {
     fn single(mut it: impl Iterator<Item = char>) -> Option<char> {
         let c = it.next()?;
         it.next().is_none().then_some(c)
     }
-    if c.is_lowercase() {
+    if c == 'ß' && case != Case::Lower {
+        'ẞ'
+    } else if c.is_lowercase() && case != Case::Lower {
         single(c.to_uppercase()).unwrap_or(c)
-    } else if c.is_uppercase() {
+    } else if c.is_uppercase() && case != Case::Upper {
         single(c.to_lowercase()).unwrap_or(c)
     } else {
         c
@@ -2033,6 +2531,93 @@ mod tests {
         assert_eq!(t.text(), "one\nthree");
         assert_eq!(reg.text(), "two");
         assert!(reg.linewise());
+    }
+
+    #[test]
+    fn visual_mode_starts_switches_and_ends() {
+        let (mut t, mut reg) = normal("abc def", 0, 0);
+        send(&mut t, &mut reg, "v");
+        assert_eq!(t.vim_mode(), Mode::Visual);
+        assert_eq!(t.vim_status(), "-- VISUAL --");
+        send(&mut t, &mut reg, "2i");
+        assert_eq!(t.vim_status(), "-- VISUAL -- 2i");
+        send_code(&mut t, &mut reg, KeyCode::Esc);
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        send(&mut t, &mut reg, "V");
+        assert_eq!(t.vim_status(), "-- VISUAL LINE --");
+        send(&mut t, &mut reg, "v");
+        assert_eq!(t.vim_mode(), Mode::Visual);
+        // The same key again leaves it, and Esc leaves it without leaving
+        // the box.
+        send(&mut t, &mut reg, "v");
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        send(&mut t, &mut reg, "v");
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Handled);
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        // `:` leaves it for the command line.
+        send(&mut t, &mut reg, "v:");
+        assert_eq!(t.vim_status(), ":");
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Handled);
+        assert_eq!(t.vim_mode(), Mode::Normal);
+    }
+
+    #[test]
+    fn visual_mode_can_select_the_line_break() {
+        let (mut t, mut reg) = normal("abc\ndef", 0, 1);
+        send(&mut t, &mut reg, "v$");
+        assert_eq!(t.cursor(), (0, 3));
+        assert_eq!(selected(&t, 0), Some((1, 3, true)));
+        assert_eq!(selected(&t, 1), None);
+        send(&mut t, &mut reg, "d");
+        assert_eq!(t.text(), "adef");
+        assert_eq!(reg.text(), "bc\n");
+        assert!(!reg.linewise());
+        // Leaving visual mode puts the cursor back on a character.
+        let (mut t, mut reg) = normal("abc\ndef", 0, 1);
+        send(&mut t, &mut reg, "v$v");
+        assert_eq!(t.cursor(), (0, 2));
+    }
+
+    #[test]
+    fn visual_append_goes_after_the_selection() {
+        for (keys, text, cursor) in [
+            ("lvAx", "abxc\ndef", (0, 2)),
+            ("vjAx", "abc\ndxef", (1, 1)),
+            ("v$Ax", "abcx\ndef", (0, 3)),
+            // Vim compares display columns, so a selection of one
+            // narrow character inserts before it.
+            ("vAx", "xabc\ndef", (0, 0)),
+        ] {
+            let (mut t, mut reg) = normal("abc\ndef", 0, 0);
+            send(&mut t, &mut reg, keys);
+            send_code(&mut t, &mut reg, KeyCode::Esc);
+            assert_eq!(t.text(), text, "{keys}");
+            assert_eq!(t.cursor(), cursor, "{keys}");
+        }
+    }
+
+    #[test]
+    fn visual_case_changes_eszett_as_vim_does() {
+        let (mut t, mut reg) = normal("straße", 0, 0);
+        send(&mut t, &mut reg, "v$U");
+        assert_eq!(t.text(), "STRAẞE");
+        send(&mut t, &mut reg, "v$u");
+        assert_eq!(t.text(), "straße");
+        send(&mut t, &mut reg, "4l~");
+        assert_eq!(t.text(), "straẞe");
+    }
+
+    #[test]
+    fn paste_and_set_text_leave_visual_mode() {
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        send(&mut t, &mut reg, "v$");
+        t.paste("xy");
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        assert_eq!(t.text(), "abcxy");
+        send(&mut t, &mut reg, "V");
+        t.set_text("a");
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        assert_eq!(selected(&t, 0), None);
     }
 
     #[test]

@@ -100,7 +100,7 @@ pub fn set_pointer(shape: &str) {
 /// vim's modes it's the user's own shape.
 pub fn set_cursor_shape(mode: Option<Mode>) {
     let style = match mode {
-        Some(Mode::Normal) => SetCursorStyle::SteadyBlock,
+        Some(Mode::Normal | Mode::Visual | Mode::VisualLine) => SetCursorStyle::SteadyBlock,
         Some(Mode::Insert) => SetCursorStyle::SteadyBar,
         None => SetCursorStyle::DefaultUserShape,
     };

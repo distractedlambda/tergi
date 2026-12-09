@@ -871,8 +871,12 @@ impl App {
     }
 
     pub fn actions(&self, ctx: Context) -> Vec<ActionDef> {
-        // In vim's insert mode, Esc goes to normal mode instead.
-        let vim_insert = self.vim_mode() == Some(crate::ui::textarea::Mode::Insert);
+        // In vim's insert and visual modes, Esc goes to normal mode
+        // instead.
+        let vim_insert = !matches!(
+            self.vim_mode(),
+            None | Some(crate::ui::textarea::Mode::Normal)
+        );
         match ctx {
             Context::Sidebar => self.sidebar_actions(),
             Context::History => self.history_actions(),

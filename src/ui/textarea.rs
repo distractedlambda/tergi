@@ -105,6 +105,22 @@ impl TextArea {
         self.col = self.line_len();
         self.scroll_row = 0;
         self.scroll_col = 0;
+        self.leave_visual();
+    }
+
+    /// Leave vim's visual mode, whose selection may no longer be on the
+    /// text.
+    fn leave_visual(&mut self) {
+        if self.vim.mode.is_visual() {
+            self.set_vim_mode(Mode::Normal);
+        }
+    }
+
+    /// Insert pasted text at the cursor. In vim's visual mode, it goes
+    /// in after leaving the mode, at the cursor.
+    pub fn paste(&mut self, s: &str) {
+        self.leave_visual();
+        self.insert_str(s);
     }
 
     /// Put the cursor at the start of the text.
@@ -245,10 +261,13 @@ impl TextArea {
         self.vim.mode
     }
 
-    /// Switch to a mode, dropping any command that was being typed.
+    /// Switch to a mode, dropping any command that was being typed. A
+    /// visual mode selects from the cursor.
     pub fn set_vim_mode(&mut self, mode: Mode) {
+        let (row, col) = (self.row, self.col);
         let v = &mut self.vim;
         v.mode = mode;
+        v.set_visual(row, col);
         v.cmdline = None;
         v.clear_command();
     }
@@ -396,13 +415,15 @@ impl TextArea {
         )
     }
 
-    /// Draw the text and return where the terminal cursor should go.
+    /// Draw the text and return where the terminal cursor should go. With
+    /// vim keys on, `selection` is the style for vim's visual selection.
     pub fn render(
         &mut self,
         buf: &mut Buffer,
         area: Rect,
         style: Style,
         placeholder_style: Style,
+        selection: Option<Style>,
     ) -> Position {
         // The area can be off screen when the window is very small.
         let area = area.intersection(buf.area);
@@ -437,9 +458,31 @@ impl TextArea {
         }
         for (i, line) in self.lines.iter().skip(self.scroll_row).take(h).enumerate() {
             let y = area.y + i as u16;
-            text::draw(buf, area.x, y, line, self.scroll_col, w, TAB, |_| {
-                Style::default()
-            });
+            let sel =
+                selection.and_then(|st| Some((st, vim::selected(self, self.scroll_row + i)?)));
+            text::draw(
+                buf,
+                area.x,
+                y,
+                line,
+                self.scroll_col,
+                w,
+                TAB,
+                |c| match sel {
+                    Some((st, (from, to, _))) if c.byte >= from && c.byte < to => st,
+                    _ => Style::default(),
+                },
+            );
+            // A selected line break shows as one more cell, as in Vim.
+            if let Some((st, (_, _, true))) = sel {
+                let x = text::width(line, TAB);
+                if x >= self.scroll_col && x < self.scroll_col + w {
+                    buf.set_style(
+                        Rect::new(area.x + (x - self.scroll_col) as u16, y, 1, 1),
+                        st,
+                    );
+                }
+            }
         }
         Position::new(
             area.x + (cursor_x - self.scroll_col) as u16,
@@ -503,7 +546,7 @@ mod tests {
     fn drawn(t: &mut TextArea) -> Vec<String> {
         let area = Rect::new(0, 0, 8, 1);
         let mut buf = Buffer::empty(area);
-        t.render(&mut buf, area, Style::default(), Style::default());
+        t.render(&mut buf, area, Style::default(), Style::default(), None);
         buf.content()
             .iter()
             .map(|c| c.symbol().to_string())
@@ -517,6 +560,61 @@ mod tests {
             drawn(&mut t),
             ["e\u{301}", "x", "�", "日", "", " ", " ", " "]
         );
+    }
+
+    #[test]
+    fn draws_the_visual_selection() {
+        use ratatui::style::Color;
+        let mut t = TextArea::with_text(true, "a日c\n\nxyz");
+        let mut reg = Register::default();
+        t.set_vim_mode(Mode::Normal);
+        t.set_cursor(0, 1);
+        for c in "vjj".chars() {
+            t.handle_key_with(key(KeyCode::Char(c)), Some(&mut reg));
+        }
+        let area = Rect::new(0, 0, 6, 3);
+        let sel = Style::default().bg(Color::Red);
+        let picked = |buf: &Buffer| -> Vec<String> {
+            (0..3)
+                .map(|y| {
+                    (0..6)
+                        .map(|x| {
+                            if buf[(x, y)].bg == Color::Red {
+                                '#'
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let mut buf = Buffer::empty(area);
+        t.render(
+            &mut buf,
+            area,
+            Style::default(),
+            Style::default(),
+            Some(sel),
+        );
+        // From the wide character to the `y` under the cursor, with a
+        // cell for each line break in between.
+        assert_eq!(picked(&buf), [".####.", "#.....", "##...."]);
+        // Without vim keys there's no selection.
+        let mut buf = Buffer::empty(area);
+        t.render(&mut buf, area, Style::default(), Style::default(), None);
+        assert_eq!(picked(&buf), ["......"; 3]);
+        // Whole lines and their line breaks in `V`.
+        t.handle_key_with(key(KeyCode::Char('V')), Some(&mut reg));
+        let mut buf = Buffer::empty(area);
+        t.render(
+            &mut buf,
+            area,
+            Style::default(),
+            Style::default(),
+            Some(sel),
+        );
+        assert_eq!(picked(&buf), ["#####.", "#.....", "####.."]);
     }
 
     /// A simpler text area for comparison: the text is one string, with
@@ -731,11 +829,11 @@ mod tests {
                 // puts it where it was drawn. Graphemes that draw nothing,
                 // such as a lone bidi override, leave two places for the
                 // cursor in the same column. A click can pick either one.
-                let at = t.render(&mut buf, area, Style::default(), Style::default());
+                let at = t.render(&mut buf, area, Style::default(), Style::default(), None);
                 prop_assert!(area.contains(at), "cursor {:?} outside {:?}", at, area);
                 let before = t.col;
                 t.click(at.x - area.x, at.y - area.y);
-                prop_assert_eq!(t.render(&mut buf, area, Style::default(), Style::default()), at);
+                prop_assert_eq!(t.render(&mut buf, area, Style::default(), Style::default(), None), at);
                 prop_assert_eq!(t.row, m.row_col().0, "after clicking at the cursor");
                 let line = &t.lines[t.row];
                 let between = &line[before.min(t.col)..before.max(t.col)];

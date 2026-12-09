@@ -128,6 +128,23 @@ messages, and puts the cursor where Vim's `u_undoredo` would. `emptied`
 stands for Vim's `ML_EMPTY`, the flag for a buffer whose lines were all
 deleted, which changes what later deletes put in the register.
 
+Visual mode keeps the selection's fixed end in `State::visual` and the
+other end at the cursor. As in Vim, the cursor can go past the last
+character there, onto the line break, which `check_cursor` and
+`coladvance` allow in visual mode as they do in insert mode. The keys
+that act on a selection go through `visual_region`, which is the visual
+part of Vim's `do_pending_operator`: it turns the selection into the
+start, end and `Oap` of a region, with a line break in it becoming the
+start of the next line, and leaves visual mode. Then `apply_op`, which
+the operators after motions use too, deletes, changes or yanks it.
+`Oap::visual` turns off what Vim does only for motions, such as `d}`
+taking whole lines. `p` in visual mode deletes the selection and puts
+the register in its place, following Vim's `nv_put` and the parts of
+`do_put` it uses. `TextArea::render` draws the selection, with one more
+cell where it takes a line break, from `vim::selected`. A paste or
+`set_text` leaves visual mode first, so the selection is always on the
+text.
+
 One thing is on purpose not as in Vim. Vim's normal mode puts the
 cursor on the last column of a tab, and caches that column in a way
 that later commands can see stale. The text box draws the cursor on the
@@ -142,7 +159,8 @@ there's no `nvim`, and the dev image has one. The Lua script sets the
 options that make Neovim behave like the text box (`tabstop=4`,
 `noautoindent`, `list` and others), and the comments in both files
 explain the keys the test leaves out because Neovim's answer depends
-on things a person typing wouldn't see, such as Home and `|`. Unit
+on things a person typing wouldn't see, such as Home and `|`, and `A`
+in visual mode. Unit
 tests in `vim.rs` cover those, and the keys that leave the box.
 
 ## Confirming
@@ -334,9 +352,10 @@ exists, and that a submenu is always on top of a menu.
 
 ## Known gaps
 
-- The vim keys have no visual mode, no `.` repeat, no named registers,
-  no search, no marks and no counts before the commands that start
-  insert mode. A paste in normal mode isn't an undo step of its own.
+- The vim keys have no block selection, no `gv`, no `.` repeat, no
+  named registers, no search, no marks and no counts before `v` or the
+  commands that start insert mode. A paste in normal mode isn't an undo
+  step of its own.
 
 - Keys can't be changed.
 - The hint bar shows as many hints as fit and drops the rest. There is
