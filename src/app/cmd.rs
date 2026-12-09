@@ -2052,7 +2052,7 @@ impl App {
                 };
                 let items = vec![
                     act(Some(Key::ch('P')), "Push", Cmd::Push { branch: branch.clone(), force: false }),
-                    act(Some(Key::ch('f')), "Force push (with lease)", Cmd::Push { branch: branch.clone(), force: true }),
+                    act(Some(Key::ch('f')), "Push --force-with-lease", Cmd::Push { branch: branch.clone(), force: true }),
                     act(Some(Key::ch('t')), "Push to…", Cmd::PushToDialog(branch.clone())),
                 ];
                 self.open_menu(&format!("Push {branch}"), items, Some(&Cmd::PushMenu));
