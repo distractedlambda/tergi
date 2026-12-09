@@ -44,30 +44,6 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         let buf = f.buffer_mut();
         buf.set_style(area, Style::default().bg(app.theme.bg).fg(app.theme.fg));
 
-        // The text boxes need mutable access, so draw them first. Layout
-        // only gives the message box room in the staging view or while a
-        // commit message is being edited.
-        if app.planner.is_none() && app.areas.message.height > 0 {
-            let theme = app.theme.clone();
-            let r = app.areas.message;
-            let focused = app.edit.is_some() || app.focus == Focus::Message;
-            let bg = if focused { theme.panel } else { theme.bg };
-            let text = match &mut app.edit {
-                Some(e) => &mut e.input.text,
-                None => &mut app.message,
-            };
-            let pos = text.render(
-                buf,
-                r,
-                Style::default().bg(bg).fg(theme.fg),
-                Style::default().fg(theme.faint).bg(bg),
-                app.cfg.vim_keys.then(|| Style::default().bg(theme.sel)),
-            );
-            if focused && app.overlays.is_empty() {
-                cursor = Some(pos);
-            }
-        }
-
         let a: &App = app;
         draw_topbar(a, buf, Rect::new(area.x, area.y, area.width, 1));
         if a.repo_state != RepoState::Clean && area.height > 4 {
@@ -133,6 +109,30 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         );
     }
     let buf = f.buffer_mut();
+    // The text box needs mutable access, so it comes after the panes,
+    // which would otherwise fill its background. Layout only gives the
+    // message box room in the staging view or while a commit message is
+    // being edited.
+    if app.planner.is_none() && app.areas.message.height > 0 {
+        let theme = app.theme.clone();
+        let r = app.areas.message;
+        let focused = app.edit.is_some() || app.focus == Focus::Message;
+        let bg = if focused { theme.panel } else { theme.bg };
+        let text = match &mut app.edit {
+            Some(e) => &mut e.input.text,
+            None => &mut app.message,
+        };
+        let pos = text.render(
+            buf,
+            r,
+            Style::default().bg(bg).fg(theme.fg),
+            Style::default().fg(theme.faint).bg(bg),
+            app.cfg.vim_keys.then(|| Style::default().bg(theme.sel)),
+        );
+        if focused && app.overlays.is_empty() {
+            cursor = Some(pos);
+        }
+    }
     if app.planner.is_none() {
         keep_detail_picture(app, buf);
     }
