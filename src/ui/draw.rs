@@ -2416,7 +2416,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         // A branch can't have every remote as its upstream.
                         if d.upstream_applies() { t.warn } else { t.dim },
                     ),
-                    Choice::check(d.checked(l + 1), "Force (with lease)".into(), t.warn),
+                    Choice::check(d.checked(l + 1), "--force-with-lease".into(), t.warn),
                 ];
                 let dialog = ChoiceDialog {
                     title: "Push",

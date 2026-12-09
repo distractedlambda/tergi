@@ -376,9 +376,9 @@ branch it creates there becomes the upstream. New branches start
 without one, even when made from a remote branch. `t` opens a dialog
 that pushes to any one of the remotes, or to all of them. Enter on a
 remote pushes there. It has a `--set-upstream` box, to make the branch
-on that remote the new upstream, and one to force push. They start out unchecked each
-time, except that the upstream box is checked for a branch without an
-upstream.
+on that remote the new upstream, and a `--force-with-lease` box. They
+start out unchecked each time, except that the upstream box is checked
+for a branch without an upstream.
 
 Set upstream (`.u` on a branch in the sidebar) takes a name like
 `origin/main`. If the remote has no such branch yet, tergi offers to
