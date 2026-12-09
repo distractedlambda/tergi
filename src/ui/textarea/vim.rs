@@ -1,0 +1,2047 @@
+//! Vim keys for the multi-line text boxes.
+//!
+//! The text box starts in insert mode, where it takes the keys of the
+//! modeless text box. Esc switches to normal mode, which has Vim's
+//! motions, operators, counts, undo and an unnamed register. The code
+//! follows Vim's own functions closely, such as `fwd_word` and
+//! `do_pending_operator`, down to their odd corners, and
+//! `tests/vim_props.rs` checks it against Neovim. Where Vim and Neovim
+//! differ, it follows Neovim's defaults, such as `nostartofline` and `Y`
+//! meaning `y$`.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::{Outcome, TAB, TextArea, next_grapheme, prev_grapheme};
+use crate::ui::text::{cells, width};
+
+/// The most a count can be. Commands repeat step by step, so a huge
+/// count would take a long time.
+const MAX_COUNT: usize = 9999;
+
+/// The most undo steps a text box keeps.
+const MAX_UNDO: usize = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Insert,
+    Normal,
+}
+
+/// The text that `p` puts, shared by all the text boxes. Deletes and
+/// yanks fill it.
+#[derive(Debug, Clone, Default)]
+pub struct Register {
+    text: String,
+    /// Whether it holds whole lines. Then `text` doesn't end with a
+    /// newline.
+    linewise: bool,
+    /// Whether anything was put in it, even an empty yank. `p` from a
+    /// register that was never set does nothing.
+    set: bool,
+}
+
+impl Register {
+    /// A register holding `text`, as lines if `linewise`.
+    pub fn new(text: &str, linewise: bool) -> Self {
+        Register {
+            text: text.to_string(),
+            linewise,
+            set: true,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn linewise(&self) -> bool {
+        self.linewise
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Delete,
+    Change,
+    Yank,
+}
+
+impl Op {
+    fn key(self) -> char {
+        match self {
+            Op::Delete => 'd',
+            Op::Change => 'c',
+            Op::Yank => 'y',
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Find {
+    forward: bool,
+    /// `t` or `T`, which stop next to the character.
+    till: bool,
+    ch: char,
+}
+
+/// A key that needs another key after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Pending {
+    #[default]
+    None,
+    G,
+    Z,
+    Find {
+        forward: bool,
+        till: bool,
+    },
+    Replace,
+    Object {
+        inner: bool,
+    },
+}
+
+/// The text and cursor on one side of an undo step. The cursor is where
+/// it was when the change started, on either side, as in Vim.
+#[derive(Debug, Clone)]
+struct Change {
+    lines: Vec<String>,
+    cursor: Pos,
+    /// Whether the text was `emptied`, as Vim's `UH_EMPTYBUF`.
+    emptied: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct State {
+    pub(super) mode: Mode,
+    /// The count typed so far, or 0.
+    count: usize,
+    /// The operator waiting for a motion, with the count typed before it.
+    op: Option<(Op, usize)>,
+    pending: Pending,
+    last_find: Option<Find>,
+    /// The display column that `j` and `k` aim for, as Vim's
+    /// `w_curswant`. `usize::MAX` means the end of the line.
+    curswant: usize,
+    /// Whether `curswant` is out of date, as Vim's `w_set_curswant`. It
+    /// starts out false, so `fresh` is its opposite.
+    curswant_fresh: bool,
+    /// `curswant` when the current key came, which a linewise delete goes
+    /// back to.
+    old_col: usize,
+    /// The text after `:` while it's being typed.
+    pub(super) cmdline: Option<String>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    /// Whether the top of `undo` is a change that is still going on, such
+    /// as typing in insert mode.
+    open: bool,
+    /// Whether to keep the open change even if the text comes out the
+    /// same. Vim keeps an undo step for each command that saved the text
+    /// before changing it, such as `~` on a tab, but not for keys in
+    /// insert mode that change nothing.
+    keep: bool,
+    /// Whether deleting every line left the text empty, and nothing has
+    /// been put in since, as Vim's `ML_EMPTY`. Deleting or changing the
+    /// empty line then leaves the register alone.
+    emptied: bool,
+    /// Whether the next key that edits in insert mode starts an undo
+    /// step even if it changes nothing, as Vim's `ins_need_undo`. That's
+    /// the first such key after entering insert mode or after an arrow.
+    need_undo: bool,
+    /// Whether an arrow key moved the cursor in insert mode since the
+    /// last key that edits, as Vim's `arrow_used`. Until then `curswant`
+    /// stays as the arrow left it.
+    arrow_used: bool,
+}
+
+impl State {
+    /// What to show beside the text box: the mode and the keys of a
+    /// command that isn't finished.
+    pub(super) fn status(&self) -> String {
+        if let Some(c) = &self.cmdline {
+            return format!(":{c}");
+        }
+        let mode = match self.mode {
+            Mode::Insert => "-- INSERT --",
+            Mode::Normal => "-- NORMAL --",
+        };
+        let mut keys = String::new();
+        if let Some((op, n)) = self.op {
+            if n > 0 {
+                keys.push_str(&n.to_string());
+            }
+            keys.push(op.key());
+        }
+        if self.count > 0 {
+            keys.push_str(&self.count.to_string());
+        }
+        keys.push_str(match self.pending {
+            Pending::None => "",
+            Pending::G => "g",
+            Pending::Z => "Z",
+            Pending::Find {
+                forward: true,
+                till: false,
+            } => "f",
+            Pending::Find {
+                forward: false,
+                till: false,
+            } => "F",
+            Pending::Find {
+                forward: true,
+                till: true,
+            } => "t",
+            Pending::Find {
+                forward: false,
+                till: true,
+            } => "T",
+            Pending::Replace => "r",
+            Pending::Object { inner: true } => "i",
+            Pending::Object { inner: false } => "a",
+        });
+        if keys.is_empty() {
+            mode.to_string()
+        } else {
+            format!("{mode} {keys}")
+        }
+    }
+
+    pub(super) fn clear_command(&mut self) {
+        self.count = 0;
+        self.op = None;
+        self.pending = Pending::None;
+    }
+
+    fn busy(&self) -> bool {
+        self.count > 0 || self.op.is_some() || self.pending != Pending::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pos {
+    row: usize,
+    col: usize,
+}
+
+/// What a motion tells the operator after it, as Vim's `oparg_T`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Oap {
+    linewise: bool,
+    inclusive: bool,
+    /// Vim's `CA_NO_ADJ_OP_END`: don't turn an exclusive motion that
+    /// ends at the start of a line into one that ends on the line before.
+    no_adjust_end: bool,
+    /// Where a text object starts. Other motions go from the cursor.
+    start: Option<Pos>,
+}
+
+/// Motions, named after Vim's functions for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    /// `h` and the left arrow, or Backspace, which goes on to the line
+    /// before ('whichwrap' has `b`).
+    Left {
+        wrap: bool,
+    },
+    /// `l` and the right arrow, or Space, which goes on to the next line
+    /// ('whichwrap' has `s`).
+    Right {
+        wrap: bool,
+    },
+    Down,
+    Up,
+    /// `+` and Enter, `-`: down or up to the first non-blank.
+    DownStart,
+    UpStart,
+    Word {
+        big: bool,
+    },
+    Back {
+        big: bool,
+    },
+    End {
+        big: bool,
+    },
+    LineStart,
+    /// `|`, and Home, which is `|` whatever the count.
+    Column {
+        home: bool,
+    },
+    FirstNonBlank,
+    LineEnd,
+    /// `G`, or `gg` with `last` false.
+    Goto {
+        last: bool,
+    },
+    Find(Find),
+    /// `;`, or `,` with `reverse`.
+    Repeat {
+        reverse: bool,
+    },
+    Para {
+        forward: bool,
+    },
+    /// `dd`, `cc`, `yy` and `_`.
+    Lines,
+}
+
+/// Vim's character classes: 0 for blanks, 1 for punctuation, 2 for word
+/// characters, and others for some scripts and emoji.
+fn class(g: &str, big: bool) -> u32 {
+    let Some(c) = g.chars().next() else {
+        return 0;
+    };
+    if c == ' ' || c == '\t' {
+        return 0;
+    }
+    let n = c as u32;
+    let cls = if n < 0x100 {
+        if n == 0xa0 {
+            0
+        } else if c.is_ascii_alphanumeric() || c == '_' || n >= 0xc0 {
+            2
+        } else {
+            1
+        }
+    } else if c.is_whitespace() {
+        0
+    } else {
+        match n {
+            0x3040..=0x309f => 0x3040,
+            0x30a0..=0x30ff => 0x30a0,
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2ffff => 0x4e00,
+            0xac00..=0xd7a3 => 0xac00,
+            0x1f000..=0x1faff => 3,
+            _ if c.is_alphanumeric() => 2,
+            0x2000..=0x2bff | 0x3000..=0x303f | 0xfe30..=0xfe6f | 0xff00..=0xff20 => 1,
+            _ => 2,
+        }
+    };
+    if cls != 0 && big { 1 } else { cls }
+}
+
+fn is_blank(g: &str) -> bool {
+    g == " " || g == "\t"
+}
+
+/// The character a key types, if it has no modifiers but Shift.
+fn plain_char(k: &KeyEvent) -> Option<char> {
+    match k.code {
+        KeyCode::Char(c)
+            if !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
+            Some(c)
+        }
+        _ => None,
+    }
+}
+
+fn ctrl(k: &KeyEvent, c: char) -> bool {
+    k.code == KeyCode::Char(c) && k.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// A text box with the register, which the editing commands work on.
+struct Ed<'a> {
+    t: &'a mut TextArea,
+    reg: &'a mut Register,
+}
+
+pub(super) fn handle_key(t: &mut TextArea, key: KeyEvent, reg: &mut Register) -> Outcome {
+    let mut ed = Ed { t, reg };
+    // Vim brings the column that `j` and `k` aim for up to date before
+    // each command.
+    ed.update_curswant();
+    ed.t.vim.old_col = ed.t.vim.curswant;
+    let out = match ed.t.vim.mode {
+        Mode::Insert => ed.insert_key(key),
+        Mode::Normal => ed.normal_key(key),
+    };
+    if ed.t.vim.mode == Mode::Normal {
+        ed.sync_undo();
+        ed.check_cursor();
+    }
+    let t = &mut ed.t;
+    if t.vim.emptied && !(t.lines.len() == 1 && t.lines[0].is_empty()) {
+        t.vim.emptied = false;
+    }
+    out
+}
+
+impl Ed<'_> {
+    // The cursor, as Vim's `curwin->w_cursor`.
+
+    fn pos(&self) -> Pos {
+        Pos {
+            row: self.t.row,
+            col: self.t.col,
+        }
+    }
+
+    fn set(&mut self, p: Pos) {
+        self.t.row = p.row;
+        self.t.col = p.col;
+    }
+
+    fn line(&self) -> &str {
+        &self.t.lines[self.t.row]
+    }
+
+    fn last_row(&self) -> usize {
+        self.t.lines.len() - 1
+    }
+
+    fn line_empty(&self) -> bool {
+        self.line().is_empty()
+    }
+
+    /// The grapheme under the cursor, or "" at the end of the line.
+    fn gchar(&self) -> &str {
+        let line = self.line();
+        &line[self.t.col..next_grapheme(line, self.t.col)]
+    }
+
+    fn gchar_at(&self, p: Pos) -> &str {
+        let line = &self.t.lines[p.row];
+        &line[p.col..next_grapheme(line, p.col)]
+    }
+
+    fn cls(&self, big: bool) -> u32 {
+        class(self.gchar(), big)
+    }
+
+    /// Vim's `inc`: move forward one character, stopping on the end of
+    /// each line. 0 is a move inside a line, 1 onto the next line, 2 onto
+    /// the end of a line, and -1 means the cursor is at the end already.
+    fn inc(&mut self) -> i32 {
+        let len = self.line().len();
+        if self.t.col < len {
+            self.t.col = next_grapheme(self.line(), self.t.col);
+            return if self.t.col < len { 0 } else { 2 };
+        }
+        if self.t.row < self.last_row() {
+            self.t.row += 1;
+            self.t.col = 0;
+            return 1;
+        }
+        -1
+    }
+
+    /// Vim's `dec`, the other way. 1 means it moved onto the end of the
+    /// line before.
+    fn dec(&mut self) -> i32 {
+        if self.t.col > 0 {
+            self.t.col = prev_grapheme(self.line(), self.t.col);
+            return 0;
+        }
+        if self.t.row > 0 {
+            self.t.row -= 1;
+            self.t.col = self.line().len();
+            return 1;
+        }
+        -1
+    }
+
+    /// Vim's `incl`, which steps over the ends of lines.
+    fn incl(&mut self) -> i32 {
+        let r = self.inc();
+        if r >= 1 && self.t.col > 0 {
+            return self.inc();
+        }
+        r
+    }
+
+    /// Vim's `decl`.
+    fn decl(&mut self) -> i32 {
+        let r = self.dec();
+        if r == 1 && self.t.col > 0 {
+            return self.dec();
+        }
+        r
+    }
+
+    fn oneleft(&mut self) -> bool {
+        if self.t.col == 0 {
+            return false;
+        }
+        self.t.col = prev_grapheme(self.line(), self.t.col);
+        true
+    }
+
+    /// Move right, but not onto the end of the line.
+    fn oneright(&mut self) -> bool {
+        let line = self.line();
+        let next = next_grapheme(line, self.t.col);
+        if next == self.t.col || next == line.len() {
+            return false;
+        }
+        self.t.col = next;
+        true
+    }
+
+    fn first_nonblank(&self, row: usize) -> usize {
+        let line = &self.t.lines[row];
+        line.len() - line.trim_start_matches([' ', '\t']).len()
+    }
+
+    /// Vim's `inindent(0)`: whether the cursor is at or before the first
+    /// non-blank of its line.
+    fn inindent(&self) -> bool {
+        self.t.col <= self.first_nonblank(self.t.row)
+    }
+
+    /// The display column of the cursor. On a tab that's its first
+    /// column, where the text box draws the cursor, as in Vim with 'list'
+    /// set. Without 'list', Vim's normal mode puts it on the last.
+    fn virtcol(&self) -> usize {
+        width(&self.line()[..self.t.col], TAB)
+    }
+
+    fn update_curswant(&mut self) {
+        if !self.t.vim.curswant_fresh {
+            self.t.vim.curswant = self.virtcol();
+            self.t.vim.curswant_fresh = true;
+        }
+    }
+
+    fn set_curswant(&mut self) {
+        self.t.vim.curswant_fresh = false;
+    }
+
+    /// Put the cursor on the character at display column `want`. In
+    /// normal mode it stays on the last character, and in insert mode it
+    /// can go past it.
+    fn coladvance(&mut self, want: usize) {
+        let insert = self.t.vim.mode == Mode::Insert;
+        let line = &self.t.lines[self.t.row];
+        let mut col = 0;
+        let mut last = None;
+        for c in cells(line, TAB) {
+            if c.col > want {
+                break;
+            }
+            last = Some(c.byte);
+            if want < c.col + c.width {
+                col = c.byte;
+                last = None;
+                break;
+            }
+        }
+        if let Some(b) = last {
+            col = if insert { line.len() } else { b };
+        }
+        self.t.col = col;
+    }
+
+    /// Vim's `beginline` with `BL_FIX`: go to the first non-blank with
+    /// `white`, but not past the last character. With `sol`, Neovim's
+    /// 'nostartofline' keeps the column instead.
+    fn beginline(&mut self, white: bool, sol: bool) {
+        if sol {
+            self.coladvance(self.t.vim.curswant);
+        } else {
+            let line = self.line();
+            self.t.col = if white {
+                self.first_nonblank(self.t.row)
+                    .min(line.len().saturating_sub(1))
+            } else {
+                0
+            };
+            self.set_curswant();
+        }
+    }
+
+    /// Keep the cursor on a character in normal mode. A column inside a
+    /// character moves to its start, as Vim's `mb_adjust_cursor` does.
+    fn check_cursor(&mut self) {
+        self.t.row = self.t.row.min(self.last_row());
+        let line = &self.t.lines[self.t.row];
+        // The column may not even be on a character boundary, after undo
+        // brings back a cursor from different text.
+        let col = self.t.col.min(line.len().saturating_sub(1));
+        self.t.col = line
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .take_while(|&i| i <= col)
+            .last()
+            .unwrap_or(0);
+    }
+
+    // Undo. A change starts when the text is about to change, so that its
+    // cursor is where the change was made, and ends after each command in
+    // normal mode, or when insert mode ends.
+
+    fn begin_change(&mut self) {
+        let v = &mut self.t.vim;
+        if !v.open {
+            v.undo.push(Change {
+                lines: self.t.lines.clone(),
+                cursor: Pos {
+                    row: self.t.row,
+                    col: self.t.col,
+                },
+                emptied: v.emptied,
+            });
+            v.open = true;
+            v.keep = v.mode == Mode::Normal;
+        }
+    }
+
+    fn sync_undo(&mut self) {
+        let v = &mut self.t.vim;
+        if !v.open {
+            return;
+        }
+        v.open = false;
+        if !v.keep && v.undo.last().is_some_and(|c| c.lines == self.t.lines) {
+            v.undo.pop();
+        } else {
+            v.redo.clear();
+            if v.undo.len() > MAX_UNDO {
+                v.undo.remove(0);
+            }
+        }
+    }
+
+    fn undo(&mut self, count: usize, redo: bool) {
+        self.sync_undo();
+        // Even with nothing to undo.
+        self.set_curswant();
+        for _ in 0..count {
+            let v = &mut self.t.vim;
+            let from = if redo { &mut v.redo } else { &mut v.undo };
+            let Some(c) = from.pop() else { break };
+            let old = std::mem::replace(&mut self.t.lines, c.lines);
+            let other = Change {
+                lines: old,
+                cursor: c.cursor,
+                emptied: std::mem::replace(&mut self.t.vim.emptied, c.emptied),
+            };
+            self.place_after_undo(&other.lines, c.cursor);
+            let v = &mut self.t.vim;
+            if redo {
+                v.undo.push(other);
+            } else {
+                v.redo.push(other);
+            }
+        }
+    }
+
+    /// Put the cursor where Vim's `u_undoredo` does: back where the change
+    /// started if that is in or next to the lines that changed, and on the
+    /// first changed line otherwise.
+    fn place_after_undo(&mut self, old: &[String], cursor: Pos) {
+        let new = &self.t.lines;
+        let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let same_end = |from: usize| {
+            old[from.min(old.len())..]
+                .iter()
+                .rev()
+                .zip(new[from.min(new.len())..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let new_size = new.len() - same_start - same_end(same_start);
+        // Where equal lines were added or removed, the change could have
+        // been anywhere among them. Vim knows, and the cursor is in or
+        // next to the lines it changed, so count it in if it could be.
+        let top = same_start.min(new.len().saturating_sub(same_end(0) + new_size));
+        if old == new.as_slice() || (cursor.row + 1 >= top && cursor.row <= same_start + new_size) {
+            self.t.row = cursor.row;
+        } else {
+            self.t.row = top;
+        }
+        if self.t.row > self.last_row() {
+            // The lines it was on are gone.
+            self.t.row = self.last_row();
+            self.t.col = 0;
+        } else if self.t.row == cursor.row {
+            self.t.col = cursor.col;
+        } else {
+            self.beginline(false, true);
+        }
+        self.check_cursor();
+    }
+
+    // Changing the text.
+
+    fn text(&self, from: Pos, to: Pos) -> String {
+        if from.row == to.row {
+            return self.t.lines[from.row][from.col..to.col].to_string();
+        }
+        let mut s = self.t.lines[from.row][from.col..].to_string();
+        for l in &self.t.lines[from.row + 1..to.row] {
+            s.push('\n');
+            s.push_str(l);
+        }
+        s.push('\n');
+        s.push_str(&self.t.lines[to.row][..to.col]);
+        s
+    }
+
+    fn remove(&mut self, from: Pos, to: Pos) {
+        self.begin_change();
+        let tail = self.t.lines[to.row][to.col..].to_string();
+        self.t.lines.drain(from.row + 1..=to.row);
+        let line = &mut self.t.lines[from.row];
+        line.truncate(from.col);
+        line.push_str(&tail);
+        self.set(from);
+    }
+
+    /// Insert text at the cursor, leaving the cursor after it.
+    fn insert(&mut self, s: &str) {
+        self.begin_change();
+        self.t.insert_str(s);
+    }
+
+    // Keys in insert mode.
+
+    fn insert_key(&mut self, key: KeyEvent) -> Outcome {
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        match key.code {
+            KeyCode::Esc => {
+                self.sync_undo();
+                self.t.vim.mode = Mode::Normal;
+                self.oneleft();
+                self.set_curswant();
+                return Outcome::Handled;
+            }
+            // The arrows move as in Vim, and start a new undo step.
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Home
+            | KeyCode::End
+                if plain =>
+            {
+                let before = self.pos();
+                match key.code {
+                    KeyCode::Left => {
+                        if self.oneleft() {
+                            self.set_curswant();
+                        }
+                    }
+                    KeyCode::Right => {
+                        let col = next_grapheme(self.line(), self.t.col);
+                        if col != self.t.col {
+                            self.t.col = col;
+                            self.set_curswant();
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Down => {
+                        self.update_curswant();
+                        if key.code == KeyCode::Up && self.t.row > 0 {
+                            self.t.row -= 1;
+                        } else if key.code == KeyCode::Down && self.t.row < self.last_row() {
+                            self.t.row += 1;
+                        }
+                        self.coladvance(self.t.vim.curswant);
+                    }
+                    KeyCode::Home => {
+                        self.t.col = 0;
+                        self.set_curswant();
+                    }
+                    _ => {
+                        self.t.col = self.line().len();
+                        self.t.vim.curswant = usize::MAX;
+                        self.t.vim.curswant_fresh = true;
+                    }
+                }
+                // Home and End always start a new undo step, the arrows
+                // only if they moved.
+                if self.pos() != before || matches!(key.code, KeyCode::Home | KeyCode::End) {
+                    self.sync_undo();
+                    self.t.vim.need_undo = true;
+                    self.t.vim.arrow_used = true;
+                }
+                self.after_insert_key();
+                return Outcome::Handled;
+            }
+            _ => {}
+        }
+        // On entering insert mode and after an arrow, Vim's `stop_arrow`
+        // saves for undo before the keys that edit, except Backspace
+        // where there's nothing before the cursor.
+        let edits = match key.code {
+            KeyCode::Char(_) => plain,
+            KeyCode::Enter | KeyCode::Delete => plain,
+            KeyCode::Backspace => {
+                plain
+                    && self.pos() != Pos { row: 0, col: 0 }
+                    && !(self.t.lines.len() == 1 && self.t.lines[0].is_empty())
+            }
+            _ => false,
+        };
+        let force = self.t.vim.need_undo && edits;
+        if edits {
+            self.t.vim.need_undo = false;
+            self.t.vim.arrow_used = false;
+        }
+        let opened = !self.t.vim.open;
+        self.begin_change();
+        if force {
+            self.t.vim.keep = true;
+        }
+        let out = self.t.handle_key(key);
+        let v = &mut self.t.vim;
+        if v.undo.last().is_some_and(|c| c.lines == self.t.lines) {
+            if opened && !force {
+                v.undo.pop();
+                v.open = false;
+            }
+        } else {
+            // Once insert mode has changed the text, the step stays even
+            // if the text goes back to how it was.
+            v.keep = true;
+        }
+        self.after_insert_key();
+        out
+    }
+
+    /// Vim's insert mode brings `curswant` up to date before each key,
+    /// unless an arrow moved the cursor since the last edit.
+    fn after_insert_key(&mut self) {
+        if !self.t.vim.arrow_used {
+            self.set_curswant();
+        }
+    }
+
+    fn start_insert(&mut self) {
+        self.t.vim.mode = Mode::Insert;
+        self.t.vim.need_undo = true;
+        self.t.vim.arrow_used = false;
+        self.set_curswant();
+    }
+
+    // Keys in normal mode.
+
+    fn normal_key(&mut self, key: KeyEvent) -> Outcome {
+        if self.t.vim.cmdline.is_some() {
+            return self.cmdline_key(key);
+        }
+        let ch = plain_char(&key);
+        if key.code == KeyCode::Esc {
+            if self.t.vim.busy() {
+                self.t.vim.clear_command();
+                return Outcome::Handled;
+            }
+            return Outcome::Cancel;
+        }
+        let mods = key.modifiers;
+        if key.code == KeyCode::Enter
+            && mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            || ctrl(&key, 's')
+        {
+            self.t.vim.clear_command();
+            return Outcome::Submit;
+        }
+        let pending = std::mem::take(&mut self.t.vim.pending);
+        if pending != Pending::None {
+            return self.pending_key(pending, ch);
+        }
+        // Del while typing a count takes back its last digit.
+        if key.code == KeyCode::Delete && self.t.vim.count > 0 {
+            self.t.vim.count /= 10;
+            return Outcome::Handled;
+        }
+        if let Some(d) = ch.and_then(|c| c.to_digit(10))
+            && (d > 0 || self.t.vim.count > 0)
+        {
+            let v = &mut self.t.vim;
+            v.count = (v.count * 10 + d as usize).min(MAX_COUNT);
+            return Outcome::Handled;
+        }
+        if let Some(m) = self.motion_for(&key, ch) {
+            self.run_motion(m);
+            return Outcome::Handled;
+        }
+        if self.t.vim.pending != Pending::None {
+            return Outcome::Handled;
+        }
+        if let Some((op, _)) = self.t.vim.op {
+            match ch {
+                Some(c) if c == op.key() => self.run_motion(Motion::Lines),
+                Some('i') => self.t.vim.pending = Pending::Object { inner: true },
+                Some('a') => self.t.vim.pending = Pending::Object { inner: false },
+                _ => self.t.vim.clear_command(),
+            }
+            return Outcome::Handled;
+        }
+        let count0 = std::mem::take(&mut self.t.vim.count);
+        let count1 = count0.max(1);
+        let Some(c) = ch else {
+            return match key.code {
+                KeyCode::Delete => {
+                    self.operate(Op::Delete, count0, Motion::Right { wrap: false });
+                    Outcome::Handled
+                }
+                _ if ctrl(&key, 'r') => {
+                    self.undo(count1, true);
+                    Outcome::Handled
+                }
+                _ => Outcome::Ignored,
+            };
+        };
+        match c {
+            'd' => self.t.vim.op = Some((Op::Delete, count0)),
+            'c' => self.t.vim.op = Some((Op::Change, count0)),
+            'y' => self.t.vim.op = Some((Op::Yank, count0)),
+            'x' => self.operate(Op::Delete, count0, Motion::Right { wrap: false }),
+            'X' => self.operate(Op::Delete, count0, Motion::Left { wrap: false }),
+            'D' => self.operate(Op::Delete, count0, Motion::LineEnd),
+            'C' => self.operate(Op::Change, count0, Motion::LineEnd),
+            's' => self.operate(Op::Change, count0, Motion::Right { wrap: false }),
+            'S' => self.operate(Op::Change, count0, Motion::Lines),
+            'Y' => self.operate(Op::Yank, count0, Motion::LineEnd),
+            'p' => self.put(count1, true),
+            'P' => self.put(count1, false),
+            'J' => self.join(count0),
+            '~' => self.swap_case(count1),
+            'u' => self.undo(count1, false),
+            'r' => {
+                self.t.vim.count = count0;
+                self.t.vim.pending = Pending::Replace;
+            }
+            'Z' => self.t.vim.pending = Pending::Z,
+            ':' => self.t.vim.cmdline = Some(String::new()),
+            'i' => self.start_insert(),
+            'a' => {
+                if !self.gchar().is_empty() {
+                    self.inc();
+                }
+                self.start_insert();
+            }
+            'I' => {
+                // Unlike `^`, this goes past blanks at the end of the line.
+                self.t.col = self.first_nonblank(self.t.row);
+                self.start_insert();
+            }
+            'A' => {
+                self.t.col = self.line().len();
+                self.start_insert();
+            }
+            'o' | 'O' => {
+                self.begin_change();
+                let row = if c == 'o' { self.t.row + 1 } else { self.t.row };
+                self.t.lines.insert(row, String::new());
+                self.set(Pos { row, col: 0 });
+                self.start_insert();
+            }
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Handled
+    }
+
+    fn cmdline_key(&mut self, key: KeyEvent) -> Outcome {
+        let Some(cmd) = &mut self.t.vim.cmdline else {
+            return Outcome::Ignored;
+        };
+        match key.code {
+            KeyCode::Esc => self.t.vim.cmdline = None,
+            KeyCode::Backspace => {
+                if cmd.pop().is_none() {
+                    self.t.vim.cmdline = None;
+                }
+            }
+            KeyCode::Enter => {
+                let cmd = self.t.vim.cmdline.take().unwrap_or_default();
+                match cmd.trim() {
+                    "wq" | "wq!" | "x" | "x!" | "xit" | "exit" => return Outcome::Submit,
+                    "q" | "q!" | "quit" | "quit!" | "cq" => return Outcome::Cancel,
+                    _ => {}
+                }
+            }
+            _ => {
+                if let Some(c) = plain_char(&key) {
+                    cmd.push(c);
+                }
+            }
+        }
+        Outcome::Handled
+    }
+
+    fn pending_key(&mut self, pending: Pending, ch: Option<char>) -> Outcome {
+        let Some(c) = ch else {
+            self.t.vim.clear_command();
+            return Outcome::Handled;
+        };
+        match pending {
+            Pending::None => {}
+            Pending::G => {
+                if c == 'g' {
+                    self.run_motion(Motion::Goto { last: false });
+                } else {
+                    self.t.vim.clear_command();
+                }
+            }
+            Pending::Z => match c {
+                'Z' => return Outcome::Submit,
+                'Q' => return Outcome::Cancel,
+                _ => self.t.vim.clear_command(),
+            },
+            Pending::Find { forward, till } => self.run_motion(Motion::Find(Find {
+                forward,
+                till,
+                ch: c,
+            })),
+            Pending::Replace => {
+                let count = std::mem::take(&mut self.t.vim.count).max(1);
+                self.replace(count, c);
+            }
+            Pending::Object { inner } => {
+                if matches!(c, 'w' | 'W') {
+                    self.run_object(inner, c == 'W');
+                } else {
+                    self.t.vim.clear_command();
+                }
+            }
+        }
+        Outcome::Handled
+    }
+
+    /// The motion a key starts, if any. Keys that need another key set
+    /// `pending` and give `None`.
+    fn motion_for(&mut self, key: &KeyEvent, ch: Option<char>) -> Option<Motion> {
+        let m = match (key.code, ch) {
+            (KeyCode::Left, _) | (_, Some('h')) => Motion::Left { wrap: false },
+            (KeyCode::Backspace, _) => Motion::Left { wrap: true },
+            _ if ctrl(key, 'h') => Motion::Left { wrap: true },
+            (KeyCode::Right, _) | (_, Some('l')) => Motion::Right { wrap: false },
+            (_, Some(' ')) => Motion::Right { wrap: true },
+            (KeyCode::Down, _) | (_, Some('j')) => Motion::Down,
+            _ if ctrl(key, 'n') || ctrl(key, 'j') => Motion::Down,
+            (KeyCode::Up, _) | (_, Some('k')) => Motion::Up,
+            _ if ctrl(key, 'p') => Motion::Up,
+            (KeyCode::Enter, None) | (_, Some('+')) => Motion::DownStart,
+            (_, Some('-')) => Motion::UpStart,
+            (_, Some('_')) => Motion::Lines,
+            (_, Some('w')) => Motion::Word { big: false },
+            (_, Some('W')) => Motion::Word { big: true },
+            (_, Some('b')) => Motion::Back { big: false },
+            (_, Some('B')) => Motion::Back { big: true },
+            (_, Some('e')) => Motion::End { big: false },
+            (_, Some('E')) => Motion::End { big: true },
+            (_, Some('0')) => Motion::LineStart,
+            (KeyCode::Home, _) => Motion::Column { home: true },
+            (_, Some('|')) => Motion::Column { home: false },
+            (_, Some('^')) => Motion::FirstNonBlank,
+            (KeyCode::End, _) | (_, Some('$')) => Motion::LineEnd,
+            (_, Some('G')) => Motion::Goto { last: true },
+            (_, Some(';')) => Motion::Repeat { reverse: false },
+            (_, Some(',')) => Motion::Repeat { reverse: true },
+            (_, Some('}')) => Motion::Para { forward: true },
+            (_, Some('{')) => Motion::Para { forward: false },
+            (_, Some(c @ ('f' | 'F' | 't' | 'T'))) => {
+                self.t.vim.pending = Pending::Find {
+                    forward: c.is_lowercase(),
+                    till: c.eq_ignore_ascii_case(&'t'),
+                };
+                return None;
+            }
+            (_, Some('g')) => {
+                self.t.vim.pending = Pending::G;
+                return None;
+            }
+            _ => return None,
+        };
+        Some(m)
+    }
+
+    /// Run a motion on its own or after the pending operator.
+    fn run_motion(&mut self, m: Motion) {
+        let count0 = std::mem::take(&mut self.t.vim.count);
+        match self.t.vim.op.take() {
+            Some((op, n)) => {
+                let count0 = if n == 0 {
+                    count0
+                } else {
+                    (n * count0.max(1)).min(MAX_COUNT)
+                };
+                self.operate(op, count0, m);
+            }
+            None => {
+                let mut oap = Oap::default();
+                self.motion(m, count0, None, &mut oap);
+            }
+        }
+        self.t.vim.clear_command();
+    }
+
+    fn run_object(&mut self, inner: bool, big: bool) {
+        let count1 = std::mem::take(&mut self.t.vim.count).max(1);
+        let Some((op, n)) = self.t.vim.op.take() else {
+            return;
+        };
+        let count1 = (n.max(1) * count1).min(MAX_COUNT);
+        let start = self.pos();
+        let mut oap = Oap::default();
+        self.set_curswant();
+        // A text object that fails leaves the cursor where it stopped.
+        if self.current_word(&mut oap, count1, !inner, big) {
+            self.pending_operator(op, start, oap);
+        }
+        self.t.vim.clear_command();
+    }
+
+    fn operate(&mut self, op: Op, count0: usize, m: Motion) {
+        let start = self.pos();
+        let mut oap = Oap::default();
+        if self.motion(m, count0, Some(op), &mut oap) {
+            self.pending_operator(op, start, oap);
+        }
+    }
+
+    /// Move the cursor. False means the motion failed, which cancels the
+    /// operator. A failed motion on its own may still have moved the
+    /// cursor, as in Vim.
+    fn motion(&mut self, m: Motion, count0: usize, op: Option<Op>, oap: &mut Oap) -> bool {
+        let count1 = count0.max(1);
+        match m {
+            Motion::Left { wrap } => {
+                for n in (1..=count1).rev() {
+                    if self.oneleft() {
+                        continue;
+                    }
+                    if wrap && self.t.row > 0 {
+                        self.t.row -= 1;
+                        self.t.col = self.line().len();
+                        if self.t.col > 0 {
+                            self.t.col = prev_grapheme(self.line(), self.t.col);
+                        }
+                        self.set_curswant();
+                        if matches!(op, Some(Op::Delete | Op::Change)) && !self.line_empty() {
+                            self.t.col = next_grapheme(self.line(), self.t.col);
+                            oap.no_adjust_end = true;
+                        }
+                        continue;
+                    }
+                    if op.is_none() && n == count1 {
+                        return false;
+                    }
+                    break;
+                }
+                self.set_curswant();
+                true
+            }
+            Motion::Right { wrap } => {
+                for n in (1..=count1).rev() {
+                    if self.oneright() {
+                        continue;
+                    }
+                    if wrap && self.t.row < self.last_row() {
+                        if op.is_some() && !oap.inclusive && !self.line_empty() {
+                            oap.inclusive = true;
+                        } else {
+                            self.t.row += 1;
+                            self.t.col = 0;
+                            oap.inclusive = false;
+                        }
+                        continue;
+                    }
+                    if op.is_none() {
+                        if n == count1 {
+                            return false;
+                        }
+                    } else if !self.line_empty() {
+                        oap.inclusive = true;
+                    }
+                    break;
+                }
+                self.set_curswant();
+                true
+            }
+            Motion::Down | Motion::Up | Motion::DownStart | Motion::UpStart => {
+                oap.linewise = true;
+                let down = matches!(m, Motion::Down | Motion::DownStart);
+                if !self.cursor_vertical(count1, down) {
+                    return false;
+                }
+                if matches!(m, Motion::DownStart | Motion::UpStart) {
+                    self.beginline(true, false);
+                }
+                true
+            }
+            Motion::Lines => {
+                oap.linewise = true;
+                if !self.cursor_vertical(count1 - 1, true) {
+                    return false;
+                }
+                match op {
+                    Some(Op::Delete) => self.beginline(false, true),
+                    Some(Op::Yank) => {}
+                    _ => self.beginline(true, false),
+                }
+                true
+            }
+            Motion::Word { big } => self.word_motion(count1, big, false, op, oap),
+            Motion::End { big } => self.word_motion(count1, big, true, op, oap),
+            Motion::Back { big } => {
+                self.set_curswant();
+                self.bck_word(count1, big, false)
+            }
+            Motion::LineStart => {
+                self.t.col = 0;
+                self.set_curswant();
+                true
+            }
+            Motion::Column { home } => {
+                let col = if home { 0 } else { count1 - 1 };
+                self.t.vim.curswant = col;
+                self.t.vim.curswant_fresh = true;
+                self.coladvance(col);
+                true
+            }
+            Motion::FirstNonBlank => {
+                self.beginline(true, false);
+                true
+            }
+            Motion::LineEnd => {
+                oap.inclusive = true;
+                self.t.vim.curswant = usize::MAX;
+                self.t.vim.curswant_fresh = true;
+                if !self.cursor_vertical(count1 - 1, true) {
+                    return false;
+                }
+                // In Vim, the cursor is past the end of the line only
+                // in insert mode. `coladvance` put it there in normal
+                // mode if the operator will change the text.
+                let len = self.line().len();
+                self.t.col = if len == 0 {
+                    0
+                } else {
+                    prev_grapheme(self.line(), len)
+                };
+                true
+            }
+            Motion::Goto { last } => {
+                oap.linewise = true;
+                let mut row = if last { self.last_row() } else { 0 };
+                if count0 > 0 {
+                    row = count0 - 1;
+                }
+                self.t.row = row.min(self.last_row());
+                self.beginline(false, true);
+                true
+            }
+            Motion::Find(f) => {
+                self.t.vim.last_find = Some(f);
+                self.searchc(f, count1, false, oap)
+            }
+            Motion::Repeat { reverse } => {
+                let Some(mut f) = self.t.vim.last_find else {
+                    return false;
+                };
+                if reverse {
+                    f.forward = !f.forward;
+                }
+                self.searchc(f, count1, true, oap)
+            }
+            Motion::Para { forward } => {
+                self.set_curswant();
+                self.findpar(&mut oap.inclusive, forward, count1)
+            }
+        }
+    }
+
+    /// Vim's `cursor_down` and `cursor_up`.
+    fn cursor_vertical(&mut self, n: usize, down: bool) -> bool {
+        self.update_curswant();
+        if n > 0 {
+            if down {
+                if self.t.row >= self.last_row() {
+                    return false;
+                }
+                self.t.row = (self.t.row + n).min(self.last_row());
+            } else {
+                if self.t.row == 0 {
+                    return false;
+                }
+                self.t.row = self.t.row.saturating_sub(n);
+            }
+        }
+        self.coladvance(self.t.vim.curswant);
+        true
+    }
+
+    /// Vim's `nv_wordcmd`, for `w` and `e`.
+    fn word_motion(
+        &mut self,
+        count1: usize,
+        big: bool,
+        mut word_end: bool,
+        op: Option<Op>,
+        oap: &mut Oap,
+    ) -> bool {
+        let start = self.pos();
+        oap.inclusive = word_end;
+        let mut stop = false;
+        // `cw` changes to the end of the word, like `ce`, but only one
+        // character when the cursor is on the last one of a word.
+        if !word_end && op == Some(Op::Change) {
+            let g = self.gchar();
+            if !g.is_empty() && !is_blank(g) {
+                oap.inclusive = true;
+                word_end = true;
+                stop = true;
+            }
+        }
+        self.set_curswant();
+        let ok = if word_end {
+            self.end_word(count1, big, stop, false)
+        } else {
+            self.fwd_word(count1, big, op.is_some())
+        };
+        // Don't leave the cursor on the end of the line, unless it didn't
+        // move forward.
+        if start < self.pos() && self.t.col > 0 && self.gchar().is_empty() {
+            self.t.col = prev_grapheme(self.line(), self.t.col);
+            oap.inclusive = true;
+        }
+        ok || op.is_some()
+    }
+
+    fn fwd_word(&mut self, count: usize, big: bool, eol: bool) -> bool {
+        for k in (0..count).rev() {
+            let sclass = self.cls(big);
+            let last_line = self.t.row == self.last_row();
+            let i = self.inc();
+            if i == -1 || (i >= 1 && last_line) {
+                return false;
+            }
+            if i >= 1 && eol && k == 0 {
+                return true;
+            }
+            if sclass != 0 {
+                while self.cls(big) == sclass {
+                    let i = self.inc();
+                    if i == -1 || (i >= 1 && eol && k == 0) {
+                        return true;
+                    }
+                }
+            }
+            while self.cls(big) == 0 {
+                if self.t.col == 0 && self.line_empty() {
+                    break;
+                }
+                let i = self.inc();
+                if i == -1 || (i >= 1 && eol && k == 0) {
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    /// Vim's `skip_chars`: move while the class stays the same. True means
+    /// it hit the start or end of the text.
+    fn skip_chars(&mut self, class: u32, big: bool, forward: bool) -> bool {
+        while self.cls(big) == class {
+            let r = if forward { self.inc() } else { self.dec() };
+            if r == -1 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn end_word(&mut self, count: usize, big: bool, mut stop: bool, empty: bool) -> bool {
+        for _ in 0..count {
+            let sclass = self.cls(big);
+            if self.inc() == -1 {
+                return false;
+            }
+            let mut finished = false;
+            if self.cls(big) == sclass && sclass != 0 {
+                if self.skip_chars(sclass, big, true) {
+                    return false;
+                }
+            } else if !stop || sclass == 0 {
+                while self.cls(big) == 0 {
+                    if self.t.col == 0 && self.line_empty() && empty {
+                        finished = true;
+                        break;
+                    }
+                    if self.inc() == -1 {
+                        return false;
+                    }
+                }
+                if !finished && self.skip_chars(self.cls(big), big, true) {
+                    return false;
+                }
+            }
+            if !finished {
+                self.dec();
+            }
+            stop = false;
+        }
+        true
+    }
+
+    fn bck_word(&mut self, count: usize, big: bool, mut stop: bool) -> bool {
+        'outer: for _ in 0..count {
+            let sclass = self.cls(big);
+            if self.dec() == -1 {
+                return false;
+            }
+            if !stop || sclass == self.cls(big) || sclass == 0 {
+                while self.cls(big) == 0 {
+                    if self.t.col == 0 && self.line_empty() {
+                        stop = false;
+                        continue 'outer;
+                    }
+                    if self.dec() == -1 {
+                        return true;
+                    }
+                }
+                if self.skip_chars(self.cls(big), big, false) {
+                    return true;
+                }
+            }
+            self.inc();
+            stop = false;
+        }
+        true
+    }
+
+    /// Vim's `searchc`, for `f`, `F`, `t`, `T`, `;` and `,`.
+    fn searchc(&mut self, f: Find, count: usize, repeat: bool, oap: &mut Oap) -> bool {
+        oap.inclusive = f.forward;
+        let line = self.line();
+        let mut col = self.t.col;
+        let mut buf = [0; 4];
+        let target: &str = f.ch.encode_utf8(&mut buf);
+        // `;` after `t` doesn't stop on the character right next to the
+        // cursor, or it would never move.
+        let mut stop = !(repeat && f.till && count == 1);
+        for _ in 0..count {
+            loop {
+                if f.forward {
+                    col = next_grapheme(line, col);
+                    if col >= line.len() {
+                        return false;
+                    }
+                } else {
+                    if col == 0 {
+                        return false;
+                    }
+                    col = prev_grapheme(line, col);
+                }
+                if stop && &line[col..next_grapheme(line, col)] == target {
+                    break;
+                }
+                stop = true;
+            }
+        }
+        if f.till {
+            col = if f.forward {
+                prev_grapheme(line, col)
+            } else {
+                next_grapheme(line, col)
+            };
+        }
+        self.t.col = col;
+        self.set_curswant();
+        true
+    }
+
+    /// Vim's `findpar`, for `{` and `}`. A paragraph ends at an empty line.
+    fn findpar(&mut self, inclusive: &mut bool, forward: bool, count: usize) -> bool {
+        let mut curr = self.t.row;
+        for k in (0..count).rev() {
+            let mut did_skip = false;
+            let mut first = true;
+            loop {
+                if !self.t.lines[curr].is_empty() {
+                    did_skip = true;
+                }
+                if !first && did_skip && self.t.lines[curr].is_empty() {
+                    break;
+                }
+                let next = if forward {
+                    curr.checked_add(1).filter(|&r| r <= self.last_row())
+                } else {
+                    curr.checked_sub(1)
+                };
+                match next {
+                    Some(r) => curr = r,
+                    None => {
+                        if k > 0 {
+                            return false;
+                        }
+                        break;
+                    }
+                }
+                first = false;
+            }
+        }
+        self.t.row = curr;
+        let len = self.line().len();
+        if curr == self.last_row() && forward && len > 0 {
+            self.t.col = prev_grapheme(self.line(), len);
+            *inclusive = true;
+        } else {
+            self.t.col = 0;
+        }
+        true
+    }
+
+    /// Vim's `back_in_line`: go to the start of the word or blanks under
+    /// the cursor.
+    fn back_in_line(&mut self, big: bool) {
+        let sclass = self.cls(big);
+        while self.t.col > 0 {
+            self.dec();
+            if self.cls(big) != sclass {
+                self.inc();
+                break;
+            }
+        }
+    }
+
+    /// Vim's `current_word`, for `iw`, `aw`, `iW` and `aW`.
+    fn current_word(&mut self, oap: &mut Oap, mut count: usize, include: bool, big: bool) -> bool {
+        let mut inclusive = true;
+        let mut include_white = false;
+        self.back_in_line(big);
+        let start = self.pos();
+        if (self.cls(big) == 0) == include {
+            if !self.end_word(1, big, true, true) {
+                return false;
+            }
+        } else {
+            self.fwd_word(1, big, true);
+            if self.t.col == 0 {
+                self.decl();
+            } else {
+                self.oneleft();
+            }
+            if include {
+                include_white = true;
+            }
+        }
+        oap.start = Some(start);
+        count -= 1;
+        while count > 0 {
+            inclusive = true;
+            if self.incl() == -1 {
+                return false;
+            }
+            if include != (self.cls(big) == 0) {
+                if !self.fwd_word(1, big, true) && count > 1 {
+                    return false;
+                }
+                if !self.oneleft() {
+                    inclusive = false;
+                }
+            } else if !self.end_word(1, big, true, true) {
+                return false;
+            }
+            count -= 1;
+        }
+        if include_white && (self.cls(big) != 0 || (self.t.col == 0 && !inclusive)) {
+            // Without blanks after the word, take the ones before it, but
+            // not the indent.
+            let end = self.pos();
+            self.set(start);
+            if self.oneleft() {
+                self.back_in_line(big);
+                if self.cls(big) == 0 && self.t.col > 0 {
+                    oap.start = Some(self.pos());
+                }
+            }
+            self.set(end);
+        }
+        oap.inclusive = inclusive;
+        true
+    }
+
+    /// Vim's `do_pending_operator`, for an operator after the motion that
+    /// moved the cursor from `startpos`.
+    fn pending_operator(&mut self, op: Op, startpos: Pos, mut oap: Oap) {
+        let old_col = self.t.vim.old_col;
+        let cursor = self.pos();
+        self.set_curswant();
+        // A text object gives its own start, which can even come after
+        // where it ends, as `diw` on an empty last line does.
+        let from = oap.start.unwrap_or(startpos);
+        let (start, mut end) = if from < cursor {
+            (from, cursor)
+        } else {
+            (cursor, from)
+        };
+        let mut end_adjusted = false;
+        self.set(start);
+        // An exclusive motion that ends at the start of a line ends at the
+        // end of the line before instead, and covers whole lines if it
+        // started in the indent.
+        if !oap.linewise
+            && !oap.inclusive
+            && !oap.no_adjust_end
+            && end.col == 0
+            && end.row > start.row
+        {
+            end_adjusted = true;
+            end.row -= 1;
+            if self.inindent() {
+                oap.linewise = true;
+            } else {
+                let line = &self.t.lines[end.row];
+                end.col = line.len();
+                if end.col > 0 {
+                    end.col = prev_grapheme(line, end.col);
+                    oap.inclusive = true;
+                }
+            }
+        }
+        let empty = !oap.linewise
+            && start == end
+            && (!oap.inclusive || (op == Op::Yank && self.gchar_at(end).is_empty()));
+        match op {
+            Op::Yank => {
+                if oap.linewise {
+                    self.yank_lines(start.row, end.row);
+                } else {
+                    self.yank_chars(start, end, oap.inclusive);
+                }
+                self.set(start);
+            }
+            Op::Delete | Op::Change => {
+                self.delete(op, start, end, &mut oap, empty);
+                if op == Op::Change {
+                    self.start_insert();
+                } else if oap.linewise && !end_adjusted {
+                    // This sets `curswant`, but leaves it out of date, so
+                    // the next command takes it from the cursor.
+                    self.coladvance(old_col);
+                    self.t.vim.curswant = old_col;
+                }
+            }
+        }
+    }
+
+    fn inclusive_end(&self, end: Pos, inclusive: bool) -> Pos {
+        if inclusive {
+            Pos {
+                row: end.row,
+                col: next_grapheme(&self.t.lines[end.row], end.col),
+            }
+        } else {
+            end
+        }
+    }
+
+    /// Vim's `op_yank_reg` for characters. Characters from the start of a
+    /// line to the start of a later one are whole lines, so the register
+    /// holds them as lines.
+    fn yank_chars(&mut self, start: Pos, end: Pos, inclusive: bool) {
+        if !inclusive && start.col == 0 && end.col == 0 && end.row > start.row {
+            return self.yank_lines(start.row, end.row - 1);
+        }
+        let to = self.inclusive_end(end, inclusive);
+        *self.reg = Register::new(&self.text(start, to), false);
+    }
+
+    fn yank_lines(&mut self, from: usize, to: usize) {
+        *self.reg = Register::new(&self.t.lines[from..=to].join("\n"), true);
+    }
+
+    /// Vim's `op_delete`, which `op_change` also uses.
+    fn delete(&mut self, op: Op, start: Pos, end: Pos, oap: &mut Oap, empty: bool) {
+        if self.t.vim.emptied {
+            // Vim saves the empty text for undo before changing it, but
+            // not before deleting it.
+            if op == Op::Change {
+                self.begin_change();
+            }
+            return;
+        }
+        if empty {
+            self.begin_change();
+            return;
+        }
+        // A delete over several lines that leaves only blanks after it
+        // takes the whole lines, as `d}` does.
+        if !oap.linewise && end.row > start.row && op == Op::Delete && self.inindent() {
+            let to = self.inclusive_end(end, oap.inclusive);
+            let rest = &self.t.lines[to.row][to.col..];
+            if rest.trim_start_matches([' ', '\t']).is_empty() {
+                oap.linewise = true;
+            }
+        }
+        if oap.linewise {
+            self.yank_lines(start.row, end.row);
+            // Vim deletes the lines after the first one with the cursor on
+            // the second, so that's where undo puts it back.
+            if op == Op::Change && end.row > start.row {
+                self.t.row += 1;
+            }
+            self.begin_change();
+            if op == Op::Change {
+                self.t.lines.drain(start.row + 1..=end.row);
+                self.t.lines[start.row].clear();
+                self.set(Pos {
+                    row: start.row,
+                    col: 0,
+                });
+            } else {
+                self.t.lines.drain(start.row..=end.row);
+                if self.t.lines.is_empty() {
+                    self.t.lines.push(String::new());
+                    self.t.vim.emptied = true;
+                }
+                self.t.row = start.row.min(self.last_row());
+                self.beginline(true, false);
+            }
+            return;
+        }
+        // Deleting nothing from an empty line leaves the register alone.
+        if end.row == start.row && op == Op::Delete && self.t.lines[start.row].is_empty() {
+            return;
+        }
+        self.yank_chars(start, end, oap.inclusive);
+        self.remove(start, self.inclusive_end(end, oap.inclusive));
+    }
+
+    /// Vim's `do_put`, for `p` and `P`.
+    fn put(&mut self, count: usize, after: bool) {
+        let reg = self.reg.clone();
+        if reg.linewise {
+            let lines: Vec<String> = reg.text.split('\n').map(str::to_string).collect();
+            let row = if after { self.t.row + 1 } else { self.t.row };
+            self.begin_change();
+            let all = std::iter::repeat_n(lines, count).flatten();
+            self.t.lines.splice(row..row, all);
+            self.t.row = row;
+            self.beginline(true, false);
+            self.set_curswant();
+            return;
+        }
+        if !reg.set {
+            return;
+        }
+        // Undo puts the cursor back where it was, not where the text went.
+        self.begin_change();
+        if reg.text.is_empty() {
+            // Vim still forgets the column the cursor wanted.
+            self.set_curswant();
+            return;
+        }
+        if after && !self.gchar().is_empty() {
+            self.t.col = next_grapheme(self.line(), self.t.col);
+        }
+        let start = self.pos();
+        self.insert(&reg.text.repeat(count));
+        if reg.text.contains('\n') {
+            self.set(start);
+        } else {
+            self.oneleft();
+        }
+        self.set_curswant();
+    }
+
+    /// Vim's `do_join`, for `J`.
+    fn join(&mut self, count0: usize) {
+        // A count past the last line joins the lines up to it, which
+        // can be just the one the cursor is on.
+        let mut count = count0.max(2);
+        if self.t.row + count - 1 > self.last_row() {
+            if count <= 2 {
+                return;
+            }
+            count = self.last_row() - self.t.row + 1;
+        }
+        self.begin_change();
+        let row = self.t.row;
+        let parts: Vec<String> = self.t.lines.drain(row + 1..row + count).collect();
+        let mut joined = std::mem::take(&mut self.t.lines[row]);
+        // The last character of the line joined before, as Vim's
+        // `endcurr1`. A space goes between the lines unless that line
+        // ends in a blank, or the next one starts with `)`.
+        let mut end = joined.chars().next_back();
+        let mut col = 0;
+        for p in parts {
+            let rest = p.trim_start_matches([' ', '\t']);
+            let space = !rest.is_empty()
+                && !rest.starts_with(')')
+                && !joined.is_empty()
+                && end != Some('\t')
+                && end != Some(' ');
+            col = joined.len();
+            if space {
+                joined.push(' ');
+            }
+            joined.push_str(rest);
+            end = rest.chars().next_back();
+        }
+        self.t.lines[row] = joined;
+        // Vim puts the line back even when it joined nothing to it, and
+        // the text is no longer `ML_EMPTY` after that.
+        self.t.vim.emptied = false;
+        self.t.col = col;
+        self.set_curswant();
+    }
+
+    /// Vim's `n_swapchar`, for `~`.
+    fn swap_case(&mut self, count: usize) {
+        if self.line_empty() {
+            return;
+        }
+        self.begin_change();
+        for _ in 0..count {
+            let line = &self.t.lines[self.t.row];
+            let end = next_grapheme(line, self.t.col);
+            let g = &line[self.t.col..end];
+            let mut chars = g.chars();
+            if let Some(c) = chars.next() {
+                let swapped = swap(c);
+                if swapped != c {
+                    let mut s = String::from(swapped);
+                    s.push_str(chars.as_str());
+                    let col = self.t.col;
+                    self.t.lines[self.t.row].replace_range(col..end, &s);
+                }
+            }
+            self.inc();
+            if self.gchar().is_empty() {
+                break;
+            }
+        }
+        self.set_curswant();
+    }
+
+    /// Vim's `nv_replace`, for `r`.
+    fn replace(&mut self, count: usize, c: char) {
+        let line = self.line();
+        let rest = &line[self.t.col..];
+        if rest.graphemes(true).count() < count {
+            return;
+        }
+        let end = rest
+            .grapheme_indices(true)
+            .nth(count)
+            .map_or(line.len(), |(i, _)| self.t.col + i);
+        self.begin_change();
+        let col = self.t.col;
+        let s: String = std::iter::repeat_n(c, count).collect();
+        self.t.lines[self.t.row].replace_range(col..end, &s);
+        self.t.col = col + s.len() - c.len_utf8();
+        self.set_curswant();
+    }
+}
+
+/// Swap the case of a character, if it has one other case.
+fn swap(c: char) -> char {
+    fn single(mut it: impl Iterator<Item = char>) -> Option<char> {
+        let c = it.next()?;
+        it.next().is_none().then_some(c)
+    }
+    if c.is_lowercase() {
+        single(c.to_uppercase()).unwrap_or(c)
+    } else if c.is_uppercase() {
+        single(c.to_lowercase()).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// A text box in normal mode with the cursor at `(row, col)`.
+    fn normal(text: &str, row: usize, col: usize) -> (TextArea, Register) {
+        let mut t = TextArea::with_text(true, text);
+        t.set_vim_mode(Mode::Normal);
+        t.set_cursor(row, col);
+        (t, Register::default())
+    }
+
+    /// Send each character of `keys` as a key, and return the last
+    /// outcome.
+    fn send(t: &mut TextArea, reg: &mut Register, keys: &str) -> Outcome {
+        let mut out = Outcome::Ignored;
+        for c in keys.chars() {
+            out = t.handle_key_with(key(KeyCode::Char(c)), Some(reg));
+        }
+        out
+    }
+
+    fn send_code(t: &mut TextArea, reg: &mut Register, code: KeyCode) -> Outcome {
+        t.handle_key_with(key(code), Some(reg))
+    }
+
+    #[test]
+    fn starts_in_insert_mode_and_esc_goes_to_normal() {
+        let mut t = TextArea::new(true);
+        let mut reg = Register::default();
+        assert_eq!(t.vim_mode(), Mode::Insert);
+        assert_eq!(t.vim_status(), "-- INSERT --");
+        send(&mut t, &mut reg, "abc");
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Handled);
+        assert_eq!(t.vim_mode(), Mode::Normal);
+        assert_eq!(t.vim_status(), "-- NORMAL --");
+        // Esc moves back onto the last character typed.
+        assert_eq!(t.cursor(), (0, 2));
+        send(&mut t, &mut reg, "x");
+        assert_eq!(t.text(), "ab");
+    }
+
+    #[test]
+    fn single_line_boxes_have_no_modes() {
+        let mut t = TextArea::new(false);
+        let mut reg = Register::default();
+        send(&mut t, &mut reg, "dd");
+        assert_eq!(t.text(), "dd");
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Cancel);
+    }
+
+    #[test]
+    fn status_shows_the_unfinished_command() {
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        send(&mut t, &mut reg, "2d3");
+        assert_eq!(t.vim_status(), "-- NORMAL -- 2d3");
+        // Esc drops the command without leaving the text box.
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Handled);
+        assert_eq!(t.vim_status(), "-- NORMAL --");
+        send(&mut t, &mut reg, ":w");
+        assert_eq!(t.vim_status(), ":w");
+    }
+
+    #[test]
+    fn esc_in_normal_mode_cancels() {
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        assert_eq!(send_code(&mut t, &mut reg, KeyCode::Esc), Outcome::Cancel);
+    }
+
+    #[test]
+    fn ex_commands_submit_or_cancel() {
+        for (cmd, out) in [
+            (":wq", Outcome::Submit),
+            (":x", Outcome::Submit),
+            (":q", Outcome::Cancel),
+            (":q!", Outcome::Cancel),
+            (":cq", Outcome::Cancel),
+            (":s", Outcome::Handled),
+        ] {
+            let (mut t, mut reg) = normal("abc", 0, 0);
+            send(&mut t, &mut reg, cmd);
+            assert_eq!(send_code(&mut t, &mut reg, KeyCode::Enter), out, "{cmd}");
+            assert_eq!(t.text(), "abc");
+            assert_eq!(t.vim_status(), "-- NORMAL --");
+        }
+        // Backspace past the colon leaves the command line.
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        send(&mut t, &mut reg, ":");
+        send_code(&mut t, &mut reg, KeyCode::Backspace);
+        assert_eq!(t.vim_status(), "-- NORMAL --");
+    }
+
+    #[test]
+    fn zz_submits_and_zq_cancels() {
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        assert_eq!(send(&mut t, &mut reg, "ZZ"), Outcome::Submit);
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        assert_eq!(send(&mut t, &mut reg, "ZQ"), Outcome::Cancel);
+    }
+
+    #[test]
+    fn ctrl_enter_submits_in_both_modes() {
+        let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        assert_eq!(
+            t.handle_key_with(ctrl_enter, Some(&mut reg)),
+            Outcome::Submit
+        );
+        t.set_vim_mode(Mode::Insert);
+        assert_eq!(
+            t.handle_key_with(ctrl_enter, Some(&mut reg)),
+            Outcome::Submit
+        );
+    }
+
+    // Neovim caches a column for Home and `|` in a way that the tests
+    // against it can't follow, so these check them here.
+
+    #[test]
+    fn home_goes_to_the_first_column_whatever_the_count() {
+        let (mut t, mut reg) = normal("abcdef\nabcdef", 0, 4);
+        send(&mut t, &mut reg, "3");
+        send_code(&mut t, &mut reg, KeyCode::Home);
+        assert_eq!(t.cursor(), (0, 0));
+        // `j` aims for the column Home went to.
+        send(&mut t, &mut reg, "j");
+        assert_eq!(t.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn bar_goes_to_a_display_column() {
+        let (mut t, mut reg) = normal("a\tbc\n日本語です", 0, 0);
+        send(&mut t, &mut reg, "6|");
+        assert_eq!(t.cursor(), (0, 3));
+        // Column 5 is in the middle of a wide character, so `j` stops on
+        // it.
+        send(&mut t, &mut reg, "j");
+        assert_eq!(t.cursor(), (1, 6));
+        send(&mut t, &mut reg, "|");
+        assert_eq!(t.cursor(), (1, 0));
+        // Past the end it stops on the last character.
+        send(&mut t, &mut reg, "99|");
+        assert_eq!(t.cursor(), (1, 12));
+        // Column 2 is in the middle of the first character.
+        send(&mut t, &mut reg, "d2|");
+        assert_eq!(t.text(), "a\tbc\nす");
+        assert_eq!(reg.text(), "日本語で");
+    }
+
+    #[test]
+    fn home_in_insert_mode() {
+        let mut t = TextArea::with_text(true, "abc\nabcdef");
+        let mut reg = Register::default();
+        t.set_cursor(1, 5);
+        send_code(&mut t, &mut reg, KeyCode::Home);
+        assert_eq!(t.cursor(), (1, 0));
+        send_code(&mut t, &mut reg, KeyCode::Up);
+        assert_eq!(t.cursor(), (0, 0));
+        send(&mut t, &mut reg, "x");
+        assert_eq!(t.text(), "xabc\nabcdef");
+        // Home ended the step before it, so undo takes back only the x.
+        send_code(&mut t, &mut reg, KeyCode::Esc);
+        send(&mut t, &mut reg, "u");
+        assert_eq!(t.text(), "abc\nabcdef");
+    }
+
+    #[test]
+    fn undo_and_redo() {
+        let (mut t, mut reg) = normal("one\ntwo\nthree", 1, 1);
+        send(&mut t, &mut reg, "ddp");
+        assert_eq!(t.text(), "one\nthree\ntwo");
+        send(&mut t, &mut reg, "uu");
+        assert_eq!(t.text(), "one\ntwo\nthree");
+        assert_eq!(t.cursor(), (1, 1));
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        t.handle_key_with(ctrl_r, Some(&mut reg));
+        assert_eq!(t.text(), "one\nthree");
+        assert_eq!(reg.text(), "two");
+        assert!(reg.linewise());
+    }
+
+    #[test]
+    fn set_vim_mode_drops_the_unfinished_command() {
+        let (mut t, mut reg) = normal("abc", 0, 0);
+        send(&mut t, &mut reg, "2d");
+        t.set_vim_mode(Mode::Insert);
+        t.set_vim_mode(Mode::Normal);
+        send(&mut t, &mut reg, "w");
+        assert_eq!(t.text(), "abc");
+    }
+}

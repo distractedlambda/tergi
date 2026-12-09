@@ -70,6 +70,7 @@ async fn run(path: &Path) -> Result<()> {
 
     let result = async {
         let mut pointer = "default";
+        let mut cursor_mode = None;
         let mut input = EventStream::new();
         loop {
             crossterm::execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
@@ -79,6 +80,11 @@ async fn run(path: &Path) -> Result<()> {
             if shape != pointer {
                 terminal::set_pointer(shape);
                 pointer = shape;
+            }
+            let mode = app.vim_mode();
+            if mode != cursor_mode {
+                terminal::set_cursor_shape(mode);
+                cursor_mode = mode;
             }
 
             let ev = tokio::select! {
@@ -119,6 +125,7 @@ async fn run(path: &Path) -> Result<()> {
                 terminal::resume(&mut term)?;
                 input = EventStream::new();
                 pointer = "default";
+                cursor_mode = None;
                 if let Err(e) = r {
                     app.show_error("Couldn't run the editor", &e);
                 }

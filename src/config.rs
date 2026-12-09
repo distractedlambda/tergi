@@ -6,6 +6,7 @@
 //! tab_width = 4
 //! relative_dates = true   # "3 days ago" instead of "2026-11-08"
 //! rainbow_identifiers = true  # a color for each name in code
+//! vim_keys = false        # vim's modes and keys in commit messages
 //! ```
 //!
 //! Settings changed from inside tergi are written back to the file. We
@@ -37,6 +38,9 @@ pub struct Config {
     /// Whether to give each identifier in code a color picked from its
     /// name, so that uses of the same name stand out.
     pub rainbow_identifiers: bool,
+    /// Whether the text boxes with more than one line, such as the
+    /// commit message, take vim's keys.
+    pub vim_keys: bool,
 }
 
 impl Default for Config {
@@ -47,6 +51,7 @@ impl Default for Config {
             tab_width: 4,
             relative_dates: true,
             rainbow_identifiers: true,
+            vim_keys: false,
         }
     }
 }
@@ -143,6 +148,9 @@ impl Config {
         }
         if old.rainbow_identifiers != new.rainbow_identifiers {
             set(&mut doc, "rainbow_identifiers", new.rainbow_identifiers);
+        }
+        if old.vim_keys != new.vim_keys {
+            set(&mut doc, "vim_keys", new.vim_keys);
         }
         write_replacing(&target, doc.to_string().as_bytes())
     }

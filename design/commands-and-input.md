@@ -96,6 +96,55 @@ To add a feature, add a `Cmd` variant, put an `ActionDef` for it in the
 right pane's list, and handle it in `run_cmd`. Its key, menu entry, help
 entry and palette entry then all come from that one place.
 
+## Vim keys
+
+With `vim_keys` on, the text boxes with more than one line take vim's
+keys (`ui/textarea/vim.rs`). Each `TextArea` keeps a `vim::State` with
+its mode, the command being typed and its undo history, and the
+callers pass `App::register` to `TextArea::handle_key_with`, so that
+all the boxes share one register. Single-line boxes and the palette
+ignore it and stay modeless. Insert mode hands most keys to the
+modeless `TextArea::handle_key`, so typing works the same either way.
+
+A box starts in insert mode. The dialogs and the reword editor make a
+new `TextArea` each time they open. The message box lives on, so
+`handle_input` puts it back in insert mode once it loses the focus, and
+`TextArea::clear` after a commit starts it over with nothing to undo.
+Normal mode answers Esc, `ZQ` and `:q` with `Outcome::Cancel`, and
+`ZZ`, `:wq` and `:x` with `Outcome::Submit`, so the callers handle them
+as they handle Esc and Ctrl+Enter. In insert mode, Esc only changes the
+mode, so `App::actions` drops the Esc hint there. `App::vim_mode` tells
+the main loop which cursor shape to ask for.
+
+The code follows Vim's own functions, and their comments name them:
+`fwd_word`, `end_word`, `findpar`, `current_word`, `do_pending_operator`,
+`op_delete`, `do_put`, `do_join` and others. It copies their odd corners
+too, such as `cw` on a word acting like `ce`, an exclusive motion that
+ends at the start of a line stopping at the end of the line before, and
+`d}` taking whole lines. `curswant`, the column that `j` and `k` aim for, is brought up to
+date before each key, as Vim's `normal_check` does. Undo keeps the whole
+text before each change, which is simple and fast enough for commit
+messages, and puts the cursor where Vim's `u_undoredo` would. `emptied`
+stands for Vim's `ML_EMPTY`, the flag for a buffer whose lines were all
+deleted, which changes what later deletes put in the register.
+
+One thing is on purpose not as in Vim. Vim's normal mode puts the
+cursor on the last column of a tab, and caches that column in a way
+that later commands can see stale. The text box draws the cursor on the
+first column, so the vim code takes that column, as Vim does with
+`'list'` set.
+
+`tests/vim_props.rs` checks all this against Neovim. It makes random
+text, a random cursor and register, and random keys, runs them in a
+`TextArea` and in `nvim --headless` with `tests/vim_props.lua`, and
+compares the text, the cursor and the register. It skips itself when
+there's no `nvim`, and the dev image has one. The Lua script sets the
+options that make Neovim behave like the text box (`tabstop=4`,
+`noautoindent`, `list` and others), and the comments in both files
+explain the keys the test leaves out because Neovim's answer depends
+on things a person typing wouldn't see, such as Home and `|`. Unit
+tests in `vim.rs` cover those, and the keys that leave the box.
+
 ## Confirming
 
 Commands that can lose work ask first. `run_cmd` calls `confirm_for`,
@@ -236,7 +285,9 @@ it changes.
 bracketed paste and focus events. If the terminal supports the kitty
 keyboard protocol, it also asks for unambiguous key codes. Then Esc
 works without a delay, and keys like Ctrl+Enter can be told apart from
-Enter. `terminal::restore` undoes all of this. It also runs from the
+Enter. The main loop asks for a block cursor in vim's normal mode and a
+bar in its insert mode. `terminal::restore` undoes all of this, and puts
+back the user's cursor shape. It also runs from the
 panic hook, so a crash doesn't leave the terminal in raw mode.
 
 Paste arrives as one event and goes into whichever text box has focus.
@@ -282,6 +333,10 @@ a dialog is open, that menus and the palette select an item that
 exists, and that a submenu is always on top of a menu.
 
 ## Known gaps
+
+- The vim keys have no visual mode, no `.` repeat, no named registers,
+  no search, no marks and no counts before the commands that start
+  insert mode. A paste in normal mode isn't an undo step of its own.
 
 - Keys can't be changed.
 - The hint bar shows as many hints as fit and drops the rest. There is

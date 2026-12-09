@@ -8,6 +8,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::text::{self, cells};
 
+mod vim;
+
+pub use vim::{Mode, Register};
+
 const TAB: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +36,9 @@ pub struct TextArea {
     scroll_col: usize,
     pub multiline: bool,
     pub placeholder: String,
+    /// The mode, the command being typed and the undo history, for vim
+    /// keys.
+    vim: vim::State,
 }
 
 /// The offset where the grapheme ending at `i` starts.
@@ -108,8 +115,11 @@ impl TextArea {
         self.scroll_col = 0;
     }
 
+    /// Empty the box and start it over, in insert mode with nothing to
+    /// undo.
     pub fn clear(&mut self) {
         self.set_text("");
+        self.vim = vim::State::default();
     }
 
     pub fn line_count(&self) -> usize {
@@ -219,6 +229,51 @@ impl TextArea {
         let line = &mut self.lines[self.row];
         line.replace_range(from..to, "");
         self.col = snap(line, from);
+    }
+
+    /// Handle a key with vim keys, given their register, or without them.
+    /// Only multi-line text boxes have vim keys. Single-line ones work like
+    /// Vim's command line, where Esc cancels.
+    pub fn handle_key_with(&mut self, key: KeyEvent, vim: Option<&mut Register>) -> Outcome {
+        match vim {
+            Some(reg) if self.multiline => vim::handle_key(self, key, reg),
+            _ => self.handle_key(key),
+        }
+    }
+
+    pub fn vim_mode(&self) -> Mode {
+        self.vim.mode
+    }
+
+    /// Switch to a mode, dropping any command that was being typed.
+    pub fn set_vim_mode(&mut self, mode: Mode) {
+        let v = &mut self.vim;
+        v.mode = mode;
+        v.cmdline = None;
+        v.clear_command();
+    }
+
+    /// What to show beside the box about its vim mode, if it takes vim
+    /// keys, which only boxes with several lines do.
+    pub fn vim_label(&self, vim_keys: bool) -> Option<String> {
+        (vim_keys && self.multiline).then(|| self.vim_status())
+    }
+
+    /// The mode and the keys typed so far, for showing beside the box.
+    pub fn vim_status(&self) -> String {
+        self.vim.status()
+    }
+
+    /// The cursor's row, and its byte offset in that row's line.
+    pub fn cursor(&self) -> (usize, usize) {
+        (self.row, self.col)
+    }
+
+    /// Move the cursor, keeping it on the text.
+    pub fn set_cursor(&mut self, row: usize, col: usize) {
+        self.row = row.min(self.lines.len() - 1);
+        let line = &self.lines[self.row];
+        self.col = snap(line, col.min(line.len()));
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {

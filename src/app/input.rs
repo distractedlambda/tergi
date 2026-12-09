@@ -11,7 +11,7 @@ use super::cmd::{ActionDef, Cmd, Overlay, SideKey, SideRow, Via};
 use super::doc::{Depth, Row, Source};
 use super::planner::PlanAction;
 use super::{App, Drag, Focus, HISTORY_ROW_HEIGHT, Splitter};
-use crate::ui::textarea::Outcome;
+use crate::ui::textarea::{Mode, Outcome, TextArea};
 
 /// Something on screen that reacts to the mouse.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +52,11 @@ impl App {
             Event::Resize(w, h) => self.size = (w, h),
             _ => {}
         }
+        // The commit message box starts in insert mode each time it gets
+        // the focus, as the other text boxes do when they open.
+        if self.focus != Focus::Message && self.message.vim_mode() != Mode::Insert {
+            self.message.set_vim_mode(Mode::Insert);
+        }
     }
 
     fn handle_paste(&mut self, s: &str) {
@@ -78,7 +83,8 @@ impl App {
             return;
         }
         if let Some(e) = &mut self.edit {
-            match e.input.text.handle_key(k) {
+            let vim = self.cfg.vim_keys.then_some(&mut self.register);
+            match e.input.text.handle_key_with(k, vim) {
                 Outcome::Submit => self.submit_edit(),
                 Outcome::Cancel => self.cancel_edit(),
                 Outcome::Handled | Outcome::Ignored => {}
@@ -141,7 +147,8 @@ impl App {
             }
             _ => {}
         }
-        match self.message.handle_key(k) {
+        let vim = self.cfg.vim_keys.then_some(&mut self.register);
+        match self.message.handle_key_with(k, vim) {
             Outcome::Submit => self.run_cmd(Cmd::Commit),
             Outcome::Cancel => self.focus = Focus::Detail,
             Outcome::Handled | Outcome::Ignored => {}
@@ -602,7 +609,10 @@ impl App {
                     self.submit_fetch(d);
                 }
             }
-            Overlay::Input(b) => match b.text.handle_key(k) {
+            Overlay::Input(b) => match b
+                .text
+                .handle_key_with(k, self.cfg.vim_keys.then_some(&mut self.register))
+            {
                 Outcome::Submit => {
                     if let Some(Overlay::Input(b)) = self.overlays.pop() {
                         self.submit_input(b);
@@ -720,6 +730,28 @@ impl App {
         {
             self.run_cmd(undo);
         }
+    }
+
+    /// The text box that gets the keys, if one does.
+    fn key_text(&self) -> Option<&TextArea> {
+        match self.overlays.last() {
+            Some(Overlay::Input(b)) => Some(&b.text),
+            Some(_) => None,
+            None => match &self.edit {
+                Some(e) => Some(&e.input.text),
+                None if self.planner.is_none() && self.focus == Focus::Message => {
+                    Some(&self.message)
+                }
+                None => None,
+            },
+        }
+    }
+
+    /// The vim mode of the text box that gets the keys, if it takes vim
+    /// keys.
+    pub fn vim_mode(&self) -> Option<Mode> {
+        let t = self.key_text()?;
+        (self.cfg.vim_keys && t.multiline).then(|| t.vim_mode())
     }
 
     /// The mouse pointer shape for whatever is under the mouse.

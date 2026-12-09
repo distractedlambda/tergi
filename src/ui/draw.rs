@@ -1021,12 +1021,22 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 None => ("Commit message", "", &app.message),
             },
         };
+        // The vim mode goes at the right end of the label's row.
+        let mut right = d.right().saturating_sub(1);
+        if let Some(s) = text.vim_label(app.cfg.vim_keys).filter(|_| focused) {
+            let w = width(&s, 4) as u16;
+            if w + 2 < d.width {
+                right -= w;
+                put(buf, right, label_y, &s, w, Style::default().fg(t.dim));
+                right = right.saturating_sub(2);
+            }
+        }
         let x = put(
             buf,
             d.x + 1,
             label_y,
             label,
-            d.width.saturating_sub(2),
+            right.saturating_sub(d.x + 1),
             Style::default()
                 .fg(if focused { t.accent } else { t.dim })
                 .add_modifier(Modifier::BOLD),
@@ -1037,7 +1047,7 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 x + 2,
                 label_y,
                 hint,
-                d.right().saturating_sub(x + 3),
+                right.saturating_sub(x + 2),
                 Style::default().fg(t.dim),
             );
         }
@@ -2140,6 +2150,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
     let theme = app.theme.clone();
     let t = &theme;
     let mouse = app.mouse;
+    let vim_keys = app.cfg.vim_keys;
     let hover =
         |r: Rect| mouse.0 >= r.x && mouse.0 < r.right() && mouse.1 >= r.y && mouse.1 < r.bottom();
     let log = if matches!(app.overlays.last(), Some(Overlay::Log { .. })) {
@@ -2326,6 +2337,16 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     input_area = Some(tr);
                 }
                 let by = r.bottom().saturating_sub(2);
+                if let Some(s) = b.text.vim_label(vim_keys) {
+                    put(
+                        buf,
+                        r.x + 2,
+                        by,
+                        &s,
+                        r.width.saturating_sub(4),
+                        Style::default().bg(t.panel).fg(t.dim),
+                    );
+                }
                 let save = if b.text.multiline {
                     "Save (ctrl+enter)"
                 } else {

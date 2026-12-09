@@ -19,7 +19,8 @@ with the known gaps.
 - [rewriting-history.md](rewriting-history.md): rewording, squashing,
   reordering and the rebase planner.
 - [commands-and-input.md](commands-and-input.md): commands and actions,
-  menus and dialogs, and how clicks find their target.
+  menus and dialogs, vim keys in text boxes, and how clicks find their
+  target.
 - [config-and-themes.md](config-and-themes.md): the config file and how
   themes are built.
 - [watching.md](watching.md): refreshing when files change.

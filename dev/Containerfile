@@ -13,9 +13,10 @@
 
 FROM docker.io/library/rust:1.100.0-slim-trixie
 
-# tmux is for running the app by hand in a terminal we can script.
+# tmux is for running the app by hand in a terminal we can script. The
+# tests of the text boxes' vim keys compare them with Neovim's.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git tmux pkg-config locales \
+    && apt-get install -y --no-install-recommends git tmux neovim pkg-config locales \
     && rm -rf /var/lib/apt/lists/* \
     && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen \
     && locale-gen

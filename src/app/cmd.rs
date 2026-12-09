@@ -104,6 +104,7 @@ pub enum Cmd {
     ChooseTabWidth,
     ToggleRelativeDates,
     ToggleRainbowIdentifiers,
+    ToggleVimKeys,
     FocusNext,
     FocusPrev,
     Focus(Focus),
@@ -769,6 +770,16 @@ impl App {
             .direct(),
             act(
                 None,
+                if self.cfg.vim_keys {
+                    "Stop using vim keys in text boxes"
+                } else {
+                    "Use vim keys in text boxes"
+                },
+                Cmd::ToggleVimKeys,
+            )
+            .direct(),
+            act(
+                None,
                 "Show all hidden branches and stashes",
                 Cmd::ShowAllHidden,
             )
@@ -860,6 +871,8 @@ impl App {
     }
 
     pub fn actions(&self, ctx: Context) -> Vec<ActionDef> {
+        // In vim's insert mode, Esc goes to normal mode instead.
+        let vim_insert = self.vim_mode() == Some(crate::ui::textarea::Mode::Insert);
         match ctx {
             Context::Sidebar => self.sidebar_actions(),
             Context::History => self.history_actions(),
@@ -885,7 +898,7 @@ impl App {
                     "Leave message box",
                     Cmd::Focus(Focus::Detail),
                 )
-                .hint()
+                .hint_if(!vim_insert)
                 .direct(),
             ],
             Context::Edit => vec![
@@ -901,7 +914,7 @@ impl App {
                 .hint()
                 .direct(),
                 act(Some(Key::code(KeyCode::Esc)), "Cancel", Cmd::CloseOverlay)
-                    .hint()
+                    .hint_if(!vim_insert)
                     .direct(),
             ],
             Context::Planner => vec![
@@ -1825,6 +1838,7 @@ impl App {
             Cmd::ToggleRainbowIdentifiers => {
                 self.change_config(|c| c.rainbow_identifiers = !c.rainbow_identifiers);
             }
+            Cmd::ToggleVimKeys => self.change_config(|c| c.vim_keys = !c.vim_keys),
             Cmd::FocusNext | Cmd::FocusPrev => {
                 let mut order = Vec::new();
                 if self.sidebar_shown() {

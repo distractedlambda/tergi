@@ -22,6 +22,7 @@ use tergi::app::planner::PlanAction;
 use tergi::app::{After, AppEvent, DETAIL_GRACE, Focus, HISTORY_ROW_HEIGHT};
 use tergi::highlight::Kind;
 use tergi::ui::draw::draw;
+use tergi::ui::textarea::Mode;
 use tergi::util::fs_path;
 
 fn repo_with_change() -> Scratch {
@@ -1267,6 +1268,68 @@ fn commits_and_amends_from_the_message_box() {
         ["#3 Use a digit!", "Add a fourth note", "Add notes"]
     );
     assert!(!ui.app.amend);
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+}
+
+#[test]
+fn vim_keys_edit_and_commit_the_message() {
+    let s = repo_with_change();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("tergi").join("config.toml");
+    let mut ui = Ui::open_with_config(&s, Some(&config));
+    ui.wait_loaded(2);
+    ui.palette("use vim keys");
+    assert!(ui.app.cfg.vim_keys);
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("config"),
+        "vim_keys = true\n"
+    );
+    ui.git('a');
+    ui.settle();
+
+    // The box starts in insert mode, and Esc goes to normal mode
+    // without leaving it.
+    ui.git('c');
+    assert!(ui.screen().contains("-- INSERT --"), "{}", ui.screen());
+    ui.type_text("Fix the bug");
+    ui.key(KeyCode::Enter);
+    ui.type_text("Details");
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.focus, Focus::Message);
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Normal));
+    assert!(ui.screen().contains("-- NORMAL --"), "{}", ui.screen());
+    ui.type_text("dd");
+    ui.type_text("0cwRepair");
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.message.text(), "Repair the bug");
+    // The register is the app's, so it outlives the box. `cw` put the
+    // word it changed there.
+    assert_eq!(ui.app.register.text(), "Fix");
+
+    ui.type_text("ZZ");
+    ui.settle();
+    ui.wait("the new commit", |u| u.app.history.commits.len() == 3);
+    assert_eq!(s.log()[0], "Repair the bug");
+    assert!(ui.app.message.is_empty());
+    assert_eq!(ui.app.message.vim_mode(), Mode::Insert);
+
+    // Esc in normal mode leaves the box, and it's in insert mode again
+    // when it comes back.
+    ui.git('c');
+    ui.key(KeyCode::Esc);
+    ui.type_text("i");
+    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Esc);
+    assert_ne!(ui.app.focus, Focus::Message);
+    ui.git('c');
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Insert));
+
+    // One-line prompts don't take vim keys.
+    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Esc);
+    ui.palette("tab width");
+    assert_eq!(ui.app.vim_mode(), None);
+    ui.key(KeyCode::Esc);
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
 }
 

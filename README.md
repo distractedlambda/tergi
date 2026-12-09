@@ -186,6 +186,39 @@ renamed stays where it is now.
 In the message box, `,` types a comma, Esc leaves the box, and Alt+A
 toggles amend.
 
+### Vim keys in text boxes
+
+Set `vim_keys = true` in the config file, or run "Use vim keys in text
+boxes" from the command palette, to write commit messages with vim's
+keys. They work in the message box, the reword and squash editors, and
+the other text boxes with more than one line. One-line prompts and the
+palette keep their usual keys, and Esc cancels them, as on vim's command
+line.
+
+Each box starts in insert mode, where keys type as usual. Esc goes to
+normal mode, which has:
+
+- the motions `h` `j` `k` `l`, the arrows, `w` `b` `e` `W` `B` `E`,
+  `0` `^` `$` `|`, Home and End, `gg` `G`, `f` `F` `t` `T` `;` `,`,
+  `{` `}`, `+` `-` and Enter, Space and Backspace;
+- the operators `d`, `c` and `y` with any of those motions, `dd` `cc`
+  `yy`, and the text objects `iw` `aw` `iW` `aW`;
+- `x` `X` `D` `C` `s` `S` `Y` `p` `P` `J` `~` `r`, counts, `u` and
+  Ctrl+R;
+- `i` `a` `I` `A` `o` `O` to go back to insert mode.
+
+`ZZ`, `:wq` and `:x` commit or save, as Ctrl+Enter does. `ZQ`, `:q` and
+Esc in normal mode leave the message box, or cancel the editor or
+dialog. The mode shows at the right of the box's title, and in
+terminals that can change it, the cursor is a block in normal mode and
+a bar in insert mode.
+
+Deletes and yanks go into one register that all the boxes share. It's
+not the system clipboard. There's no visual mode, no `.` to repeat, no
+named registers, no search and no counts before `i`, `a` or `o`. The
+keys follow Neovim's defaults where Vim's differ, so `Y` yanks to the
+end of the line, and `G` and `dd` keep the cursor's column.
+
 ### On a commit in the history
 
 | Key | What it does |
@@ -363,13 +396,15 @@ context_lines = 3       # lines of context around each change
 tab_width = 4
 relative_dates = true   # "3 days ago" instead of a date in the history
 rainbow_identifiers = true  # give each name in code a color of its own
+vim_keys = false        # vim's keys in commit messages, see above
 ```
 
 You can also change each setting from the command palette (Ctrl+P).
 The commands are "Choose theme…", "Set context lines…", "Set tab
 width…", "Show full dates in history" (or "Show relative dates in
-history"), and "Color identifiers by name" (or "Stop coloring
-identifiers by name"). tergi saves the change to the config file. It only rewrites the line for that setting,
+history"), "Color identifiers by name" (or "Stop coloring
+identifiers by name"), and "Use vim keys in text boxes" (or "Stop
+using vim keys in text boxes"). tergi saves the change to the config file. It only rewrites the line for that setting,
 so your comments and the rest of the file stay as they are.
 
 tergi watches the config file while it runs, so edits you make by hand

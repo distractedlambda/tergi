@@ -21,6 +21,7 @@ context_lines = 3
 tab_width = 4
 relative_dates = true
 rainbow_identifiers = true
+vim_keys = false
 ```
 
 Every setting is optional. A missing setting takes its default, and so

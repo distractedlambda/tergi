@@ -34,7 +34,7 @@ use crate::git::workdir::Workdir;
 use crate::highlight::{self, FileHighlight, Highlighter};
 use crate::state::{self, Store};
 use crate::theme::Theme;
-use crate::ui::textarea::TextArea;
+use crate::ui::textarea::{Register, TextArea};
 use crate::util::Generation;
 use crate::watch;
 
@@ -516,6 +516,8 @@ pub struct App {
     /// A reword or squash message being edited in the detail pane.
     pub edit: Option<cmd::MessageEdit>,
     pub message: TextArea,
+    /// What vim's `p` puts in any of the text boxes.
+    pub register: Register,
     pub amend: bool,
     /// The message the box had before amend filled in HEAD's message.
     message_before_amend: Option<String>,
@@ -681,6 +683,7 @@ impl App {
             planner: None,
             edit: None,
             message,
+            register: Register::default(),
             amend: false,
             message_before_amend: None,
             editing: None,

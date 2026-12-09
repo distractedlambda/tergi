@@ -1,0 +1,461 @@
+//! Compares the vim keys of the text boxes with Neovim.
+//!
+//! Each case starts both with the same text and cursor in normal mode,
+//! types the same commands into both, and checks that the text, the
+//! cursor and the unnamed register come out the same. Neovim runs the
+//! keys through `vim_props.lua`. Without `nvim` on the PATH, the tests
+//! skip themselves.
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use proptest::prelude::*;
+use tergi::ui::textarea::{Mode, Register, TextArea};
+
+use crate::common;
+
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vim_props.lua");
+
+fn have_nvim() -> bool {
+    static HAVE: OnceLock<bool> = OnceLock::new();
+    *HAVE.get_or_init(|| {
+        let ok = Command::new("nvim")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("skipped: there's no nvim to compare the vim keys with");
+        }
+        ok
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum K {
+    Ch(char),
+    Esc,
+    Enter,
+    Bs,
+    Del,
+    Left,
+    Right,
+    Up,
+    Down,
+    End,
+    CtrlR,
+}
+
+impl K {
+    fn event(self) -> KeyEvent {
+        let code = match self {
+            K::Ch(c) => KeyCode::Char(c),
+            K::Esc => KeyCode::Esc,
+            K::Enter => KeyCode::Enter,
+            K::Bs => KeyCode::Backspace,
+            K::Del => KeyCode::Delete,
+            K::Left => KeyCode::Left,
+            K::Right => KeyCode::Right,
+            K::Up => KeyCode::Up,
+            K::Down => KeyCode::Down,
+            K::End => KeyCode::End,
+            K::CtrlR => return KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        };
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn nvim(self) -> String {
+        match self {
+            K::Ch('<') => "<lt>".to_string(),
+            // Neovim maps `Y` to `y$`. After a command that fails, it
+            // drops mapped keys that were typed ahead, which a person
+            // typing after the beep wouldn't see.
+            K::Ch('Y') => "y$".to_string(),
+            K::Ch(c) => c.to_string(),
+            K::Esc => "<Esc>".to_string(),
+            K::Enter => "<CR>".to_string(),
+            K::Bs => "<BS>".to_string(),
+            K::Del => "<Del>".to_string(),
+            K::Left => "<Left>".to_string(),
+            K::Right => "<Right>".to_string(),
+            K::Up => "<Up>".to_string(),
+            K::Down => "<Down>".to_string(),
+            K::End => "<End>".to_string(),
+            K::CtrlR => "<C-r>".to_string(),
+        }
+    }
+}
+
+fn keys_text(keys: &[K]) -> String {
+    keys.iter().map(|k| k.nvim()).collect()
+}
+
+/// Characters for the text: word characters, blanks, punctuation, a
+/// character of two bytes and a wide one.
+const TEXT: &str = "[abA_ .,()é日\t]";
+
+/// Characters to type. In a change whose motion fails, they run as
+/// commands in normal mode, so they are ones that both understand.
+const TYPED: [char; 8] = ['a', 'b', 'x', 'A', '_', ' ', 'é', '日'];
+
+fn chars(s: &str) -> Vec<K> {
+    s.chars().map(K::Ch).collect()
+}
+
+fn count() -> impl Strategy<Value = Vec<K>> {
+    prop_oneof![
+        6 => Just(vec![]),
+        3 => (1u32..4).prop_map(|n| chars(&n.to_string())),
+        1 => (10u32..13).prop_map(|n| chars(&n.to_string())),
+    ]
+}
+
+fn arg() -> impl Strategy<Value = char> {
+    TEXT.prop_map(|s| s.chars().next().unwrap_or('a'))
+}
+
+fn motion() -> impl Strategy<Value = Vec<K>> {
+    let single = prop::sample::select(vec![
+        K::Ch('h'),
+        K::Ch('j'),
+        K::Ch('k'),
+        K::Ch('l'),
+        K::Ch('w'),
+        K::Ch('W'),
+        K::Ch('b'),
+        K::Ch('B'),
+        K::Ch('e'),
+        K::Ch('E'),
+        K::Ch('0'),
+        K::Ch('^'),
+        K::Ch('$'),
+        K::Ch('G'),
+        K::Ch('{'),
+        K::Ch('}'),
+        K::Ch('+'),
+        K::Ch('-'),
+        K::Ch('_'),
+        K::Ch(' '),
+        K::Ch(';'),
+        K::Ch(','),
+        K::Bs,
+        K::Enter,
+        K::Left,
+        K::Right,
+        K::Up,
+        K::Down,
+        K::End,
+    ]);
+    // Not Home or `|`: Neovim caches the cursor's column there without
+    // noting which position it belongs to, so if the next command moves
+    // the cursor back to where it was before, `j` and `k` use the wrong
+    // column. The unit tests in src/ui/textarea/vim.rs cover them.
+    prop_oneof![
+        8 => single.prop_map(|k| vec![k]),
+        2 => (prop::sample::select(vec!['f', 'F', 't', 'T']), arg())
+            .prop_map(|(f, c)| vec![K::Ch(f), K::Ch(c)]),
+        1 => Just(chars("gg")),
+    ]
+}
+
+/// Typing in insert mode, then Esc.
+fn typing() -> impl Strategy<Value = Vec<K>> {
+    let key = prop_oneof![
+        6 => prop::sample::select(TYPED.to_vec()).prop_map(K::Ch),
+        3 => prop::sample::select(vec![
+            K::Enter,
+            K::Bs,
+            K::Del,
+            K::Left,
+            K::Right,
+            K::Up,
+            K::Down,
+            // No Home: when a change fails, these keys run in normal
+            // mode, where Home hits the quirk `motion` explains.
+            K::End,
+        ]),
+    ];
+    prop::collection::vec(key, 0..6).prop_map(|mut keys| {
+        keys.push(K::Esc);
+        keys
+    })
+}
+
+fn command() -> impl Strategy<Value = Vec<K>> {
+    let op_target = prop_oneof![
+        6 => motion(),
+        2 => Just(vec![]),
+        2 => (
+            prop::sample::select(vec!['i', 'a']),
+            prop::sample::select(vec!['w', 'W'])
+        )
+            .prop_map(|(a, b)| vec![K::Ch(a), K::Ch(b)]),
+    ];
+    let op = (
+        count(),
+        prop::sample::select(vec!['d', 'c', 'y']),
+        count(),
+        op_target,
+        typing(),
+    )
+        .prop_map(|(n, op, m, target, typed)| {
+            let mut keys = n;
+            keys.push(K::Ch(op));
+            if target != [K::Ch('0')] {
+                keys.extend(m);
+            }
+            // An empty target means the operator twice, as in `dd`.
+            if target.is_empty() {
+                keys.push(K::Ch(op));
+            } else {
+                keys.extend(target);
+            }
+            if op == 'c' {
+                keys.extend(typed);
+            }
+            keys
+        });
+    let simple = (
+        count(),
+        prop::sample::select(vec![
+            K::Ch('x'),
+            K::Ch('X'),
+            K::Ch('D'),
+            K::Ch('Y'),
+            K::Ch('p'),
+            K::Ch('P'),
+            K::Ch('J'),
+            K::Ch('~'),
+            K::Ch('u'),
+            K::CtrlR,
+            K::Del,
+        ]),
+    )
+        .prop_map(|(mut keys, k)| {
+            keys.push(k);
+            keys
+        });
+    let change = (count(), prop::sample::select(vec!['C', 's', 'S']), typing()).prop_map(
+        |(mut keys, c, typed)| {
+            keys.push(K::Ch(c));
+            keys.extend(typed);
+            keys
+        },
+    );
+    let insert = (
+        prop::sample::select(vec!['i', 'a', 'I', 'A', 'o', 'O']),
+        typing(),
+    )
+        .prop_map(|(c, typed)| {
+            let mut keys = vec![K::Ch(c)];
+            keys.extend(typed);
+            keys
+        });
+    prop_oneof![
+        // A count before `0` makes it part of the count. Counts before
+        // inserts, which repeat the typing, aren't supported.
+        5 => (count(), motion()).prop_map(|(n, m)| {
+            if m == [K::Ch('0')] {
+                m
+            } else {
+                [n, m].concat()
+            }
+        }),
+        5 => op,
+        3 => simple,
+        1 => (count(), arg()).prop_map(|(mut keys, c)| {
+            keys.push(K::Ch('r'));
+            keys.push(K::Ch(c));
+            keys
+        }),
+        2 => change,
+        2 => insert,
+        1 => Just(vec![K::Esc]),
+    ]
+}
+
+#[derive(Debug, Clone)]
+struct Case {
+    lines: Vec<String>,
+    row: usize,
+    /// Which grapheme of the row the cursor starts on.
+    grapheme: usize,
+    /// What the register starts with, and whether it's lines. It's never
+    /// empty, because `p` from an empty register is an error in Neovim,
+    /// which drops the keys after it.
+    register: (String, bool),
+    keys: Vec<K>,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    let line = prop::string::string_regex(&format!("{TEXT}{{0,10}}"))
+        .unwrap_or_else(|e| panic!("bad regex: {e}"));
+    (
+        prop::collection::vec(line, 1..6),
+        any::<prop::sample::Index>(),
+        any::<prop::sample::Index>(),
+        prop::sample::select(vec!["Z", "Z\nY", "日 "]),
+        any::<bool>(),
+        prop::collection::vec(command(), 1..8),
+    )
+        .prop_map(|(lines, row, grapheme, reg, linewise, commands)| {
+            let row = row.index(lines.len());
+            let n = unicode_segmentation::UnicodeSegmentation::graphemes(lines[row].as_str(), true)
+                .count();
+            Case {
+                grapheme: if n == 0 { 0 } else { grapheme.index(n) },
+                lines,
+                row,
+                register: (reg.to_string(), linewise),
+                keys: commands.concat(),
+            }
+        })
+}
+
+/// What a run leaves: the lines, the cursor, and the register's text and
+/// whether it holds lines.
+#[derive(Debug, PartialEq, Eq)]
+struct Result {
+    lines: Vec<String>,
+    cursor: (usize, usize),
+    register: (String, bool),
+}
+
+fn start_col(c: &Case) -> usize {
+    unicode_segmentation::UnicodeSegmentation::grapheme_indices(c.lines[c.row].as_str(), true)
+        .nth(c.grapheme)
+        .map_or(0, |(i, _)| i)
+}
+
+fn run_tergi(c: &Case) -> Result {
+    let mut t = TextArea::with_text(true, &c.lines.join("\n"));
+    t.set_vim_mode(Mode::Normal);
+    t.set_cursor(c.row, start_col(c));
+    let mut reg = Register::new(&c.register.0, c.register.1);
+    for k in c.keys.iter().chain([&K::Esc]) {
+        t.handle_key_with(k.event(), Some(&mut reg));
+    }
+    let text = t.text();
+    let register = if reg.text().is_empty() {
+        (String::new(), false)
+    } else {
+        (reg.text().to_string(), reg.linewise())
+    };
+    Result {
+        lines: text.split('\n').map(str::to_string).collect(),
+        cursor: t.cursor(),
+        register,
+    }
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> String {
+    let bytes: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(b'?'))
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn run_nvim(c: &Case) -> Result {
+    let mut input = format!(
+        "{} {}\n{}\n{}\n{}\n",
+        c.row,
+        start_col(c),
+        hex(&(keys_text(&c.keys) + "<Esc>")),
+        if c.register.1 { "V" } else { "v" },
+        hex(&c.register.0),
+    );
+    for l in &c.lines {
+        input.push_str(&hex(l));
+        input.push('\n');
+    }
+    let mut child = Command::new("nvim")
+        .args(["--clean", "--headless", "-n", "-i", "NONE", "-l", SCRIPT])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("couldn't run nvim: {e}"));
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input.as_bytes())
+            .unwrap_or_else(|e| panic!("couldn't write to nvim: {e}"));
+    }
+    let out = child
+        .wait_with_output()
+        .unwrap_or_else(|e| panic!("nvim failed: {e}"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some(at) = stdout.rfind("\nRESULT\n") else {
+        panic!(
+            "nvim gave no result:\n{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let mut fields = stdout[at + 8..].lines();
+    let mut next = || fields.next().unwrap_or_else(|| panic!("short result"));
+    let cursor_line = next();
+    let mut parts = cursor_line.split(' ');
+    let mut num = || {
+        parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("bad cursor {cursor_line:?}"))
+    };
+    let cursor = (num(), num());
+    let linewise = next() == "V";
+    let mut text = unhex(next());
+    let mut lines = Vec::new();
+    loop {
+        let l = next();
+        if l == "END" {
+            break;
+        }
+        lines.push(unhex(l));
+    }
+    if linewise {
+        text.pop();
+    }
+    let register = if text.is_empty() {
+        (String::new(), false)
+    } else {
+        (text, linewise)
+    };
+    Result {
+        lines,
+        cursor,
+        register,
+    }
+}
+
+fn check(c: &Case) -> std::result::Result<(), TestCaseError> {
+    if !have_nvim() {
+        return Ok(());
+    }
+    let ours = run_tergi(c);
+    let theirs = run_nvim(c);
+    prop_assert_eq!(
+        &ours,
+        &theirs,
+        "keys {} on {:?} with the cursor at {:?} and {:?} in the register",
+        keys_text(&c.keys),
+        c.lines,
+        (c.row, start_col(c)),
+        c.register
+    );
+    Ok(())
+}
+
+common::split_proptest! {
+    config = ProptestConfig::default();
+    parts = [part_1 part_2 part_3 part_4];
+
+    fn vim_keys_match_neovim(c in case()) {
+        check(&c)?;
+    }
+}

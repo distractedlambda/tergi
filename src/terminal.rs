@@ -4,6 +4,7 @@ use std::io::{Stdout, Write, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
+use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -15,6 +16,8 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+
+use crate::ui::textarea::Mode;
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -62,6 +65,7 @@ pub fn restore() {
         DisableBracketedPaste,
         DisableFocusChange,
         LeaveAlternateScreen,
+        SetCursorStyle::DefaultUserShape,
         crossterm::cursor::Show
     );
     let _ = disable_raw_mode();
@@ -89,6 +93,18 @@ pub fn install_panic_hook() {
 /// Terminals that don't know the sequence ignore it.
 pub fn set_pointer(shape: &str) {
     write_raw(&format!("\x1b]22;{shape}\x1b\\"));
+}
+
+/// Set the shape of the text cursor for a text box's vim mode: a block
+/// in normal mode and a bar in insert mode, as Neovim draws them. Outside
+/// vim's modes it's the user's own shape.
+pub fn set_cursor_shape(mode: Option<Mode>) {
+    let style = match mode {
+        Some(Mode::Normal) => SetCursorStyle::SteadyBlock,
+        Some(Mode::Insert) => SetCursorStyle::SteadyBar,
+        None => SetCursorStyle::DefaultUserShape,
+    };
+    let _ = execute!(stdout(), style);
 }
 
 /// Copy text to the clipboard with OSC 52, which works over SSH too.

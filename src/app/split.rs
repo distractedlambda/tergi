@@ -236,6 +236,7 @@ pub fn allows(cmd: &Cmd) -> bool {
         | Cmd::ChooseTabWidth
         | Cmd::ToggleRelativeDates
         | Cmd::ToggleRainbowIdentifiers
+        | Cmd::ToggleVimKeys
         | Cmd::CloseOverlay
         | Cmd::SubmitInput
         | Cmd::CopyHash(_)

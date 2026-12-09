@@ -29,4 +29,5 @@ mod stash_file_props;
 mod stash_props;
 mod ui;
 mod ui_props;
+mod vim_props;
 mod watch_props;
