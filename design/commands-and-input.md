@@ -92,6 +92,11 @@ explains the levels. Elsewhere it does nothing. The git menu has its
 own key, `,`, so that it opens the same way however deep the cursor is
 and whatever is selected.
 
+Leaving the message box for the detail pane, with Esc, Ctrl+C or
+Shift+Tab, puts the cursor on the box's row there (`App::set_focus`),
+so that `j` goes on into the files and `.a` goes back in. A click in
+the box edits it where the click was.
+
 To add a feature, add a `Cmd` variant, put an `ActionDef` for it in the
 right pane's list, and handle it in `run_cmd`. Its key, menu entry, help
 entry and palette entry then all come from that one place.

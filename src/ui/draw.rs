@@ -117,7 +117,13 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         let theme = app.theme.clone();
         let r = app.areas.message;
         let focused = app.edit.is_some() || app.focus == Focus::Message;
-        let bg = if focused { theme.panel } else { theme.bg };
+        let bg = if focused {
+            theme.panel
+        } else if message_box_selected(app) {
+            theme.sel_unfocused
+        } else {
+            theme.bg
+        };
         let text = match &mut app.edit {
             Some(e) => &mut e.input.text,
             None => &mut app.message,
@@ -221,6 +227,7 @@ fn layout(app: &mut App, area: Rect) {
     let doc_len = app.detail.rows.len() + usize::from(app.areas.doc.height / 2);
     let doc_h = app.areas.doc.height;
     clamp(&mut app.detail.scroll, doc_len, doc_h);
+    app.detail.scroll = app.detail.scroll.max(app.doc_top());
     if let Some(p) = &mut app.planner {
         let h = app.areas.planner.height.saturating_sub(4);
         let sel = p.selected;
@@ -1010,6 +1017,7 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
     if app.areas.message.height > 0 {
         let label_y = d.y;
         let focused = app.edit.is_some() || app.focus == Focus::Message;
+        let lit = focused || message_box_selected(app);
         let editing;
         let (label, hint, text) = match &app.edit {
             Some(e) => (e.input.title.as_str(), e.input.hint.as_str(), &e.input.text),
@@ -1039,7 +1047,7 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             label,
             right.saturating_sub(d.x + 1),
             Style::default()
-                .fg(if focused { t.accent } else { t.dim })
+                .fg(if lit { t.accent } else { t.dim })
                 .add_modifier(Modifier::BOLD),
         );
         if !hint.is_empty() {
@@ -1053,7 +1061,7 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             );
         }
         let m = app.areas.message;
-        if !focused {
+        if !lit {
             // The text was drawn earlier. Give the box a subtle edge.
             let edge = Rect::new(d.x, m.y, 1, m.height);
             for y in edge.top()..edge.bottom() {
@@ -1092,6 +1100,14 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         draw_split_header(app, buf, d);
     }
     draw_doc(app, buf, hits);
+}
+
+/// Whether the cursor of the focused detail pane is on the working
+/// directory's message box, which is drawn above the rows.
+fn message_box_selected(app: &App) -> bool {
+    app.focus == Focus::Detail
+        && app.edit.is_none()
+        && app.detail.rows.get(app.detail.cursor) == Some(&Row::MessageBox)
 }
 
 /// Say which commit is being split, and how much is picked.
@@ -1182,7 +1198,9 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         let y = a.y + (i - det.scroll) as u16;
         let rr = Rect::new(a.x, y, a.width, 1);
         hits.push((rr, Target::DocRow(i)));
-        let is_cursor = i == det.cursor && focused;
+        // On a commit's message, the whole message is selected.
+        let is_cursor =
+            focused && (i == det.cursor || det.message_rows.contains(&i) && det.on_message());
         let hover = hover_clickable(app, rr);
         // The edges of a hunk can be dragged, and the one being dragged
         // follows the mouse, so it stays lit.
@@ -1216,6 +1234,30 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 if is_cursor {
                     fill(buf, rr, t.sel_unfocused);
                 }
+            }
+            // The message box is drawn above the rows, unless there's no
+            // room for it. Then this row stands in for it.
+            Row::MessageBox => {
+                let bg = if is_cursor { t.sel_unfocused } else { t.bg };
+                fill(buf, rr, bg);
+                let x = put(
+                    buf,
+                    a.x + 2,
+                    y,
+                    "Commit message",
+                    a.width.saturating_sub(3),
+                    Style::default().fg(t.dim).add_modifier(Modifier::BOLD),
+                );
+                let text = app.message.text();
+                let first = text.lines().next().unwrap_or("");
+                put(
+                    buf,
+                    x + 2,
+                    y,
+                    first,
+                    a.right().saturating_sub(x + 3),
+                    Style::default().fg(t.fg),
+                );
             }
             Row::Meta(m) => {
                 let ml = det.meta.get(*m);

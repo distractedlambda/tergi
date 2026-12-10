@@ -265,13 +265,150 @@ fn first_load_starts_at_the_top() {
     let mut ui = Ui::open(&s);
     ui.wait_loaded(0);
     ui.key(KeyCode::Char('3'));
-    assert_eq!(ui.app.detail.cursor, 0);
+    // The cursor starts after the message box, on the first section.
+    assert_eq!(cursor_row(&ui), Row::Section(Section::Untracked));
     ui.key(KeyCode::Char('j'));
-    assert_eq!(ui.app.detail.cursor, 1);
+    assert!(matches!(cursor_row(&ui), Row::File { .. }));
     ui.dot(' ');
     ui.wait("a.txt to be staged", |u| {
         u.screen().contains("Staged changes (1)")
     });
+}
+
+/// The working directory's message box is a stop for the keys in the
+/// detail pane. There, `.y` and `.Y` copy its first line and all of it,
+/// and `.a` and `.i` edit it from its end and its start.
+#[test]
+fn the_message_box_can_be_selected() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.git('c');
+    ui.type_text("Fix the bug");
+    ui.key(KeyCode::Enter);
+    ui.key(KeyCode::Enter);
+    ui.type_text("Details");
+    // Leaving the box selects it.
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.focus, Focus::Detail);
+    assert_eq!(cursor_row(&ui), Row::MessageBox);
+    assert!(ui.app.detail.on_message());
+    // The doc doesn't draw the box's row, because the box is above it.
+    ui.draw();
+    assert_eq!(ui.app.detail.scroll, 1);
+    assert!(!ui.app.hits.iter().any(|(_, t)| *t == Target::DocRow(0)));
+
+    ui.dot('y');
+    assert_eq!(ui.app.clipboard.as_deref(), Some("Fix the bug"));
+    ui.dot('Y');
+    assert_eq!(ui.app.clipboard.as_deref(), Some("Fix the bug\n\nDetails"));
+
+    // j goes on to the files, and k and g come back.
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(cursor_row(&ui), Row::Section(Section::Unstaged));
+    ui.key(KeyCode::Char('k'));
+    assert_eq!(cursor_row(&ui), Row::MessageBox);
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char('g'));
+    assert_eq!(cursor_row(&ui), Row::MessageBox);
+
+    ui.dot('i');
+    assert_eq!(ui.app.focus, Focus::Message);
+    assert_eq!(ui.app.message.cursor(), (0, 0));
+    ui.type_text("Really ");
+    ui.key(KeyCode::Esc);
+    ui.dot('a');
+    assert_eq!(ui.app.focus, Focus::Message);
+    ui.type_text("!");
+    assert_eq!(ui.app.message.text(), "Really Fix the bug\n\nDetails!");
+
+    // A click on the box still edits it, where the click was.
+    ui.key(KeyCode::Esc);
+    ui.draw();
+    let r = ui.find_hit(|t| *t == Target::Message);
+    ui.click(MouseButton::Left, r);
+    assert_eq!(ui.app.focus, Focus::Message);
+    assert_eq!(ui.app.message.cursor(), (0, 0));
+}
+
+/// A commit's message is selected as a whole, by the keys or by a click
+/// on any of its lines. Editing it rewords the commit.
+#[test]
+fn a_commits_message_can_be_selected() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    s.write("a.txt", "b\n");
+    s.commit_all("Change a\n\nIt said a.");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("tergi").join("config.toml");
+    let mut ui = Ui::open_with_config(&s, Some(&config));
+    ui.wait_loaded(2);
+    ui.palette("use vim keys");
+    assert!(ui.app.cfg.vim_keys);
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('3'));
+    assert_eq!(ui.app.detail.cursor, 0);
+    assert!(ui.app.detail.on_message());
+    assert_eq!(ui.app.detail.message_rows, 0..3);
+
+    ui.dot('y');
+    assert_eq!(ui.app.clipboard.as_deref(), Some("Change a"));
+    ui.dot('Y');
+    assert_eq!(ui.app.clipboard.as_deref(), Some("Change a\n\nIt said a."));
+
+    // A click on the body selects the whole message.
+    ui.key(KeyCode::Char('j'));
+    assert!(!ui.app.detail.on_message());
+    ui.draw();
+    let body = ui.doc_row(|r| *r == Row::Meta(2));
+    ui.click(MouseButton::Left, body);
+    assert_eq!(ui.app.detail.cursor, 0);
+    assert!(ui.app.detail.on_message());
+    ui.draw();
+    let sel = ui.app.theme.sel_unfocused;
+    let bg = |ui: &Ui, r: Rect| ui.term.backend().buffer()[(r.x + 1, r.y)].bg;
+    assert_eq!(bg(&ui, body), sel);
+
+    // `.i` rewords from the start, in insert mode.
+    ui.dot('i');
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    let text = &ui.app.edit.as_ref().expect("the editor").input.text;
+    assert_eq!(text.cursor(), (0, 0));
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Insert));
+    ui.type_text("Really ");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the reword", |u| {
+        u.app.busy.is_none()
+            && u.app
+                .history
+                .commits
+                .first()
+                .is_some_and(|c| c.summary == "Really Change a")
+    });
+
+    // `.a` rewords from the end.
+    ui.app.select_history(1);
+    ui.wait("the new commit", |u| {
+        u.app
+            .detail
+            .commit
+            .as_ref()
+            .is_some_and(|c| c.message.starts_with("Really"))
+    });
+    ui.key(KeyCode::Char('3'));
+    ui.dot('a');
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Insert));
+    ui.type_text(" Now it says b.");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the reword", |u| {
+        u.app.busy.is_none() && s.sh(&["log", "-1", "--format=%B"]).contains("b.")
+    });
+    assert_eq!(
+        s.sh(&["log", "-1", "--format=%B"]).trim_end(),
+        "Really Change a\n\nIt said a. Now it says b."
+    );
 }
 
 #[test]

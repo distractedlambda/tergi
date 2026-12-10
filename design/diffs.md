@@ -303,6 +303,8 @@ file, hunk and line by index. It doesn't copy any text.
 
 The kinds of row are:
 
+- `MessageBox`: the working directory's message box, which is always
+  the first row there. See "The commit message" below.
 - `Meta`: a line of the commit header, such as the subject, author or
   parents. Some of them can be clicked, for example to copy the hash or
   jump to a parent.
@@ -422,6 +424,29 @@ folded file, it unfolds it and rebuilds the rows. The rebuild keeps the
 cursor on its row, so the next search starts from the same place and
 finds the rows that just appeared. Paging at the line level doesn't
 unfold anything, and skips folded files.
+
+### The commit message
+
+The commit message is one stop at the file level, so the keys can
+select it and act on it (`App::message_actions`): `.y` and `.Y` copy
+its first line or all of it, and `.a` and `.i` edit it with the cursor
+at its end or its start. `Detail::on_message` says whether the cursor
+is on it.
+
+A commit's message is several `Meta` rows, the subject and the body,
+which `Detail::message_rows` lists. The cursor stops on the subject,
+and the pane then draws all of them as selected. A click on any of
+them puts the cursor on the subject (`Detail::message_stop`).
+
+The working directory's message box isn't drawn in the rows. It sits
+above them, and doesn't scroll. So its row, `MessageBox`, comes first,
+and the pane never scrolls up to it: `App::doc_top` is the first row
+the pane draws, and layout keeps the scroll there. With the cursor on
+the row, the box is drawn as selected instead. When the pane is too
+short for the box, layout leaves it out, the pane can scroll up to its
+row, and the row shows the message's first line. The working directory
+starts with the cursor after the row, so that Space stages the first
+section right away.
 
 After a keyboard move, `App::ensure_doc_visible` scrolls as little as
 it takes to show the cursor. When the cursor lands on a file's header,
@@ -2958,6 +2983,9 @@ as the cells go by, and `draw_code` uses it too.
   `the_detail_pane_keeps_its_old_contents_while_a_commit_loads`, which
   checks that the old contents stay during the grace period and fade
   after it.
+- `tests/ui.rs` has `the_message_box_can_be_selected` and
+  `a_commits_message_can_be_selected`, which select the message with
+  the keys and the mouse, copy it and edit it from its start and end.
 - `tests/ui.rs` has `folds_do_not_carry_over_to_other_commits`,
   `folds_are_saved_for_each_commit_and_section` and
   `a_large_commit_remembers_the_files_unfolded_in_it`. `src/state.rs`

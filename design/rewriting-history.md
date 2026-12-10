@@ -346,7 +346,9 @@ message, so the user can try again or stop.
 Reword and squash need a message first. `run_cmd` reads the current
 message in the background and opens it in an editor, `App::edit`. For
 a squash, the editor starts with the parent's message followed by this
-one.
+one. The cursor starts at the end of the message. `.i` on the message
+in the detail pane starts a reword with the cursor at the start instead
+(`Cmd::EditMessage`), and `.a` is the same as `.r` in the history.
 
 The editor isn't a dialog. It is drawn at the top of the detail pane,
 where the commit's message would be, and `Detail::hide_message` leaves

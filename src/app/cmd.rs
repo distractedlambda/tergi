@@ -181,6 +181,18 @@ pub enum Cmd {
     ResetMenu(ObjectId),
     Reset(ObjectId, ResetMode),
     CopyHash(ObjectId),
+    /// Copy text, such as a commit message, to the clipboard. `what` names
+    /// it in the status bar.
+    CopyText {
+        text: String,
+        what: &'static str,
+    },
+    /// Start editing a commit message with the cursor at its end or its
+    /// start: the message box's, or, with a commit, a new reword's.
+    EditMessage {
+        commit: Option<ObjectId>,
+        at_end: bool,
+    },
     AmendInto(ObjectId),
     /// Start a range of commits in the history, or cancel the one that
     /// has started.
@@ -1363,7 +1375,7 @@ impl App {
         let source = self.detail.source;
         match source {
             Source::Workdir => {
-                let mut v = Vec::new();
+                let mut v = self.message_actions();
                 let unit = self.detail.unit_at_cursor(|s| self.section_files(s));
                 let row = self.detail.rows.get(self.detail.cursor);
                 if let Some(u) = &unit {
@@ -1449,14 +1461,12 @@ impl App {
                 v
             }
             Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } | Source::Split(_) => {
-                let mut v = Vec::new();
+                let mut v = self.message_actions();
                 v.extend(self.revert_at_cursor());
                 if let Some(id) = source.commit_id() {
-                    v.push(act(
-                        Some(Key::ch('y')),
-                        "Copy commit hash",
-                        Cmd::CopyHash(id),
-                    ));
+                    // On the message, `y` copies its first line.
+                    let key = (!self.detail.on_message()).then_some(Key::ch('y'));
+                    v.push(act(key, "Copy commit hash", Cmd::CopyHash(id)));
                 }
                 if let Some((sec, fi)) =
                     self.detail.rows.get(self.detail.cursor).and_then(Row::file)
@@ -1481,6 +1491,63 @@ impl App {
             }
             Source::None => nav,
         }
+    }
+
+    /// The actions on the commit message at the cursor, if it's on one:
+    /// the working directory's message box, or a commit's message. On a
+    /// commit, editing the message starts a reword.
+    fn message_actions(&self) -> Vec<ActionDef> {
+        if !self.detail.on_message() {
+            return Vec::new();
+        }
+        let (text, commit) = match self.detail.source {
+            Source::Workdir => (self.message.text(), None),
+            source => {
+                let Some(c) = &self.detail.commit else {
+                    return Vec::new();
+                };
+                // As in the history, which doesn't reword merges either.
+                let reword = matches!(source, Source::Commit(_)) && c.parents.len() < 2;
+                (c.message.trim_end().to_string(), Some((c.id, reword)))
+            }
+        };
+        let first = text.lines().next().unwrap_or("").to_string();
+        let edit = |key, label, at_end| {
+            let (label, enabled) = match commit {
+                None => (format!("Edit message {label}"), true),
+                Some((_, reword)) => (format!("Reword {label}"), reword),
+            };
+            let commit = commit.map(|(id, _)| id);
+            act(
+                Some(Key::ch(key)),
+                label,
+                Cmd::EditMessage { commit, at_end },
+            )
+            .enabled(enabled)
+        };
+        vec![
+            act(
+                Some(Key::ch('y')),
+                "Copy first line of message",
+                Cmd::CopyText {
+                    text: first.clone(),
+                    what: "the first line of the message",
+                },
+            )
+            .hint()
+            .enabled(!first.is_empty()),
+            act(
+                Some(Key::ch('Y')),
+                "Copy message",
+                Cmd::CopyText {
+                    what: "the message",
+                    text,
+                },
+            )
+            .enabled(!first.is_empty()),
+            edit('a', "from the end", true).hint(),
+            edit('i', "from the start", false),
+        ]
     }
 
     /// The action that reverts the file, hunk or lines at the cursor of a
@@ -1966,7 +2033,7 @@ impl App {
                 let i = order.iter().position(|f| *f == self.focus).unwrap_or(0);
                 let n = order.len();
                 let j = if cmd == Cmd::FocusNext { (i + 1) % n } else { (i + n - 1) % n };
-                self.focus = order[j];
+                self.set_focus(order[j]);
             }
             Cmd::Focus(f) => {
                 if f == Focus::Sidebar && !self.sidebar_shown() {
@@ -1975,7 +2042,7 @@ impl App {
                 if f == Focus::Message && self.detail.source != Source::Workdir {
                     self.select_workdir();
                 }
-                self.focus = f;
+                self.set_focus(f);
             }
             Cmd::ShowWorkdir => {
                 self.select_workdir();
@@ -2142,12 +2209,19 @@ impl App {
             // The message editors below open once git has answered. If the
             // detail pane shows another commit by then, or a dialog opened,
             // the user has moved on, so we don't.
-            Cmd::Reword(id) => {
-                let shown = self.detail.source;
-                self.spawn_read(
-                    move |r| async move { ops::commit_message(&r.git, &id.to_string()).await.unwrap_or_default() },
-                    move |app, msg| app.open_edit(shown, "Reword commit", "", &msg, Purpose::Reword(id)),
-                );
+            Cmd::Reword(id) => self.reword(id, true),
+            Cmd::EditMessage { commit: Some(id), at_end } => self.reword(id, at_end),
+            Cmd::EditMessage { commit: None, at_end } => {
+                if self.detail.source != Source::Workdir {
+                    self.select_workdir();
+                }
+                self.focus = Focus::Message;
+                self.message.set_vim_mode(crate::ui::textarea::Mode::Insert);
+                if at_end {
+                    self.message.move_to_end();
+                } else {
+                    self.message.move_to_start();
+                }
             }
             Cmd::Squash(id) => {
                 let shown = self.detail.source;
@@ -2228,6 +2302,10 @@ impl App {
                 self.spawn_op("Reset", After::Nothing, move |r, _| async move { ops::reset(&r.git, &s, mode).await.map(|()| "Reset".into()) });
             }
             Cmd::CopyHash(id) => self.copy_to_clipboard(&id.to_string()),
+            Cmd::CopyText { text, what } => {
+                self.clipboard = Some(text);
+                self.set_status(format!("Copied {what}"), Level::Info);
+            }
             Cmd::SelectCommits => {
                 if self.history.anchor.is_some() {
                     self.drop_range();
@@ -2605,6 +2683,12 @@ impl App {
             return;
         }
         let anchor = at.unwrap_or_else(|| {
+            // The message box is drawn above the rows, so its menu goes
+            // under it.
+            let m = self.areas.message;
+            if self.focus == Focus::Detail && self.doc_top() > self.detail.cursor && m.height > 0 {
+                return (m.x + 3, m.bottom());
+            }
             let a = match self.focus {
                 Focus::Sidebar => (
                     self.areas.sidebar,
@@ -2726,10 +2810,32 @@ impl App {
         }));
     }
 
-    /// Start editing a commit message in the detail pane. `shown` is what
-    /// the pane showed when the command ran, a commit or a comparison. If
-    /// it shows something else now, or something else has taken over the
-    /// screen, the user has moved on and we do nothing.
+    /// Read the message of commit `id` and open it in the editor for a
+    /// reword, with the cursor at its end or its start.
+    fn reword(&mut self, id: ObjectId, at_end: bool) {
+        let shown = self.detail.source;
+        self.spawn_read(
+            move |r| async move {
+                ops::commit_message(&r.git, &id.to_string())
+                    .await
+                    .unwrap_or_default()
+            },
+            move |app, msg| {
+                if app.open_edit(shown, "Reword commit", "", &msg, Purpose::Reword(id))
+                    && !at_end
+                    && let Some(e) = &mut app.edit
+                {
+                    e.input.text.move_to_start();
+                }
+            },
+        );
+    }
+
+    /// Start editing a commit message in the detail pane, with the cursor
+    /// at the end. `shown` is what the pane showed when the command ran, a
+    /// commit or a comparison. If it shows something else now, or
+    /// something else has taken over the screen, the user has moved on and
+    /// we do nothing. Returns whether the editor opened.
     pub(super) fn open_edit(
         &mut self,
         shown: Source,
@@ -2737,14 +2843,14 @@ impl App {
         hint: &str,
         initial: &str,
         purpose: Purpose,
-    ) {
+    ) -> bool {
         if !shown.is_commit()
             || self.detail.source != shown
             || !self.overlays.is_empty()
             || self.planner.is_some()
             || self.edit.is_some()
         {
-            return;
+            return false;
         }
         self.edit = Some(MessageEdit {
             input: InputBox {
@@ -2758,6 +2864,7 @@ impl App {
         });
         self.detail.hide_message = true;
         self.rebuild_doc();
+        true
     }
 
     /// Close the message editor and give back what it took over.

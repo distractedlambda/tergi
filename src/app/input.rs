@@ -143,16 +143,30 @@ impl App {
             KeyCode::BackTab => return self.run_cmd(Cmd::FocusPrev),
             KeyCode::Char('a') if k.modifiers == KeyModifiers::ALT => return self.toggle_amend(),
             KeyCode::Char('c') if k.modifiers == KeyModifiers::CONTROL => {
-                return self.focus = Focus::Detail;
+                return self.set_focus(Focus::Detail);
             }
             _ => {}
         }
         let vim = self.cfg.vim_keys.then_some(&mut self.register);
         match self.message.handle_key_with(k, vim) {
             Outcome::Submit => self.run_cmd(Cmd::Commit),
-            Outcome::Cancel => self.focus = Focus::Detail,
+            Outcome::Cancel => self.set_focus(Focus::Detail),
             Outcome::Handled | Outcome::Ignored => {}
         }
+    }
+
+    /// Move the focus to `f`. Going from the message box to the detail
+    /// pane selects the box there, so that the keys carry on from it.
+    pub fn set_focus(&mut self, f: Focus) {
+        if self.focus == Focus::Message
+            && f == Focus::Detail
+            && let Some(i) = self.detail.rows.iter().position(|r| *r == Row::MessageBox)
+        {
+            self.detail.cursor = i;
+            self.detail.anchor = None;
+            self.ensure_doc_visible();
+        }
+        self.focus = f;
     }
 
     /// Movement keys for the focused list. Returns true if the key was used.
@@ -473,6 +487,17 @@ impl App {
         } else if last >= self.detail.scroll + h {
             self.detail.scroll = last + 1 - h;
         }
+        self.detail.scroll = self.detail.scroll.max(self.doc_top());
+    }
+
+    /// The first row that the detail pane draws. That's the one after the
+    /// message box's row, when the box is drawn above the rows.
+    pub fn doc_top(&self) -> usize {
+        usize::from(
+            self.areas.message.height > 0
+                && self.edit.is_none()
+                && self.detail.rows.first() == Some(&Row::MessageBox),
+        )
     }
 
     pub fn sidebar_select(&mut self, i: usize) {
@@ -999,7 +1024,7 @@ impl App {
                     Some(
                         Row::File { .. } | Row::Section(_) | Row::Notice { .. } | Row::Meta(_),
                     ) => {
-                        self.detail.cursor = i;
+                        self.detail.cursor = self.detail.message_stop(i);
                         self.detail.anchor = None;
                         self.activate_doc_row(i);
                     }
@@ -1141,7 +1166,7 @@ impl App {
                     .selection()
                     .is_some_and(|(a, b)| (a..=b).contains(&i));
                 if !in_selection {
-                    self.detail.cursor = i;
+                    self.detail.cursor = self.detail.message_stop(i);
                     self.detail.anchor = None;
                 }
             }
@@ -1194,7 +1219,7 @@ impl App {
                 }
                 // Dragging past the edge scrolls.
                 if y < a.y {
-                    self.detail.scroll = self.detail.scroll.saturating_sub(1);
+                    self.detail.scroll = self.detail.scroll.saturating_sub(1).max(self.doc_top());
                 } else if y >= a.y + a.height {
                     self.detail.scroll =
                         (self.detail.scroll + 1).min(self.detail.rows.len().saturating_sub(1));

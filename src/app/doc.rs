@@ -152,6 +152,11 @@ impl Section {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
+    /// The working directory's commit message box, which comes first. The
+    /// box itself is drawn above the rows, so the pane only draws this row
+    /// when there's no room for the box. The cursor stops here like on a
+    /// file, so the keys can reach the message.
+    MessageBox,
     Meta(usize),
     Blank,
     Section(Section),
@@ -266,6 +271,7 @@ enum Scrolls {
 /// Identifies a row across rebuilds, so the cursor stays put.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKey {
+    MessageBox,
     Meta(usize),
     Section(Section),
     File(Section, BString),
@@ -289,6 +295,10 @@ pub struct Detail {
     pub request: u64,
     pub rows: Vec<Row>,
     pub meta: Vec<MetaLine>,
+    /// The rows of the commit's message, its subject and its body. The
+    /// cursor stops on the subject, and then the whole message is
+    /// selected.
+    pub message_rows: Range<usize>,
     pub cursor: usize,
     pub anchor: Option<usize>,
     pub scroll: usize,
@@ -334,6 +344,7 @@ impl Default for Detail {
             request: 0,
             rows: Vec::new(),
             meta: Vec::new(),
+            message_rows: 0..0,
             cursor: 0,
             anchor: None,
             scroll: 0,
@@ -390,7 +401,9 @@ impl Detail {
         // be dropped, so it can't clear this. A load for the new source
         // sets it again.
         self.loading = false;
-        self.cursor = 0;
+        // The working directory starts on its first file or section,
+        // after the message box, so that Space stages it right away.
+        self.cursor = usize::from(source == Source::Workdir);
         self.anchor = None;
         self.scroll = 0;
         self.hscroll.clear();
@@ -512,8 +525,12 @@ impl Detail {
         self.build_views(workdir, commit.as_deref());
         self.rows.clear();
         self.meta.clear();
+        self.message_rows = 0..0;
         self.widths.clear();
         self.split = split;
+        if self.source == Source::Workdir {
+            self.rows.push(Row::MessageBox);
+        }
 
         match &self.source {
             Source::None => {}
@@ -657,6 +674,8 @@ impl Detail {
         cfg: &Config,
     ) {
         let _ = cfg;
+        // The message, if the pane shows one, comes first.
+        let message_start = self.rows.len();
         let mut widest = 0;
         let dim = Style::default().fg(theme.dim);
         let fg = Style::default().fg(theme.fg);
@@ -693,6 +712,7 @@ impl Detail {
             self.widths.insert(Scrolls::Message, widest);
             return;
         }
+        let mut message_len = 0;
         if !self.hide_message {
             let mut msg_lines = c.message.trim_end().lines();
             let subject = msg_lines.next().unwrap_or("").to_string();
@@ -700,6 +720,7 @@ impl Detail {
                 Line::from(Span::styled(subject, fg.add_modifier(Modifier::BOLD))),
                 None,
             );
+            message_len = 1;
             let body: Vec<String> = msg_lines.map(str::to_string).collect();
             let body_start = body
                 .iter()
@@ -710,6 +731,7 @@ impl Detail {
                 for l in &body[body_start..] {
                     push(Line::from(Span::styled(l.clone(), fg)), None);
                 }
+                message_len += 1 + body.len() - body_start;
             }
             push(Line::default(), None);
         }
@@ -769,6 +791,7 @@ impl Detail {
         push(changes_line(c, theme), None);
         push(Line::default(), None);
         self.widths.insert(Scrolls::Message, widest);
+        self.message_rows = message_start..message_start + message_len;
     }
 
     fn build_files(&mut self, sec: Section, files: &[Arc<FileDiff>], split: bool, cfg: &Config) {
@@ -1050,6 +1073,23 @@ impl Detail {
         })
     }
 
+    /// Whether the cursor is on a commit message: the message box of the
+    /// working directory, or a commit's message.
+    pub fn on_message(&self) -> bool {
+        self.rows.get(self.cursor) == Some(&Row::MessageBox)
+            || self.message_rows.contains(&self.cursor)
+    }
+
+    /// The row to put the cursor on to select the message that row `i` is
+    /// part of, or `i` if it isn't part of one.
+    pub fn message_stop(&self, i: usize) -> usize {
+        if self.message_rows.contains(&i) {
+            self.message_rows.start
+        } else {
+            i
+        }
+    }
+
     /// The level the cursor is at, which follows from the kind of row it
     /// is on. Rows that aren't stops at any level, such as blank ones,
     /// count as the file level.
@@ -1068,7 +1108,7 @@ impl Detail {
             // The subject line, and the lines that do something on Enter.
             Row::Meta(m) => (*m == 0 || self.meta.get(*m).is_some_and(|m| m.click.is_some()))
                 .then_some(Depth::Files),
-            Row::Section(_) | Row::File { .. } => Some(Depth::Files),
+            Row::MessageBox | Row::Section(_) | Row::File { .. } => Some(Depth::Files),
             Row::Hunk { .. } | Row::Notice { .. } => Some(Depth::Hunks),
             Row::Line { .. } | Row::Split { .. } | Row::Extra { .. } => Some(Depth::Lines),
             Row::Blank | Row::Empty(_) | Row::HunkEnd { .. } => None,
@@ -1237,6 +1277,7 @@ fn row_key(
 ) -> RowKey {
     let path = |sec: Section, file: usize| path_at(paths, sec, file);
     match rows.get(i) {
+        Some(Row::MessageBox) => RowKey::MessageBox,
         Some(Row::Meta(m)) => RowKey::Meta(*m),
         Some(Row::Section(s)) => RowKey::Section(*s),
         Some(Row::File { sec, file }) => RowKey::File(*sec, path(*sec, *file)),
@@ -1818,7 +1859,7 @@ mod tests {
                     ends.push((sec, file, hunk));
                     hunk_now = None;
                 }
-                Row::Meta(_) | Row::Blank | Row::Empty(_) => {
+                Row::MessageBox | Row::Meta(_) | Row::Blank | Row::Empty(_) => {
                     (file_now, hunk_now) = (None, None);
                 }
                 // These tests don't move the edges of hunks.

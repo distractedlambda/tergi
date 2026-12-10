@@ -131,6 +131,12 @@ impl TextArea {
         self.scroll_col = 0;
     }
 
+    /// Put the cursor at the end of the text.
+    pub fn move_to_end(&mut self) {
+        self.row = self.lines.len() - 1;
+        self.col = self.line_len();
+    }
+
     /// Empty the box and start it over, in insert mode with nothing to
     /// undo.
     pub fn clear(&mut self) {

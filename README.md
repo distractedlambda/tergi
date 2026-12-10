@@ -117,11 +117,11 @@ for any command by name.
 ### The detail pane
 
 The detail pane has three levels. At first, `j` and `k` move between
-files, and the commit's details at the top. `l` or Enter goes into the
-selected file's hunks, where `j` and `k` move from hunk to hunk, on into
-the next file. Another `l` or Enter goes into the hunk's lines, where
-`j` and `k` go on into the next hunk too, unless you are selecting
-lines. `h` or Esc goes back out one level, and `h` from the files goes
+files, and the commit message and details at the top. `l` or Enter goes
+into the selected file's hunks, where `j` and `k` move from hunk to
+hunk, on into the next file. Another `l` or Enter goes into the hunk's
+lines, where `j` and `k` go on into the next hunk too, unless you are
+selecting lines. `h` or Esc goes back out one level, and `h` from the files goes
 back to the history.
 
 | Key | What it does |
@@ -135,6 +135,17 @@ back to the history.
 | Ctrl+J / Ctrl+K | Move the hunk's bottom edge down or up |
 | `.=` | Put the file's hunks back the way git shows them |
 | Enter | On a parent commit, jump to it. On a large diff, show it. |
+
+The commit message is selected as a whole, from the keys or by clicking
+any of its lines. In the working directory, `k` from the first section,
+or `g`, selects the message box, and Esc in the box goes back out to it. A
+click in the box still starts editing it.
+
+| Key | What it does |
+| --- | --- |
+| `.y` | Copy the message's first line |
+| `.Y` | Copy the whole message |
+| `.a` / `.i` | Edit the message, with the cursor at its end or its start. On a commit, this rewords it. |
 
 Moving the edges of a hunk shows the unchanged lines around it, or
 hides its context lines. This only changes what you see. When two
