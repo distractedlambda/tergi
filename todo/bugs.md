@@ -117,3 +117,14 @@ are `#not`, a line feed, `$()#(é]case ,-x`, a line feed, and
 `()#b[<time -command [\x0breturnfor &&-x\cA{{a,b}(|'--\cA' in `
 (where `\x0b` is a vertical tab). Smaller texts with an unclosed `(`
 don't show it, so the cause isn't known yet.
+
+## `folds_are_saved_for_each_commit_and_section` timed out once
+
+In one run of `cargo test --test integration ui::`, right after a
+build, `folds_are_saved_for_each_commit_and_section` in `tests/ui.rs`
+timed out waiting for "c.txt to be untracked and folded". It unstages
+the newly added, folded `c.txt` and expects `After::MoveFolds` to fold
+it in the untracked section. About ten runs since then passed, so it
+looks like a race. One guess is a working directory load that started
+before the unstage finished, which dropped the fold that `MoveFolds`
+moved (see "Folding" in `design/diffs.md`). The cause is unknown.
