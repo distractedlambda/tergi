@@ -2630,8 +2630,12 @@ impl App {
                 app.message_before_amend = None;
                 app.message.set_text(&message);
                 app.editing = Some(editing);
-                app.select_workdir();
-                app.focus = Focus::Message;
+                // A split that started while git ran keeps the detail
+                // pane and the focus.
+                if app.split.is_none() {
+                    app.select_workdir();
+                    app.focus = Focus::Message;
+                }
             })));
             Ok("Change what you like, then commit it (Ctrl+Enter)".to_string())
         });
