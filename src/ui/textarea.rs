@@ -427,8 +427,9 @@ impl TextArea {
 
     /// Draw a line down the column just past the text width, as Vim's
     /// `colorcolumn=+1` marks it, where it isn't scrolled out of sight.
-    /// It goes only in cells that are blank, so it never hides the text,
-    /// and it leaves their background, which may show the selection.
+    /// It leaves out the rows of lines that reach past it, where it would
+    /// look like a character between their words, and it leaves the
+    /// background of its cells, which may show the selection.
     fn draw_guide(&self, buf: &mut Buffer, area: Rect, guide: Style) {
         let Some(tw) = self.text_width.filter(|&tw| tw > 0) else {
             return;
@@ -437,8 +438,15 @@ impl TextArea {
             return;
         }
         let x = area.x + (tw - self.scroll_col) as u16;
-        for y in area.top()..area.bottom() {
+        for (i, y) in (area.top()..area.bottom()).enumerate() {
+            let long = self
+                .lines
+                .get(self.scroll_row + i)
+                .is_some_and(|l| text::width(l, TAB) > tw);
             let cell = &mut buf[(x, y)];
+            if long {
+                continue;
+            }
             if cell.symbol() == " " {
                 cell.set_symbol("│").set_style(guide);
             }
@@ -706,12 +714,14 @@ mod tests {
         // No text width, no guide.
         let (rows, _) = drawn_with_guide(&mut t, 8, 3);
         assert_eq!(rows, ["abcdef  ", "ab  c   ", "        "]);
-        // The column after the width, in blank cells only, which a tab
-        // leaves too.
+        // The column after the width, on rows whose lines end before it.
         t.text_width = Some(3);
         let (rows, marks) = drawn_with_guide(&mut t, 8, 3);
-        assert_eq!(rows, ["abcdef  ", "ab │c   ", "   │    "]);
-        assert_eq!(marks, ["........", "...|....", "...|...."]);
+        assert_eq!(rows, ["abcdef  ", "ab  c   ", "   │    "]);
+        assert_eq!(marks, ["........", "........", "...|...."]);
+        t.text_width = Some(5);
+        let (rows, _) = drawn_with_guide(&mut t, 8, 3);
+        assert_eq!(rows, ["abcdef  ", "ab  c│  ", "     │  "]);
         // Past the right edge it isn't drawn.
         t.text_width = Some(8);
         let (rows, _) = drawn_with_guide(&mut t, 8, 3);
@@ -735,14 +745,14 @@ mod tests {
 
     #[test]
     fn the_guide_leaves_the_selection_showing() {
-        let mut t = TextArea::with_text(true, "a  b");
+        let mut t = TextArea::with_text(true, "a");
         let mut reg = Register::default();
         t.text_width = Some(1);
         t.set_vim_mode(Mode::Normal);
         t.handle_key_with(key(KeyCode::Char('V')), Some(&mut reg));
         let (rows, marks) = drawn_with_guide(&mut t, 6, 1);
-        assert_eq!(rows, ["a│ b  "]);
-        assert_eq!(marks, ["#+###."]);
+        assert_eq!(rows, ["a│    "]);
+        assert_eq!(marks, ["#+...."]);
     }
 
     /// A simpler text area for comparison: the text is one string, with

@@ -218,10 +218,11 @@ message box, the editor for rewording, squashing and splitting, and
 the planner's message dialog, which are all the boxes with more than
 one line. `apply_config` updates the boxes that are open when the
 setting changes. `TextArea::render` draws the guide after the text and
-relative to the sideways scroll, and only in cells that are still
-blank, so it never covers a character, and it keeps their background,
-so the visual selection still shows through. The terminal cursor is
-drawn on top of it.
+relative to the sideways scroll. It leaves out the rows of lines that
+reach past it: there it would be a `│` between two words, which looks
+like one more character, and the long line shows that it's long by
+itself. It keeps the background of its cells, so the visual selection
+still shows through. The terminal cursor is drawn on top of it.
 
 ## Confirming
 
