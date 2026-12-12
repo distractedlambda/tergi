@@ -43,8 +43,9 @@ pub struct Config {
     /// commit message, take vim's keys.
     pub vim_keys: bool,
     /// How wide lines of commit messages should be, as Vim's
-    /// 'textwidth'. The message boxes draw a guide past it. 0 means no
-    /// guide.
+    /// 'textwidth'. The message boxes draw a guide past it, and vim's
+    /// `gq` wraps lines to it. 0 means no guide, and `gq` then wraps at
+    /// 79, as in Vim.
     pub text_width: usize,
 }
 

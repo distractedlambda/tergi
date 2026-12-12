@@ -1,9 +1,10 @@
 -- Runs keys in Neovim for tests/vim_props.rs.
 --
 -- The case comes on stdin: a line with the cursor's row and byte column,
--- a line with the keys in Neovim's notation, a line with the type of the
--- unnamed register (v or V) and one with its text, then the lines of the
--- text. The keys, the register and the lines are in hex, so that any
+-- a line with the keys in Neovim's notation, in batches that it runs one
+-- after the other, separated by commas, a line with the type of the
+-- unnamed register (v or V) and one with its text, a line with the text
+-- width (0 for none), then the lines of the text. The keys, the register and the lines are in hex, so that any
 -- bytes get through. The
 -- result is printed after a line "RESULT", because Neovim prints its own
 -- messages too: the cursor and mode, the unnamed register's type and
@@ -19,11 +20,12 @@ end
 
 local fields = vim.split(io.read('*a'), '\n', { plain = true })
 local row, col = fields[1]:match('^(%d+) (%d+)$')
-local keys = unhex(fields[2])
+local batches = vim.split(fields[2], ',', { plain = true })
 local regtype = fields[3]
 local reg = unhex(fields[4])
+local textwidth = tonumber(fields[5])
 local lines = {}
-for i = 5, #fields - 1 do
+for i = 6, #fields - 1 do
   lines[#lines + 1] = unhex(fields[i])
 end
 
@@ -43,6 +45,24 @@ vim.o.formatoptions = ''
 vim.wo.list = true
 vim.wo.listchars = 'tab:  '
 
+-- With a text width, `gq` and `gw` format as the text box does, with the
+-- settings of Neovim's gitcommit ftplugin: 'formatoptions' and
+-- 'formatlistpat' as it sets them, and 'nojoinspaces'. The box also
+-- indents the lines that formatting makes, with spaces, so 'autoindent'
+-- and 'expandtab' are on. These would change what typing does, so the
+-- cases with a text width type nothing. 'comments' is empty because the
+-- box doesn't know about comment leaders: in insert mode, which
+-- formatting uses, Neovim looks for them before a list item.
+if textwidth > 0 then
+  vim.o.textwidth = textwidth
+  vim.o.formatoptions = 'tjln'
+  vim.o.formatlistpat = [[^\s*\d\+[\]:.)}]\s\+\|^\s*[-*+]\s\+]]
+  vim.o.joinspaces = false
+  vim.o.autoindent = true
+  vim.o.expandtab = true
+  vim.o.comments = ''
+end
+
 -- Without undo levels, setting the text leaves nothing to undo.
 vim.o.undolevels = -1
 vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
@@ -54,7 +74,16 @@ vim.api.nvim_win_set_cursor(0, { tonumber(row) + 1, tonumber(col) })
 vim.fn.setreg('"', reg, regtype)
 -- `t` makes the keys count as typed, so that undo steps end where they
 -- would for a person typing them.
-vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'xt', false)
+for _, b in ipairs(batches) do
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(unhex(b), true, false, true), 'xt', false)
+  -- Formatting can leave a stale display column for the cursor in
+  -- Neovim's cache, which the next command that wants the column, such
+  -- as `j`, then takes, even when typed by hand. 'list' makes that more
+  -- likely. Putting the cursor where it is with winrestview() clears the
+  -- cache, without touching the column that `j` and `k` aim for.
+  local cur = vim.api.nvim_win_get_cursor(0)
+  vim.fn.winrestview({ lnum = cur[1], col = cur[2] })
+end
 
 local cur = vim.api.nvim_win_get_cursor(0)
 local out = {

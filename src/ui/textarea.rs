@@ -38,7 +38,7 @@ pub struct TextArea {
     pub placeholder: String,
     /// The width that lines should stay within, as Vim's 'textwidth', in
     /// the boxes that edit commit messages. They draw a guide in the
-    /// first column past it.
+    /// first column past it, and vim's `gq` breaks lines to fit.
     pub text_width: Option<usize>,
     /// The mode, the command being typed and the undo history, for vim
     /// keys.

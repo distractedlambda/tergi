@@ -205,7 +205,7 @@ squash and split editors and the planner's message dialog, draw a faint
 line in the 73rd column, so you can see where to break lines, as Vim's
 `colorcolumn=+1` does with `textwidth=72`. Set `text_width` in the
 config file to move it, or to 0 to hide it. tergi doesn't break lines
-for you.
+for you while you type, but vim's `gq` does on request (see below).
 
 ### Vim keys in text boxes
 
@@ -226,13 +226,17 @@ normal mode, which has:
   `yy`, and the text objects `iw` `aw` `iW` `aW`;
 - `x` `X` `D` `C` `s` `S` `Y` `p` `P` `J` `~` `r`, counts, `u` and
   Ctrl+R;
+- `gq` with any motion, `gqq` and `gqgq`, which break lines to fit the
+  text width and join the lines of each paragraph, and `gw`, which does
+  the same but leaves the cursor where it was;
 - `i` `a` `I` `A` `o` `O` to go back to insert mode;
 - `v` and `V` to select characters or whole lines.
 
 In visual mode, the motions and `iw` `aw` `iW` `aW` move one end of the
 selection, and `o` goes to the other end. `d` `x` `c` `s` `y` `J` `~`
 `u` `U` `r` `p` `P` work on the selection, and `X` `D` `C` `S` `R` `Y`
-on its whole lines. `I` and `A` insert before or after it. `v` and `V`
+on its whole lines. `gq` and `gw` format its lines. `I` and `A` insert
+before or after it. `v` and `V`
 switch between the two kinds of selection, the same key again leaves
 visual mode, and so does Esc.
 
@@ -249,6 +253,13 @@ no `.` to repeat, no named registers, no search and no counts before
 `i`, `a`, `o` or `v`. The
 keys follow Neovim's defaults where Vim's differ, so `Y` yanks to the
 end of the line, and `G` and `dd` keep the cursor's column.
+
+`gq` formats as Neovim does in a git commit message: paragraphs end at
+blank lines, and a list item, a line that starts with `-`, `*` or `+`
+or a number and `.`, `)`, `:`, `]` or `}`, followed by a space, starts
+a paragraph of its own. The item's other lines are indented to line up
+with its text, and an indented paragraph keeps its indent. Without a
+text width, `gq` breaks lines at 79 columns, as Vim does.
 
 ### On a commit in the history
 

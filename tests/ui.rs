@@ -3505,8 +3505,8 @@ fn palette_commands_change_and_save_settings() {
     ui.key(KeyCode::Enter);
     assert_eq!(ui.app.cfg.tab_width, 2);
 
-    // The width of commit messages goes to the message box, which draws
-    // the guide with it.
+    // The width of commit messages goes to the message box, which `gq`
+    // and the guide use.
     assert_eq!(ui.app.message.text_width, Some(72));
     ui.palette("message width");
     ui.key(KeyCode::Backspace);

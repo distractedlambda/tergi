@@ -153,6 +153,33 @@ cell where it takes a line break, from `vim::selected`. A paste or
 `set_text` leaves visual mode first, so the selection is always on the
 text.
 
+`gq` and `gw` format lines, as Vim's `op_format`, `format_lines` and
+`internal_format` do, with the settings that Neovim's gitcommit
+ftplugin gives: 'textwidth' is the box's `TextArea::text_width`, or 79
+without one, as Vim's `comp_textwidth` makes it for `gq`.
+'formatoptions' comes to `tjln`, so there's no formatting of comments,
+and 'formatlistpat' is gitcommit's `^\s*\d\+[\]:.)}]\s\+\|^\s*[-*+]\s\+`,
+which `number_indent` matches by hand. 'joinspaces' is off. Formatting
+also acts as if 'autoindent' and 'expandtab' were on, though typing
+doesn't indent, so an indented paragraph keeps its indent and the
+indents it makes are spaces. Each paragraph, which ends at a blank
+line or before a list item, is joined into one line, which is then
+broken at the last blanks that fit. The first line after the break of
+a list item lines up with the item's text, and the others follow the
+line before them. The code keeps Vim's odd corners: a paragraph that
+grows past three times the width is formatted before the rest is
+joined, `gqq` formats one line without joining it to the next, and a
+word too long to fit breaks at the first blanks after it. `gq` leaves
+the cursor on the first non-blank of the last line it formatted. `gw`
+follows the cursor's position through each break and join, as Vim's
+`mark_col_adjust` moves its `saved_cursor`, and puts it back there.
+Undo puts the cursor back where `gq` was typed, if that is among the
+lines it worked on, which Vim saves for undo even where nothing
+changed. `Change::range` records them for `place_in_range`, which
+follows `u_undoredo` more closely than the guess that other changes
+need. Comment leaders aren't recognized, since the box doesn't know
+git's comment character.
+
 One thing is on purpose not as in Vim. Vim's normal mode puts the
 cursor on the last column of a tab, and caches that column in a way
 that later commands can see stale. The text box draws the cursor on the
@@ -170,6 +197,16 @@ explain the keys the test leaves out because Neovim's answer depends
 on things a person typing wouldn't see, such as Home and `|`, and `A`
 in visual mode. Unit
 tests in `vim.rs` cover those, and the keys that leave the box.
+
+`gq` and `gw` get cases of their own, with longer lines of words,
+indents, list markers and blank lines, and a text width from 5 to 30,
+so that lines break often. For them the Lua script sets gitcommit's
+'formatoptions' and 'formatlistpat', and 'autoindent' and
+'expandtab', which would change what typing does, so these cases type
+nothing. Neovim gets their commands one at a time, as a person types
+them, and the script calls `winrestview()` between them. Formatting
+can leave a stale column in Neovim's cursor cache, which the next `j`
+or `gg` would use, and that clears it.
 
 ## The guide in message boxes
 

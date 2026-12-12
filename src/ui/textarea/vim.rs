@@ -86,14 +86,33 @@ enum Op {
     Delete,
     Change,
     Yank,
+    /// `gq`, or `gw` with `keep`, which keeps the cursor where it was.
+    Format {
+        keep: bool,
+    },
 }
 
 impl Op {
-    fn key(self) -> char {
+    fn keys(self) -> &'static str {
         match self {
-            Op::Delete => 'd',
-            Op::Change => 'c',
-            Op::Yank => 'y',
+            Op::Delete => "d",
+            Op::Change => "c",
+            Op::Yank => "y",
+            Op::Format { keep: false } => "gq",
+            Op::Format { keep: true } => "gw",
+        }
+    }
+
+    /// The key that, typed after the operator, makes it work on lines,
+    /// as `dd` and `gqq` do. `gw` has none, because `gww` is `gw` with
+    /// the motion `w`.
+    fn double(self) -> Option<char> {
+        match self {
+            Op::Delete => Some('d'),
+            Op::Change => Some('c'),
+            Op::Yank => Some('y'),
+            Op::Format { keep: false } => Some('q'),
+            Op::Format { keep: true } => None,
         }
     }
 }
@@ -131,6 +150,12 @@ struct Change {
     cursor: Pos,
     /// Whether the text was `emptied`, as Vim's `UH_EMPTYBUF`.
     emptied: bool,
+    /// The lines that Vim saved for undo, if the change knows them: the
+    /// first, and how many come after the last, which is the same on
+    /// both sides. Formatting saves all the lines it works on, even those
+    /// it leaves alone, and undo puts the cursor back if it was among
+    /// them. Otherwise undo goes by the lines that changed.
+    range: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -140,6 +165,10 @@ pub(super) struct State {
     count: usize,
     /// The operator waiting for a motion, with the count typed before it.
     op: Option<(Op, usize)>,
+    /// Where the cursor was when `gq` or `gw` was typed, as Vim's
+    /// `oap->cursor_start`. Undo goes back there, and `gw` keeps the
+    /// cursor on the same text.
+    format_start: Pos,
     pending: Pending,
     last_find: Option<Find>,
     /// The display column that `j` and `k` aim for, as Vim's
@@ -198,7 +227,7 @@ impl State {
             if n > 0 {
                 keys.push_str(&n.to_string());
             }
-            keys.push(op.key());
+            keys.push_str(op.keys());
         }
         if self.count > 0 {
             keys.push_str(&self.count.to_string());
@@ -402,6 +431,79 @@ fn class(g: &str, big: bool) -> u32 {
 
 fn is_blank(g: &str) -> bool {
     g == " " || g == "\t"
+}
+
+/// The length of the blanks a line starts with, as Vim's `skipwhite`
+/// finds them.
+fn blanks(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// Vim's `ascii_isspace`.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
+/// Vim's `get_number_indent` with gitcommit's 'formatlistpat',
+/// `^\s*\d\+[\]:.)}]\s\+\|^\s*[-*+]\s\+`: if the line starts a list
+/// item, such as `1. ` or `- `, the display column where the item's text
+/// starts.
+fn number_indent(line: &str) -> Option<usize> {
+    let b = line.as_bytes();
+    let blank = |i: usize| b.get(i).is_some_and(|&c| c == b' ' || c == b'\t');
+    let skip_blanks = |mut i: usize| {
+        while blank(i) {
+            i += 1;
+        }
+        i
+    };
+    let start = skip_blanks(0);
+    let mut i = start;
+    while b.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    // Just after the number and its punctuation, or the bullet.
+    let after = if i > start && b.get(i).is_some_and(|c| b"]:.)}".contains(c)) {
+        i + 1
+    } else if i == start && b.get(start).is_some_and(|c| b"-*+".contains(c)) {
+        start + 1
+    } else {
+        return None;
+    };
+    if !blank(after) {
+        return None;
+    }
+    let end = skip_blanks(after);
+    // A list marker with no text after it is no item.
+    (end < b.len()).then(|| width(&line[..end], TAB))
+}
+
+/// Vim's `mark_col_adjust` for the one position that formatting keeps
+/// track of, the cursor of `gw`: if it is on line `row` at or after
+/// `mincol`, move it down `rows` lines and right `cols` columns, but not
+/// before the start of the line. A position in the `spaces_removed`
+/// blanks at the start of the line goes to where they were.
+fn col_adjust(
+    saved: &mut Option<Pos>,
+    row: usize,
+    mincol: usize,
+    rows: isize,
+    cols: isize,
+    spaces_removed: isize,
+) {
+    let Some(p) = saved else { return };
+    if p.row != row || p.col < mincol {
+        return;
+    }
+    p.row = p.row.saturating_add_signed(rows);
+    let col = p.col as isize;
+    p.col = if cols < 0 && col <= -cols {
+        0
+    } else if col < spaces_removed {
+        (cols + spaces_removed) as usize
+    } else {
+        (col + cols) as usize
+    };
 }
 
 /// The character a key types, if it has no modifiers but Shift.
@@ -672,6 +774,7 @@ impl Ed<'_> {
                     col: self.t.col,
                 },
                 emptied: v.emptied,
+                range: None,
             });
             v.open = true;
             v.keep = v.mode == Mode::Normal;
@@ -707,8 +810,9 @@ impl Ed<'_> {
                 lines: old,
                 cursor: c.cursor,
                 emptied: std::mem::replace(&mut self.t.vim.emptied, c.emptied),
+                range: c.range,
             };
-            self.place_after_undo(&other.lines, c.cursor);
+            self.place_after_undo(&other.lines, c.cursor, c.range);
             let v = &mut self.t.vim;
             if redo {
                 v.undo.push(other);
@@ -721,7 +825,10 @@ impl Ed<'_> {
     /// Put the cursor where Vim's `u_undoredo` does: back where the change
     /// started if that is in or next to the lines that changed, and on the
     /// first changed line otherwise.
-    fn place_after_undo(&mut self, old: &[String], cursor: Pos) {
+    fn place_after_undo(&mut self, old: &[String], cursor: Pos, range: Option<(usize, usize)>) {
+        if let Some((top, after)) = range {
+            return self.place_in_range(old, cursor, top, after);
+        }
         let new = &self.t.lines;
         let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         let same_end = |from: usize| {
@@ -747,6 +854,40 @@ impl Ed<'_> {
             self.t.row = self.last_row();
             self.t.col = 0;
         } else if self.t.row == cursor.row {
+            self.t.col = cursor.col;
+        } else {
+            self.beginline(false, true);
+        }
+        self.check_cursor();
+    }
+
+    /// `u_undoredo` for a change whose saved lines are known: from `top`
+    /// to `after` lines before the end. The cursor goes back where the
+    /// change started if that is in or next to them, and otherwise to the
+    /// first line that changed.
+    fn place_in_range(&mut self, old: &[String], cursor: Pos, top: usize, after: usize) {
+        let new = &self.t.lines;
+        let new_size = new.len() - top - after;
+        let old_size = old.len() - top - after;
+        // Vim numbers its lines from 1 and saves the line before them, so
+        // its `top` is ours.
+        let mut row = if cursor.row + 1 >= top && cursor.row <= top + new_size {
+            cursor.row
+        } else {
+            let same = (0..new_size.min(old_size))
+                .take_while(|&i| new[top + i] == old[top + i])
+                .count();
+            if same < new_size { top + same } else { top }
+        };
+        // Off by one line, as after `o`, it goes back too.
+        if cursor.row + 1 == row && row > 0 {
+            row -= 1;
+        }
+        self.t.row = row;
+        if row > self.last_row() {
+            self.t.row = self.last_row();
+            self.t.col = 0;
+        } else if row == cursor.row {
             self.t.col = cursor.col;
         } else {
             self.beginline(false, true);
@@ -961,7 +1102,7 @@ impl Ed<'_> {
         }
         if let Some((op, _)) = self.t.vim.op {
             match ch {
-                Some(c) if c == op.key() => self.run_motion(Motion::Lines),
+                Some(c) if Some(c) == op.double() => self.run_motion(Motion::Lines),
                 Some('i') => self.t.vim.pending = Pending::Object { inner: true },
                 Some('a') => self.t.vim.pending = Pending::Object { inner: false },
                 _ => self.t.vim.clear_command(),
@@ -1082,13 +1223,11 @@ impl Ed<'_> {
         };
         match pending {
             Pending::None => {}
-            Pending::G => {
-                if c == 'g' {
-                    self.run_motion(Motion::Goto { last: false });
-                } else {
-                    self.t.vim.clear_command();
-                }
-            }
+            Pending::G => match c {
+                'g' => self.run_motion(Motion::Goto { last: false }),
+                'q' | 'w' => self.format_key(c == 'w'),
+                _ => self.t.vim.clear_command(),
+            },
             Pending::Z => match c {
                 'Z' => return Outcome::Submit,
                 'Q' => return Outcome::Cancel,
@@ -1812,6 +1951,7 @@ impl Ed<'_> {
     ) {
         let empty = self.region_empty(op, start, end, &oap);
         match op {
+            Op::Format { keep } => self.op_format(start.row, end.row, end_adjusted, keep),
             Op::Yank => {
                 if oap.linewise {
                     self.yank_lines(start.row, end.row);
@@ -1965,6 +2105,319 @@ impl Ed<'_> {
             self.oneleft();
         }
         self.set_curswant();
+    }
+
+    // Formatting, for `gq` and `gw`. It follows Vim's `op_format`,
+    // `format_lines` and `internal_format` with the settings of Neovim's
+    // gitcommit ftplugin: 'textwidth' is the box's text width,
+    // 'formatoptions' is `tjln`, 'formatlistpat' is gitcommit's,
+    // 'nojoinspaces', and 'autoindent' and 'expandtab' are on.
+
+    /// `gq` and `gw`, as Vim's `nv_g_cmd` and `nv_operator`: start the
+    /// operator, or work on lines if it is the same one again, as `gqgq`.
+    /// In visual mode, format the selected lines.
+    fn format_key(&mut self, keep: bool) {
+        let op = Op::Format { keep };
+        self.t.vim.format_start = self.pos();
+        if self.visual() {
+            let (start, end, _) = self.visual_region(false, true);
+            self.op_format(start.row, end.row, false, keep);
+            self.t.vim.clear_command();
+            return;
+        }
+        match self.t.vim.op {
+            Some((o, _)) if o == op => self.run_motion(Motion::Lines),
+            Some(_) => self.t.vim.clear_command(),
+            None => {
+                let count0 = std::mem::take(&mut self.t.vim.count);
+                self.t.vim.op = Some((op, count0));
+            }
+        }
+    }
+
+    /// Vim's `comp_textwidth` for `gq`: the box's text width, or 79
+    /// without one.
+    fn textwidth(&self) -> usize {
+        match self.t.text_width {
+            Some(w) if w > 0 => w,
+            _ => 79,
+        }
+    }
+
+    /// Vim's `op_format`: format the lines from `start` to `end`. `gq`
+    /// leaves the cursor on the first non-blank of the last line it
+    /// formatted, and `gw` (`keep`) leaves it on the same text as before.
+    fn op_format(&mut self, start: usize, end: usize, end_adjusted: bool, keep: bool) {
+        let cursor_start = self.t.vim.format_start;
+        // Undo puts the cursor back where the command was typed, and Vim
+        // saves all the lines for it.
+        self.set(cursor_start);
+        self.begin_change();
+        let after = self.last_row() - end;
+        if let Some(c) = self.t.vim.undo.last_mut() {
+            c.range = Some((start, after));
+        }
+        let mut saved = keep.then_some(cursor_start);
+        self.t.row = start;
+        self.t.col = 0;
+        self.format_lines(end - start + 1, &mut saved);
+        // After a motion that stopped short of a line, as `gq}` does,
+        // go on to that line.
+        if end_adjusted && self.t.row < self.last_row() {
+            self.t.row += 1;
+        }
+        self.beginline(true, false);
+        if let Some(p) = saved {
+            self.set(p);
+            self.check_cursor();
+        }
+    }
+
+    /// Vim's `fmt_check_par`: whether a line is not part of a paragraph,
+    /// because it is blank, or starts with a form feed, as Vim's
+    /// `startPS` sees it with 'paragraphs' and 'sections' empty.
+    fn fmt_check_par(&self, row: usize) -> bool {
+        let line = &self.t.lines[row];
+        line.len() == blanks(line) || line.starts_with('\x0c')
+    }
+
+    /// Vim's `format_lines` for `count` lines from the cursor's. Each
+    /// paragraph is joined into one line, which `internal_format` breaks
+    /// again. A list item, which gitcommit's 'formatlistpat' finds,
+    /// starts a new paragraph, and its other lines line up with its text.
+    fn format_lines(&mut self, count: usize, saved: &mut Option<Pos>) {
+        let tw = self.textwidth();
+        // A line that grows longer than this is formatted before more is
+        // joined to it.
+        let max_len = tw * 3;
+        let first_line = self.t.row;
+        let mut is_not_par = first_line == 0 || self.fmt_check_par(first_line - 1);
+        let mut next_is_not_par = self.fmt_check_par(first_line);
+        let mut is_end_par = is_not_par || next_is_not_par;
+        let mut prev_is_end_par = false;
+        let mut next_is_start_par = false;
+        let mut advance = true;
+        let mut second_indent = None;
+        let mut first_par_line = true;
+        let mut need_set_indent = true;
+        let mut force_format = false;
+        for left in (1..=count).rev() {
+            if advance {
+                if left != count {
+                    self.t.row += 1;
+                }
+                prev_is_end_par = is_end_par;
+                is_not_par = next_is_not_par;
+            }
+            let row = self.t.row;
+            let last = self.last_row();
+            if left == 1 || row == last {
+                next_is_not_par = true;
+            } else {
+                next_is_not_par = self.fmt_check_par(row + 1);
+                next_is_start_par = number_indent(&self.t.lines[row + 1]).is_some_and(|n| n > 0);
+            }
+            advance = true;
+            is_end_par = is_not_par || next_is_not_par || next_is_start_par;
+            if is_not_par {
+                continue;
+            }
+            // The first line of a list item sets the indent of its other
+            // lines.
+            if first_par_line && prev_is_end_par && row < last {
+                second_indent = number_indent(&self.t.lines[row]);
+            }
+            if is_end_par || force_format {
+                if need_set_indent {
+                    let indent = width(&self.t.lines[row][..blanks(&self.t.lines[row])], TAB);
+                    self.fmt_set_indent(row, indent, saved);
+                }
+                // Format from the last character that isn't a space.
+                let line = &self.t.lines[row];
+                let mut col = prev_grapheme(line, line.len());
+                while col > 0 && line[col..].starts_with(is_space) {
+                    col = prev_grapheme(line, col);
+                }
+                self.t.col = col;
+                self.internal_format(tw, second_indent, saved);
+                second_indent = None;
+                need_set_indent = is_end_par;
+                if is_end_par {
+                    first_par_line = true;
+                }
+                force_format = false;
+            }
+            if !is_end_par {
+                // Join the next line to this one.
+                advance = false;
+                let row = self.t.row;
+                if second_indent.is_some_and(|n| n > 0) {
+                    let n = blanks(&self.t.lines[row + 1]);
+                    if n > 0 {
+                        self.t.lines[row + 1].drain(..n);
+                        col_adjust(saved, row + 1, 0, 0, -(n as isize), 0);
+                    }
+                }
+                self.fmt_join(row, saved);
+                first_par_line = false;
+                force_format = self.t.lines[row].len() > max_len;
+            }
+        }
+    }
+
+    /// Vim's `internal_format`: break the cursor's line at blanks until
+    /// the text up to the cursor fits in `tw` columns. The cursor stays
+    /// on the same character, which ends up on the last line. The first
+    /// new line is indented by `second_indent`, or by the indent a list
+    /// item's text has, and the others as the line before them.
+    fn internal_format(
+        &mut self,
+        tw: usize,
+        mut second_indent: Option<usize>,
+        saved: &mut Option<Pos>,
+    ) {
+        let mut first_line = true;
+        loop {
+            let line = &self.t.lines[self.t.row];
+            let virtcol = cells(line, TAB)
+                .find(|c| c.byte >= self.t.col)
+                .map_or_else(|| width(line, TAB), |c| c.col + c.width);
+            if virtcol <= tw {
+                break;
+            }
+            let startcol = self.t.col;
+            if startcol == 0 {
+                break;
+            }
+            // The column where text would reach past the text width.
+            let wantcol = cells(line, TAB)
+                .find(|c| tw < c.col + c.width)
+                .map_or(line.len(), |c| c.byte);
+            // Look back from the cursor for the last blanks that start
+            // within the text width, or failing that the first blanks.
+            let blank = |col: usize| is_blank(&line[col..next_grapheme(line, col)]);
+            let mut col = startcol;
+            let mut foundcol = 0;
+            loop {
+                if blank(col) {
+                    while col > 0 && blank(col) {
+                        col = prev_grapheme(line, col);
+                    }
+                    if col == 0 && blank(col) {
+                        // Only blanks before it, which are the indent.
+                        break;
+                    }
+                    col = next_grapheme(line, col);
+                    foundcol = col;
+                    if col <= wantcol {
+                        break;
+                    }
+                }
+                if col == 0 {
+                    break;
+                }
+                col = prev_grapheme(line, col);
+            }
+            if foundcol == 0 {
+                // No blanks to break at.
+                self.t.col = startcol;
+                break;
+            }
+            let mut text = foundcol;
+            while blank(text) {
+                text = next_grapheme(line, text);
+            }
+            let startcol = startcol.saturating_sub(text);
+            let mut newcol = self.fmt_open_line(foundcol, saved);
+            let row = self.t.row;
+            if first_line {
+                if second_indent.is_none() {
+                    second_indent = number_indent(&self.t.lines[row]);
+                }
+                if let Some(n) = second_indent
+                    && self.fmt_set_indent(row + 1, n, saved)
+                {
+                    newcol = n;
+                }
+                first_line = false;
+            }
+            self.t.row = row + 1;
+            self.t.col = (newcol + startcol).min(self.t.lines[row + 1].len());
+        }
+    }
+
+    /// Vim's `set_indent` with 'expandtab': make the indent of line `row`
+    /// `size` spaces.
+    /// Returns whether that changed anything.
+    fn fmt_set_indent(&mut self, row: usize, size: usize, saved: &mut Option<Pos>) -> bool {
+        let line = &mut self.t.lines[row];
+        let old = blanks(line);
+        if old == size && line[..old].bytes().all(|b| b == b' ') {
+            return false;
+        }
+        line.replace_range(..old, &" ".repeat(size));
+        if let Some(p) = saved
+            && p.row == row
+        {
+            if p.col >= old {
+                p.col = p.col + size - old;
+            } else if p.col >= size {
+                p.col = size;
+            }
+        }
+        true
+    }
+
+    /// Vim's `open_line` as `internal_format` uses it: break the cursor's
+    /// line at `at`, dropping the blanks there, and indent the new line
+    /// as the old one was, as 'autoindent' does. Returns the length of
+    /// that indent.
+    fn fmt_open_line(&mut self, at: usize, saved: &mut Option<Pos>) -> usize {
+        let row = self.t.row;
+        let line = &self.t.lines[row];
+        let indent = width(&line[..blanks(line)], TAB);
+        let mut skip = at;
+        while is_blank(&line[skip..next_grapheme(line, skip)]) {
+            skip = next_grapheme(line, skip);
+        }
+        let new = format!("{}{}", " ".repeat(indent), &line[skip..]);
+        self.t.lines[row].truncate(at);
+        self.t.lines.insert(row + 1, new);
+        if let Some(p) = saved
+            && p.row > row
+        {
+            p.row += 1;
+        }
+        // What came after the break moves to the new line.
+        col_adjust(saved, row, skip, 1, indent as isize - skip as isize, 0);
+        indent
+    }
+
+    /// Vim's `do_join` of line `row` and the next, with 'nojoinspaces',
+    /// as formatting uses it.
+    fn fmt_join(&mut self, row: usize, saved: &mut Option<Pos>) {
+        let next = self.t.lines.remove(row + 1);
+        let removed = blanks(&next);
+        let rest = &next[removed..];
+        let line = &mut self.t.lines[row];
+        let end = line.chars().next_back();
+        let space = !rest.is_empty()
+            && !rest.starts_with(')')
+            && !line.is_empty()
+            && end != Some('\t')
+            && end != Some(' ');
+        let at = line.len() as isize;
+        if space {
+            line.push(' ');
+        }
+        line.push_str(rest);
+        let spaces_removed = removed as isize - isize::from(space);
+        col_adjust(saved, row + 1, 0, -1, at - spaces_removed, spaces_removed);
+        if let Some(p) = saved
+            && p.row > row + 1
+        {
+            p.row -= 1;
+        }
     }
 
     /// Vim's `do_join`, for `J`.
@@ -2618,6 +3071,53 @@ mod tests {
         t.set_text("a");
         assert_eq!(t.vim_mode(), Mode::Normal);
         assert_eq!(selected(&t, 0), None);
+    }
+
+    #[test]
+    fn gq_wraps_paragraphs_at_the_text_width() {
+        let (mut t, mut reg) = normal("one two three\nfour\n\n- five six seven", 0, 2);
+        t.text_width = Some(8);
+        send(&mut t, &mut reg, "gq");
+        assert_eq!(t.vim_status(), "-- NORMAL -- gq");
+        send(&mut t, &mut reg, "G");
+        // A list item's other lines line up with its text.
+        assert_eq!(t.text(), "one two\nthree\nfour\n\n- five\n  six\n  seven");
+        // On the first non-blank of the last line it formatted.
+        assert_eq!(t.cursor(), (6, 2));
+        // The register is left alone.
+        assert!(reg.text().is_empty());
+        // Undo puts the cursor back where `gq` was typed.
+        send(&mut t, &mut reg, "u");
+        assert_eq!(t.text(), "one two three\nfour\n\n- five six seven");
+        assert_eq!(t.cursor(), (0, 2));
+    }
+
+    #[test]
+    fn gw_keeps_the_cursor_on_the_same_text() {
+        let (mut t, mut reg) = normal("aa bb cc dd", 0, 9);
+        t.text_width = Some(5);
+        send(&mut t, &mut reg, "gww");
+        assert_eq!(t.text(), "aa bb\ncc dd");
+        assert_eq!(t.cursor(), (1, 3));
+        // `gwgw` works on the line. The cursor was on the space where the
+        // line broke, so it stays on the first line, at its end.
+        send(&mut t, &mut reg, "ggJgwgw");
+        assert_eq!(t.text(), "aa bb\ncc dd");
+        assert_eq!(t.cursor(), (0, 4));
+        // `gqq` too, which goes to the last line.
+        send(&mut t, &mut reg, "Jgqq");
+        assert_eq!(t.text(), "aa bb\ncc dd");
+        assert_eq!(t.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn gq_without_a_text_width_wraps_at_79_columns() {
+        let words = ["word"; 20].join(" ");
+        let (mut t, mut reg) = normal(&words, 0, 0);
+        send(&mut t, &mut reg, "Vgq");
+        let lines: Vec<String> = t.text().split('\n').map(str::to_string).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), 79);
     }
 
     #[test]

@@ -393,7 +393,17 @@ struct Case {
     /// empty, because `p` from an empty register is an error in Neovim,
     /// which drops the keys after it.
     register: (String, bool),
-    keys: Vec<K>,
+    /// The keys, command by command.
+    commands: Vec<Vec<K>>,
+    /// Whether Neovim gets each command on its own, as when a person
+    /// types them. Otherwise it gets all the keys at once, which lets a
+    /// count that one command leaves over go on to the next. Formatting
+    /// caches a column in a way that a person typing doesn't see, but
+    /// that leaks into the next command when it comes in the same batch.
+    separately: bool,
+    /// The box's text width, which `gq` and `gw` wrap lines to, or 0 for
+    /// none. Cases with one set Neovim's options for formatting.
+    text_width: usize,
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -416,7 +426,178 @@ fn case() -> impl Strategy<Value = Case> {
                 lines,
                 row,
                 register: (reg.to_string(), linewise),
-                keys: commands.concat(),
+                commands,
+                separately: false,
+                text_width: 0,
+            }
+        })
+}
+
+// Formatting with `gq` and `gw` gets cases of its own, with paragraphs of
+// words, list items, indents and blank lines, and a text width small
+// enough that lines break often.
+
+/// A line of text to format: blank, or words after an indent and maybe
+/// a list marker, some of which `formatlistpat` doesn't take.
+fn format_line() -> impl Strategy<Value = String> {
+    let word = prop::sample::select(vec![
+        "a",
+        "to",
+        "the",
+        "word",
+        "quick",
+        "brown",
+        "(paren",
+        "paren)",
+        ")",
+        "end.",
+        "x,",
+        "日本",
+        "été",
+        "longerword",
+        "averyveryverylongword",
+    ]);
+    let sep = prop::sample::select(vec![" ", " ", " ", " ", "  ", "\t"]);
+    let indent = prop::sample::select(vec!["", "", "", "", " ", "  ", "    ", "\t"]);
+    let marker = prop::sample::select(vec![
+        "", "", "", "", "", "- ", "* ", "+  ", "1. ", "12) ", "3:\t", "-", "4.", "2 ", "-x ",
+    ]);
+    let trail = prop::sample::select(vec!["", "", "", " ", "  "]);
+    prop_oneof![
+        1 => prop::sample::select(vec!["", "", " ", "\t"]).prop_map(str::to_string),
+        6 => (
+            indent,
+            marker,
+            prop::collection::vec((word, sep), 1..10),
+            trail
+        )
+            .prop_map(|(indent, marker, words, trail)| {
+                let mut s = format!("{indent}{marker}");
+                for (i, (w, sep)) in words.into_iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(sep);
+                    }
+                    s.push_str(w);
+                }
+                s.push_str(trail);
+                s
+            }),
+    ]
+}
+
+/// `gq` or `gw` with a motion, the same keys again or `q` for lines, or
+/// a text object, and counts.
+fn format_op() -> impl Strategy<Value = Vec<K>> {
+    #[derive(Debug, Clone)]
+    enum Target {
+        Motion(Vec<K>),
+        Again,
+        /// `q`, which only `gq` takes. After `gw` it cancels it.
+        Q,
+        Object(Vec<K>),
+    }
+    let target = prop_oneof![
+        5 => motion().prop_map(Target::Motion),
+        2 => Just(Target::Again),
+        2 => Just(Target::Q),
+        1 => (
+            prop::sample::select(vec!['i', 'a']),
+            prop::sample::select(vec!['w', 'W'])
+        )
+            .prop_map(|(a, b)| Target::Object(vec![K::Ch(a), K::Ch(b)])),
+    ];
+    (count(), any::<bool>(), count(), target).prop_map(|(n, keep, m, target)| {
+        let op = if keep { 'w' } else { 'q' };
+        let mut keys = n;
+        keys.extend([K::Ch('g'), K::Ch(op)]);
+        match target {
+            Target::Motion(t) => {
+                if t != [K::Ch('0')] {
+                    keys.extend(m);
+                }
+                keys.extend(t);
+            }
+            Target::Again => {
+                keys.extend(m);
+                keys.extend([K::Ch('g'), K::Ch(op)]);
+            }
+            Target::Q => {
+                keys.extend(m);
+                keys.push(K::Ch('q'));
+            }
+            Target::Object(t) => {
+                keys.extend(m);
+                keys.extend(t);
+            }
+        }
+        keys
+    })
+}
+
+/// A selection, then `gq` or `gw` on it.
+fn format_visual() -> impl Strategy<Value = Vec<K>> {
+    (
+        any::<bool>(),
+        prop::collection::vec(
+            prop_oneof![5 => counted_motion(), 1 => Just(vec![K::Ch('o')])],
+            0..3,
+        ),
+        any::<bool>(),
+    )
+        .prop_map(|(lines, steps, keep)| {
+            let mut keys = vec![K::Esc, K::Ch(if lines { 'V' } else { 'v' })];
+            keys.extend(steps.concat());
+            keys.extend([K::Ch('g'), K::Ch(if keep { 'w' } else { 'q' })]);
+            keys
+        })
+}
+
+/// Commands for the format cases. Nothing types text, because Neovim's
+/// 'autoindent' and 'expandtab', which formatting needs, would change
+/// what typing does.
+fn format_command() -> impl Strategy<Value = Vec<K>> {
+    let simple = (
+        count(),
+        prop::sample::select(vec![
+            K::Ch('u'),
+            K::CtrlR,
+            K::Ch('J'),
+            K::Ch('x'),
+            K::Ch('p'),
+        ]),
+    )
+        .prop_map(|(mut keys, k)| {
+            keys.push(k);
+            keys
+        });
+    prop_oneof![
+        3 => counted_motion(),
+        6 => format_op(),
+        3 => format_visual(),
+        2 => simple,
+    ]
+}
+
+fn format_case() -> impl Strategy<Value = Case> {
+    (
+        prop::collection::vec(format_line(), 1..8),
+        any::<prop::sample::Index>(),
+        any::<prop::sample::Index>(),
+        5usize..31,
+        prop::collection::vec(format_command(), 1..5),
+    )
+        .prop_map(|(lines, row, grapheme, text_width, commands)| {
+            let row = row.index(lines.len());
+            let n = unicode_segmentation::UnicodeSegmentation::graphemes(lines[row].as_str(), true)
+                .count();
+            Case {
+                grapheme: if n == 0 { 0 } else { grapheme.index(n) },
+                lines,
+                row,
+                register: ("Z".to_string(), false),
+                commands,
+                separately: true,
+                text_width,
             }
         })
 }
@@ -438,10 +619,11 @@ fn start_col(c: &Case) -> usize {
 
 fn run_tergi(c: &Case) -> Result {
     let mut t = TextArea::with_text(true, &c.lines.join("\n"));
+    t.text_width = (c.text_width > 0).then_some(c.text_width);
     t.set_vim_mode(Mode::Normal);
     t.set_cursor(c.row, start_col(c));
     let mut reg = Register::new(&c.register.0, c.register.1);
-    for k in c.keys.iter().chain([&K::Esc]) {
+    for k in c.commands.iter().flatten().chain([&K::Esc]) {
         t.handle_key_with(k.event(), Some(&mut reg));
     }
     let text = t.text();
@@ -455,6 +637,20 @@ fn run_tergi(c: &Case) -> Result {
         cursor: t.cursor(),
         register,
     }
+}
+
+/// The batches of keys that Neovim gets, in its notation, with Esc at the
+/// end of the last.
+fn batches(c: &Case) -> Vec<String> {
+    let mut out: Vec<String> = if c.separately {
+        c.commands.iter().map(|k| keys_text(k)).collect()
+    } else {
+        vec![keys_text(&c.commands.concat())]
+    };
+    if let Some(last) = out.last_mut() {
+        last.push_str("<Esc>");
+    }
+    out
 }
 
 fn hex(s: &str) -> String {
@@ -471,12 +667,17 @@ fn unhex(s: &str) -> String {
 
 fn run_nvim(c: &Case) -> Result {
     let mut input = format!(
-        "{} {}\n{}\n{}\n{}\n",
+        "{} {}\n{}\n{}\n{}\n{}\n",
         c.row,
         start_col(c),
-        hex(&(keys_text(&c.keys) + "<Esc>")),
+        batches(c)
+            .iter()
+            .map(|b| hex(b))
+            .collect::<Vec<_>>()
+            .join(","),
         if c.register.1 { "V" } else { "v" },
         hex(&c.register.0),
+        c.text_width,
     );
     for l in &c.lines {
         input.push_str(&hex(l));
@@ -549,11 +750,12 @@ fn check(c: &Case) -> std::result::Result<(), TestCaseError> {
     prop_assert_eq!(
         &ours,
         &theirs,
-        "keys {} on {:?} with the cursor at {:?} and {:?} in the register",
-        keys_text(&c.keys),
+        "keys {} on {:?} with the cursor at {:?}, {:?} in the register and text width {}",
+        batches(c).join(""),
         c.lines,
         (c.row, start_col(c)),
-        c.register
+        c.register,
+        c.text_width
     );
     Ok(())
 }
@@ -563,6 +765,15 @@ common::split_proptest! {
     parts = [part_1 part_2 part_3 part_4];
 
     fn vim_keys_match_neovim(c in case()) {
+        check(&c)?;
+    }
+}
+
+common::split_proptest! {
+    config = ProptestConfig::default();
+    parts = [format_1 format_2 format_3 format_4];
+
+    fn formatting_matches_neovim(c in format_case()) {
         check(&c)?;
     }
 }
