@@ -135,6 +135,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             Style::default().bg(bg).fg(theme.fg),
             Style::default().fg(theme.faint).bg(bg),
             app.cfg.vim_keys.then(|| Style::default().bg(theme.sel)),
+            Style::default().fg(theme.guide),
         );
         if focused && app.overlays.is_empty() {
             cursor = Some(pos);
@@ -2371,6 +2372,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     Style::default().bg(t.bg).fg(t.fg),
                     Style::default().bg(t.bg).fg(t.faint),
                     vim_keys.then(|| Style::default().bg(t.sel)),
+                    Style::default().fg(t.guide),
                 );
                 if top {
                     hits.push((tr, Target::InputText));
@@ -2493,6 +2495,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     Style::default().bg(t.bg).fg(t.fg),
                     Style::default().bg(t.bg).fg(t.faint),
                     None,
+                    Style::default(),
                 );
                 if top {
                     cursor = Some(pos);

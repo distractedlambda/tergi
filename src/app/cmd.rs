@@ -102,6 +102,7 @@ pub enum Cmd {
     RevertTheme,
     ChooseContextLines,
     ChooseTabWidth,
+    ChooseTextWidth,
     ToggleRelativeDates,
     ToggleRainbowIdentifiers,
     ToggleVimKeys,
@@ -520,6 +521,7 @@ pub enum Purpose {
     },
     ContextLines,
     TabWidth,
+    TextWidth,
 }
 
 pub struct InputBox {
@@ -870,6 +872,7 @@ impl App {
             act(None, "Choose theme…", Cmd::ChooseTheme).direct(),
             act(None, "Set context lines…", Cmd::ChooseContextLines).direct(),
             act(None, "Set tab width…", Cmd::ChooseTabWidth).direct(),
+            act(None, "Set commit message width…", Cmd::ChooseTextWidth).direct(),
             act(
                 None,
                 if self.cfg.relative_dates {
@@ -2015,6 +2018,11 @@ impl App {
                 let current = self.cfg.tab_width.to_string();
                 self.open_input("Tab width", &hint, false, &current, Purpose::TabWidth);
             }
+            Cmd::ChooseTextWidth => {
+                let hint = format!("Columns that commit messages wrap at, from 0 to {}. 0 hides the guide.", config::MAX_TEXT_WIDTH);
+                let current = self.cfg.text_width.to_string();
+                self.open_input("Commit message width", &hint, false, &current, Purpose::TextWidth);
+            }
             Cmd::ToggleRelativeDates => self.change_config(|c| c.relative_dates = !c.relative_dates),
             Cmd::ToggleRainbowIdentifiers => {
                 self.change_config(|c| c.rainbow_identifiers = !c.rainbow_identifiers);
@@ -2806,10 +2814,14 @@ impl App {
         initial: &str,
         purpose: Purpose,
     ) {
+        let mut text = TextArea::with_text(multiline, initial);
+        if multiline {
+            text.text_width = self.cfg.message_width();
+        }
         self.overlays.push(Overlay::Input(InputBox {
             title: title.into(),
             hint: hint.into(),
-            text: TextArea::with_text(multiline, initial),
+            text,
             purpose,
         }));
     }
@@ -2856,11 +2868,13 @@ impl App {
         {
             return false;
         }
+        let mut text = TextArea::with_text(true, initial);
+        text.text_width = self.cfg.message_width();
         self.edit = Some(MessageEdit {
             input: InputBox {
                 title: title.into(),
                 hint: hint.into(),
-                text: TextArea::with_text(true, initial),
+                text,
                 purpose,
             },
             shown,
@@ -3007,6 +3021,18 @@ impl App {
                     format!(
                         "The tab width must be a number from 1 to {}",
                         config::MAX_TAB_WIDTH
+                    ),
+                    Level::Error,
+                ),
+            },
+            Purpose::TextWidth => match name.parse::<usize>() {
+                Ok(n) if n <= config::MAX_TEXT_WIDTH => {
+                    self.change_config(|c| c.text_width = n);
+                }
+                _ => self.set_status(
+                    format!(
+                        "The commit message width must be a number from 0 to {}",
+                        config::MAX_TEXT_WIDTH
                     ),
                     Level::Error,
                 ),

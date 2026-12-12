@@ -36,6 +36,10 @@ pub struct TextArea {
     scroll_col: usize,
     pub multiline: bool,
     pub placeholder: String,
+    /// The width that lines should stay within, as Vim's 'textwidth', in
+    /// the boxes that edit commit messages. They draw a guide in the
+    /// first column past it.
+    pub text_width: Option<usize>,
     /// The mode, the command being typed and the undo history, for vim
     /// keys.
     vim: vim::State,
@@ -421,8 +425,30 @@ impl TextArea {
         )
     }
 
+    /// Draw a line down the column just past the text width, as Vim's
+    /// `colorcolumn=+1` marks it, where it isn't scrolled out of sight.
+    /// It goes only in cells that are blank, so it never hides the text,
+    /// and it leaves their background, which may show the selection.
+    fn draw_guide(&self, buf: &mut Buffer, area: Rect, guide: Style) {
+        let Some(tw) = self.text_width.filter(|&tw| tw > 0) else {
+            return;
+        };
+        if tw < self.scroll_col || tw - self.scroll_col >= usize::from(area.width) {
+            return;
+        }
+        let x = area.x + (tw - self.scroll_col) as u16;
+        for y in area.top()..area.bottom() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol() == " " {
+                cell.set_symbol("│").set_style(guide);
+            }
+        }
+    }
+
     /// Draw the text and return where the terminal cursor should go. With
     /// vim keys on, `selection` is the style for vim's visual selection.
+    /// With a text width, `guide` is the style of the line drawn in the
+    /// column after it.
     pub fn render(
         &mut self,
         buf: &mut Buffer,
@@ -430,6 +456,7 @@ impl TextArea {
         style: Style,
         placeholder_style: Style,
         selection: Option<Style>,
+        guide: Style,
     ) -> Position {
         // The area can be off screen when the window is very small.
         let area = area.intersection(buf.area);
@@ -490,6 +517,7 @@ impl TextArea {
                 }
             }
         }
+        self.draw_guide(buf, area, guide);
         Position::new(
             area.x + (cursor_x - self.scroll_col) as u16,
             area.y + (self.row - self.scroll_row) as u16,
@@ -552,7 +580,14 @@ mod tests {
     fn drawn(t: &mut TextArea) -> Vec<String> {
         let area = Rect::new(0, 0, 8, 1);
         let mut buf = Buffer::empty(area);
-        t.render(&mut buf, area, Style::default(), Style::default(), None);
+        t.render(
+            &mut buf,
+            area,
+            Style::default(),
+            Style::default(),
+            None,
+            Style::default(),
+        );
         buf.content()
             .iter()
             .map(|c| c.symbol().to_string())
@@ -602,13 +637,21 @@ mod tests {
             Style::default(),
             Style::default(),
             Some(sel),
+            Style::default(),
         );
         // From the wide character to the `y` under the cursor, with a
         // cell for each line break in between.
         assert_eq!(picked(&buf), [".####.", "#.....", "##...."]);
         // Without vim keys there's no selection.
         let mut buf = Buffer::empty(area);
-        t.render(&mut buf, area, Style::default(), Style::default(), None);
+        t.render(
+            &mut buf,
+            area,
+            Style::default(),
+            Style::default(),
+            None,
+            Style::default(),
+        );
         assert_eq!(picked(&buf), ["......"; 3]);
         // Whole lines and their line breaks in `V`.
         t.handle_key_with(key(KeyCode::Char('V')), Some(&mut reg));
@@ -619,8 +662,87 @@ mod tests {
             Style::default(),
             Style::default(),
             Some(sel),
+            Style::default(),
         );
         assert_eq!(picked(&buf), ["#####.", "#.....", "####.."]);
+    }
+
+    /// Draw a box with a red guide, and give each row as its symbols, and
+    /// whether each cell has the guide's color.
+    fn drawn_with_guide(t: &mut TextArea, w: u16, h: u16) -> (Vec<String>, Vec<String>) {
+        use ratatui::style::Color;
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        t.render(
+            &mut buf,
+            area,
+            Style::default(),
+            Style::default(),
+            Some(Style::default().bg(Color::Blue)),
+            Style::default().fg(Color::Red),
+        );
+        let rows = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let marks = (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| match (buf[(x, y)].fg, buf[(x, y)].bg) {
+                        (Color::Red, Color::Blue) => '+',
+                        (Color::Red, _) => '|',
+                        (_, Color::Blue) => '#',
+                        _ => '.',
+                    })
+                    .collect()
+            })
+            .collect();
+        (rows, marks)
+    }
+
+    #[test]
+    fn draws_a_guide_past_the_text_width() {
+        let mut t = TextArea::with_text(true, "abcdef\nab\tc");
+        t.set_cursor(0, 0);
+        // No text width, no guide.
+        let (rows, _) = drawn_with_guide(&mut t, 8, 3);
+        assert_eq!(rows, ["abcdef  ", "ab  c   ", "        "]);
+        // The column after the width, in blank cells only, which a tab
+        // leaves too.
+        t.text_width = Some(3);
+        let (rows, marks) = drawn_with_guide(&mut t, 8, 3);
+        assert_eq!(rows, ["abcdef  ", "ab │c   ", "   │    "]);
+        assert_eq!(marks, ["........", "...|....", "...|...."]);
+        // Past the right edge it isn't drawn.
+        t.text_width = Some(8);
+        let (rows, _) = drawn_with_guide(&mut t, 8, 3);
+        assert_eq!(rows, ["abcdef  ", "ab  c   ", "        "]);
+    }
+
+    #[test]
+    fn the_guide_scrolls_sideways_with_the_text() {
+        let mut t = TextArea::with_text(true, "abcdefghijkl\nx");
+        t.text_width = Some(6);
+        t.set_cursor(0, 12);
+        // The cursor at the end scrolls the box 5 columns, which puts the
+        // guide in its second column.
+        let (rows, _) = drawn_with_guide(&mut t, 8, 2);
+        assert_eq!(rows, ["fghijkl ", " │      "]);
+        // Scrolled past it, there's none.
+        t.text_width = Some(2);
+        let (rows, _) = drawn_with_guide(&mut t, 8, 2);
+        assert_eq!(rows, ["fghijkl ", "        "]);
+    }
+
+    #[test]
+    fn the_guide_leaves_the_selection_showing() {
+        let mut t = TextArea::with_text(true, "a  b");
+        let mut reg = Register::default();
+        t.text_width = Some(1);
+        t.set_vim_mode(Mode::Normal);
+        t.handle_key_with(key(KeyCode::Char('V')), Some(&mut reg));
+        let (rows, marks) = drawn_with_guide(&mut t, 6, 1);
+        assert_eq!(rows, ["a│ b  "]);
+        assert_eq!(marks, ["#+###."]);
     }
 
     /// A simpler text area for comparison: the text is one string, with
@@ -835,11 +957,11 @@ mod tests {
                 // puts it where it was drawn. Graphemes that draw nothing,
                 // such as a lone bidi override, leave two places for the
                 // cursor in the same column. A click can pick either one.
-                let at = t.render(&mut buf, area, Style::default(), Style::default(), None);
+                let at = t.render(&mut buf, area, Style::default(), Style::default(), None, Style::default());
                 prop_assert!(area.contains(at), "cursor {:?} outside {:?}", at, area);
                 let before = t.col;
                 t.click(at.x - area.x, at.y - area.y);
-                prop_assert_eq!(t.render(&mut buf, area, Style::default(), Style::default(), None), at);
+                prop_assert_eq!(t.render(&mut buf, area, Style::default(), Style::default(), None, Style::default()), at);
                 prop_assert_eq!(t.row, m.row_col().0, "after clicking at the cursor");
                 let line = &t.lines[t.row];
                 let between = &line[before.min(t.col)..before.max(t.col)];

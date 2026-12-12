@@ -22,6 +22,7 @@ tab_width = 4
 relative_dates = true
 rainbow_identifiers = true
 vim_keys = false
+text_width = 72
 ```
 
 Every setting is optional. A missing setting takes its default, and so
@@ -30,8 +31,9 @@ does one the user removes from the file while tergi runs.
 ### Reading
 
 `Config::parse` reads the text with serde. Numbers out of range are
-brought into range, not rejected. The tab width goes from 1 to 16, and
-the context lines from 0 to 50. `Config::check` then makes sure the
+brought into range, not rejected. The tab width goes from 1 to 16, the
+context lines from 0 to 50, and the text width of commit messages from
+0, which means none, to 500. `Config::check` then makes sure the
 theme exists, which serde can't check.
 
 At startup, `Config::load` never fails:
@@ -98,7 +100,8 @@ at startup, the app tries again after the first save creates it.
 new theme swaps the colors. New context
 lines reload the working directory and the commit on screen. The tab
 width, the date style and rainbow identifiers are read every frame, so
-they need nothing else.
+they need nothing else. A new text width goes to the commit message
+boxes that are open, since each `TextArea` keeps its own.
 
 ## Themes
 
@@ -138,6 +141,11 @@ the plain background. It never goes below a floor, so the color still
 shows. Some palettes, such as Solarized, have little contrast to spare,
 and this is what keeps their selections readable.
 
+The guide in commit message boxes (`commands-and-input.md`) is drawn
+in `guide`, which is halfway between the border color and the faint
+text. It has to show on the plain background, on a dialog's and on an
+unfocused selection, which is the border color.
+
 Each theme also has up to 16 colors for rainbow identifiers, which
 `identifier_colors` makes from its syntax colors while tergi compiles.
 `diffs.md` explains how.
@@ -167,7 +175,7 @@ any other setting. `commands-and-input.md` explains how menus preview.
 
 ## Known gaps
 
-- Only these five settings exist. Keys, colors and the layout can't be
+- Only these settings exist. Keys, colors and the layout can't be
   configured.
 - Published palettes don't all meet the usual contrast guidelines. We
   keep their colors anyway, and only make sure the backgrounds we mix

@@ -3505,6 +3505,16 @@ fn palette_commands_change_and_save_settings() {
     ui.key(KeyCode::Enter);
     assert_eq!(ui.app.cfg.tab_width, 2);
 
+    // The width of commit messages goes to the message box, which draws
+    // the guide with it.
+    assert_eq!(ui.app.message.text_width, Some(72));
+    ui.palette("message width");
+    ui.key(KeyCode::Backspace);
+    ui.key(KeyCode::Backspace);
+    ui.type_text("50");
+    ui.key(KeyCode::Enter);
+    assert_eq!(ui.app.message.text_width, Some(50));
+
     ui.palette("full dates");
     assert!(!ui.app.cfg.relative_dates);
 
@@ -3512,14 +3522,15 @@ fn palette_commands_change_and_save_settings() {
     let saved = std::fs::read_to_string(&config).expect("config");
     assert_eq!(
         saved,
-        "context_lines = 1\ntab_width = 2\nrelative_dates = false\n"
+        "context_lines = 1\ntab_width = 2\ntext_width = 50\nrelative_dates = false\n"
     );
 
     // Saving also started watching the file.
-    std::fs::write(&config, "relative_dates = true\n").expect("write config");
+    std::fs::write(&config, "relative_dates = true\ntext_width = 0\n").expect("write config");
     ui.wait("relative dates again", |u| {
         u.app.cfg.relative_dates && u.app.cfg.context_lines == 3
     });
+    assert_eq!(ui.app.message.text_width, None);
 }
 
 /// Two files with two hunks each, changed in the newest commit, which is

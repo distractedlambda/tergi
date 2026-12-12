@@ -234,6 +234,7 @@ pub fn allows(cmd: &Cmd) -> bool {
         | Cmd::RevertTheme
         | Cmd::ChooseContextLines
         | Cmd::ChooseTabWidth
+        | Cmd::ChooseTextWidth
         | Cmd::ToggleRelativeDates
         | Cmd::ToggleRainbowIdentifiers
         | Cmd::ToggleVimKeys

@@ -24,6 +24,9 @@ pub struct Theme {
     pub dim: Color,
     pub faint: Color,
     pub border: Color,
+    /// The line in commit message boxes that marks where lines should
+    /// wrap, between the borders and faint text in strength.
+    pub guide: Color,
     pub accent: Color,
     pub sel: Color,
     pub sel_unfocused: Color,
@@ -665,6 +668,7 @@ impl Theme {
             dim: rgb(p.dim),
             faint: rgb(p.faint),
             border: rgb(p.overlay),
+            guide: rgb(mix(p.overlay, p.faint, 50)),
             accent: rgb(p.accent),
             sel: tint(p.accent, 30, 15),
             sel_unfocused: rgb(p.overlay),

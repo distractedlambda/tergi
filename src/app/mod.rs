@@ -643,6 +643,7 @@ impl App {
         tasks.spawn_on(detail_worker(repo.clone(), detail_rx, tx.clone()), &rt);
         let mut message = TextArea::new(true);
         message.placeholder = "Commit message (Ctrl+Enter to commit)".into();
+        message.text_width = cfg.message_width();
         let mut collapsed = HashSet::new();
         collapsed.insert(cmd::SideKey::Header("tags".into()));
         let mut app = App {
@@ -1597,6 +1598,20 @@ impl App {
         if old.tab_width != self.cfg.tab_width {
             // The widths that limit sideways scrolling depend on it.
             self.rebuild_doc();
+        }
+        if old.text_width != self.cfg.text_width {
+            let w = self.cfg.message_width();
+            self.message.text_width = w;
+            if let Some(e) = &mut self.edit {
+                e.input.text.text_width = w;
+            }
+            for o in &mut self.overlays {
+                if let cmd::Overlay::Input(b) = o
+                    && b.text.multiline
+                {
+                    b.text.text_width = w;
+                }
+            }
         }
         // Drawing reads the other settings each frame.
     }

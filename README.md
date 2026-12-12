@@ -200,6 +200,13 @@ renamed stays where it is now.
 In the message box, `,` types a comma, Esc leaves the box, and Alt+A
 toggles amend.
 
+The boxes for commit messages, which are the message box, the reword,
+squash and split editors and the planner's message dialog, draw a faint
+line in the 73rd column, so you can see where to break lines, as Vim's
+`colorcolumn=+1` does with `textwidth=72`. Set `text_width` in the
+config file to move it, or to 0 to hide it. tergi doesn't break lines
+for you.
+
 ### Vim keys in text boxes
 
 Set `vim_keys = true` in the config file, or run "Use vim keys in text
@@ -436,11 +443,12 @@ tab_width = 4
 relative_dates = true   # "3 days ago" instead of a date in the history
 rainbow_identifiers = true  # give each name in code a color of its own
 vim_keys = false        # vim's keys in commit messages, see above
+text_width = 72         # where the guide in commit messages goes, 0 for none
 ```
 
 You can also change each setting from the command palette (Ctrl+P).
 The commands are "Choose theme…", "Set context lines…", "Set tab
-width…", "Show full dates in history" (or "Show relative dates in
+width…", "Set commit message width…", "Show full dates in history" (or "Show relative dates in
 history"), "Color identifiers by name" (or "Stop coloring
 identifiers by name"), and "Use vim keys in text boxes" (or "Stop
 using vim keys in text boxes"). tergi saves the change to the config file. It only rewrites the line for that setting,

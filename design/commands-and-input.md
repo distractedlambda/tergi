@@ -171,6 +171,21 @@ on things a person typing wouldn't see, such as Home and `|`, and `A`
 in visual mode. Unit
 tests in `vim.rs` cover those, and the keys that leave the box.
 
+## The guide in message boxes
+
+A `TextArea` with a `text_width` draws a line, `│` in the theme's
+`guide` color, in the column after that width, as Vim's
+`colorcolumn=+1` marks it. The app sets the width from the
+`text_width` setting on every box that edits a commit message: the
+message box, the editor for rewording, squashing and splitting, and
+the planner's message dialog, which are all the boxes with more than
+one line. `apply_config` updates the boxes that are open when the
+setting changes. `TextArea::render` draws the guide after the text and
+relative to the sideways scroll, and only in cells that are still
+blank, so it never covers a character, and it keeps their background,
+so the visual selection still shows through. The terminal cursor is
+drawn on top of it.
+
 ## Confirming
 
 Commands that can lose work ask first. `run_cmd` calls `confirm_for`,

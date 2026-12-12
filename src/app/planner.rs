@@ -229,11 +229,13 @@ impl App {
     }
 
     fn open_planner_input(&mut self, title: &str, initial: &str, id: ObjectId) {
+        let mut text = crate::ui::textarea::TextArea::with_text(true, initial);
+        text.text_width = self.cfg.message_width();
         self.overlays
             .push(super::cmd::Overlay::Input(super::cmd::InputBox {
                 title: title.into(),
                 hint: "Ctrl+Enter to save, Esc to cancel".into(),
-                text: crate::ui::textarea::TextArea::with_text(true, initial),
+                text,
                 purpose: Purpose::PlannerMessage(id),
             }));
     }

@@ -7,6 +7,7 @@
 //! relative_dates = true   # "3 days ago" instead of "2026-11-08"
 //! rainbow_identifiers = true  # a color for each name in code
 //! vim_keys = false        # vim's modes and keys in commit messages
+//! text_width = 72         # where commit messages wrap, 0 for no guide
 //! ```
 //!
 //! Settings changed from inside tergi are written back to the file. We
@@ -41,6 +42,10 @@ pub struct Config {
     /// Whether the text boxes with more than one line, such as the
     /// commit message, take vim's keys.
     pub vim_keys: bool,
+    /// How wide lines of commit messages should be, as Vim's
+    /// 'textwidth'. The message boxes draw a guide past it. 0 means no
+    /// guide.
+    pub text_width: usize,
 }
 
 impl Default for Config {
@@ -52,14 +57,22 @@ impl Default for Config {
             relative_dates: true,
             rainbow_identifiers: true,
             vim_keys: false,
+            text_width: 72,
         }
     }
 }
 
 pub const MAX_CONTEXT_LINES: u32 = 50;
 pub const MAX_TAB_WIDTH: usize = 16;
+pub const MAX_TEXT_WIDTH: usize = 500;
 
 impl Config {
+    /// The text width for the boxes that edit commit messages, if they
+    /// have one.
+    pub fn message_width(&self) -> Option<usize> {
+        (self.text_width > 0).then_some(self.text_width)
+    }
+
     pub fn path() -> Option<PathBuf> {
         use etcetera::BaseStrategy;
         etcetera::choose_base_strategy()
@@ -93,6 +106,7 @@ impl Config {
             toml::from_str(text).map_err(|e| e.to_string().trim_end().to_string())?;
         c.tab_width = c.tab_width.clamp(1, MAX_TAB_WIDTH);
         c.context_lines = c.context_lines.min(MAX_CONTEXT_LINES);
+        c.text_width = c.text_width.min(MAX_TEXT_WIDTH);
         Ok(c)
     }
 
@@ -151,6 +165,13 @@ impl Config {
         }
         if old.vim_keys != new.vim_keys {
             set(&mut doc, "vim_keys", new.vim_keys);
+        }
+        if old.text_width != new.text_width {
+            set(
+                &mut doc,
+                "text_width",
+                i64::try_from(new.text_width).unwrap_or(72),
+            );
         }
         write_replacing(&target, doc.to_string().as_bytes())
     }
@@ -264,9 +285,14 @@ mod tests {
 
     #[test]
     fn parse_fills_in_defaults_and_clamps() {
-        let c = Config::parse("tab_width = 0\ncontext_lines = 900\n").expect("parse");
+        let c = Config::parse("tab_width = 0\ncontext_lines = 900\ntext_width = 9000\n")
+            .expect("parse");
         assert_eq!(c.tab_width, 1);
         assert_eq!(c.context_lines, MAX_CONTEXT_LINES);
+        assert_eq!(c.text_width, MAX_TEXT_WIDTH);
+        assert_eq!(c.message_width(), Some(MAX_TEXT_WIDTH));
+        let c = Config::parse("text_width = 0").expect("parse");
+        assert_eq!(c.message_width(), None);
         assert_eq!(c.theme, Theme::DEFAULT);
         assert!(Config::parse("tab_width = \"wide\"").is_err());
         assert!(Config::parse("theme = ").is_err());
