@@ -38,7 +38,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
 
 /// The language that the info string of a fenced code block names, as in
 /// ```` ```rust ```` or ```` ```rust,ignore ````.
-fn for_info(info: &str) -> Option<Language> {
+pub(super) fn for_info(info: &str) -> Option<Language> {
     let word = info
         .split(|c: char| c.is_ascii_whitespace() || c == ',')
         .next()?

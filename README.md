@@ -57,7 +57,10 @@ tergi path/to/repo
   changes between the first and the last of them. When a line was only
   edited a little, the unified diff shows it once, with the removed
   and added words in red and green, rather than as a removed line and
-  an added one.
+  an added one. Commit messages are drawn as Markdown, with their
+  paragraphs wrapped to the pane. Their trailers, such as
+  `Signed-off-by:`, keep their lines, and editing a message shows it as
+  it was written.
 - The **top bar** shows the repository, the current branch and its
   upstream, and what tergi is busy with.
 

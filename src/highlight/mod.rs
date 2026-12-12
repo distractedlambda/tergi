@@ -94,6 +94,17 @@ impl Tokens {
         }
         self.0.push((r, kind));
     }
+
+    /// Each token, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (Range<usize>, Kind)> + '_ {
+        self.0.iter().cloned()
+    }
+}
+
+/// The language that the info string of a fenced code block in Markdown
+/// names, as in ```` ```rust ````.
+pub fn language_for_info(info: &str) -> Option<Language> {
+    markdown::for_info(info)
 }
 
 #[cfg(test)]

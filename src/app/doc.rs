@@ -20,6 +20,7 @@ use crate::git::words::{Marks, hunk_marks, inline_text};
 use crate::git::workdir::Workdir;
 use crate::highlight::FileHighlight;
 use crate::theme::Theme;
+use crate::ui::markdown;
 use crate::ui::text::{line_width, width};
 use crate::util::{Generation, format_date};
 
@@ -272,6 +273,10 @@ enum Scrolls {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKey {
     MessageBox,
+    /// A line of the commit message.
+    Message(usize),
+    /// A line of the commit's header after the message, counted from
+    /// the message's end, since the message wraps to the pane.
     Meta(usize),
     Section(Section),
     File(Section, BString),
@@ -329,6 +334,9 @@ pub struct Detail {
     pub marks: HashMap<(Section, usize), Arc<Vec<Marks>>>,
     /// Width of the line number columns.
     pub gutter: usize,
+    /// The columns the commit message is wrapped to, which follow the
+    /// width of the pane. 0 leaves its paragraphs on one line each.
+    pub wrap: usize,
     /// File paths per section as of the last rebuild, for keeping the
     /// cursor in place.
     old_paths: HashMap<Section, Vec<BString>>,
@@ -360,6 +368,7 @@ impl Default for Detail {
             requested: HashSet::new(),
             marks: HashMap::new(),
             gutter: 4,
+            wrap: 0,
             old_paths: HashMap::new(),
         }
     }
@@ -516,10 +525,17 @@ impl Detail {
         // Rows refer to files by index, and the indexes may change when the
         // data reloads. So look up the cursor's file by its path as of the
         // last rebuild.
-        let old_key = row_key(&self.rows, self.cursor, &self.old_paths, &self.views);
+        let old_message = self.message_meta();
+        let old_key = row_key(
+            &self.rows,
+            self.cursor,
+            &self.old_paths,
+            &self.views,
+            old_message,
+        );
         let old_cursor = self.cursor;
         let old_anchor = self.anchor.map(|a| {
-            let key = row_key(&self.rows, a, &self.old_paths, &self.views);
+            let key = row_key(&self.rows, a, &self.old_paths, &self.views, old_message);
             (a, key, self.rows.get(a).cloned())
         });
         self.build_views(workdir, commit.as_deref());
@@ -593,9 +609,10 @@ impl Detail {
 
         // Put the cursor back where it was.
         let views = &self.views;
+        let message = self.message_meta();
         let find = |key: &RowKey, rows: &[Row]| -> Option<usize> {
             (0..rows.len()).find(|&i| {
-                row_key(rows, i, &paths, views) == *key
+                row_key(rows, i, &paths, views, message) == *key
                     || left_key(rows, i, &paths).as_ref() == Some(key)
             })
         };
@@ -616,6 +633,11 @@ impl Detail {
         } else {
             find(&old_key, &self.rows)
         };
+        // A line of the message that went away when it wrapped again
+        // takes the cursor to the message's first line.
+        if pos.is_none() && matches!(old_key, RowKey::Message(_)) {
+            pos = find(&RowKey::Message(0), &self.rows);
+        }
         if pos.is_none() {
             let fallback = match &old_key {
                 RowKey::Line(s, p, h, _)
@@ -673,7 +695,6 @@ impl Detail {
         theme: &Theme,
         cfg: &Config,
     ) {
-        let _ = cfg;
         // The message, if the pane shows one, comes first.
         let message_start = self.rows.len();
         let mut widest = 0;
@@ -697,14 +718,15 @@ impl Detail {
             }
             for (title, id, message) in [("From", base.id, &base.message), ("To", c.id, &c.message)]
             {
-                let subject = message.lines().next().unwrap_or("").to_string();
+                let (subject, _) = markdown::split_message(message);
                 let mut spans = vec![
                     Span::styled(format!("{title:<11}"), dim),
                     Span::styled(id.short(), Style::default().fg(theme.accent)),
                     Span::raw("  "),
                 ];
                 spans.extend(badges(labels.get(&id), theme));
-                spans.push(Span::styled(subject, fg));
+                let subject = markdown::subject(&subject, 0, fg, theme);
+                spans.extend(subject.into_iter().flat_map(|l| l.spans));
                 push(Line::from(spans), Some(Cmd::CopyHash(id)));
             }
             push(changes_line(c, theme), None);
@@ -714,24 +736,20 @@ impl Detail {
         }
         let mut message_len = 0;
         if !self.hide_message {
-            let mut msg_lines = c.message.trim_end().lines();
-            let subject = msg_lines.next().unwrap_or("").to_string();
-            push(
-                Line::from(Span::styled(subject, fg.add_modifier(Modifier::BOLD))),
-                None,
-            );
-            message_len = 1;
-            let body: Vec<String> = msg_lines.map(str::to_string).collect();
-            let body_start = body
-                .iter()
-                .position(|l| !l.trim().is_empty())
-                .unwrap_or(body.len());
-            if body_start < body.len() {
+            // The message is drawn as Markdown, wrapped to the pane.
+            let (subject, body) = markdown::split_message(&c.message);
+            let bold = fg.add_modifier(Modifier::BOLD);
+            for line in markdown::subject(&subject, self.wrap, bold, theme) {
+                push(line, None);
+                message_len += 1;
+            }
+            if !body.is_empty() {
                 push(Line::default(), None);
-                for l in &body[body_start..] {
-                    push(Line::from(Span::styled(l.clone(), fg)), None);
+                message_len += 1;
+                for line in markdown::body(body, self.wrap, theme, cfg.rainbow_identifiers) {
+                    push(line, None);
+                    message_len += 1;
                 }
-                message_len += 1 + body.len() - body_start;
             }
             push(Line::default(), None);
         }
@@ -1073,6 +1091,15 @@ impl Detail {
         })
     }
 
+    /// How many lines of `meta` the commit message takes up. They come
+    /// first.
+    fn message_meta(&self) -> usize {
+        match self.rows.get(self.message_rows.start) {
+            Some(Row::Meta(m)) if !self.message_rows.is_empty() => m + self.message_rows.len(),
+            _ => 0,
+        }
+    }
+
     /// Whether the cursor is on a commit message: the message box of the
     /// working directory, or a commit's message.
     pub fn on_message(&self) -> bool {
@@ -1269,16 +1296,23 @@ fn path_at(paths: &HashMap<Section, Vec<BString>>, sec: Section, file: usize) ->
         .unwrap_or_default()
 }
 
+/// `message` is how many lines of `Detail::meta` the commit message takes
+/// up. Those come first, and how many there are depends on the width of
+/// the pane.
 fn row_key(
     rows: &[Row],
     i: usize,
     paths: &HashMap<Section, Vec<BString>>,
     views: &HashMap<(Section, usize), Arc<View>>,
+    message: usize,
 ) -> RowKey {
     let path = |sec: Section, file: usize| path_at(paths, sec, file);
     match rows.get(i) {
         Some(Row::MessageBox) => RowKey::MessageBox,
-        Some(Row::Meta(m)) => RowKey::Meta(*m),
+        Some(Row::Meta(m)) => match m.checked_sub(message) {
+            Some(n) => RowKey::Meta(n),
+            None => RowKey::Message(*m),
+        },
         Some(Row::Section(s)) => RowKey::Section(*s),
         Some(Row::File { sec, file }) => RowKey::File(*sec, path(*sec, *file)),
         Some(Row::Notice { sec, file, .. }) => RowKey::Notice(*sec, path(*sec, *file)),

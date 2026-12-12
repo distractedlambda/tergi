@@ -25,6 +25,7 @@ use crate::git::refs::LabelKind;
 use crate::git::words::{Piece, inline_text};
 use crate::highlight::LineSpans;
 use crate::theme::{SyntaxColors, Theme};
+use crate::ui::markdown;
 use crate::ui::text::{self, put, put_line, truncate, width};
 use crate::util::{format_day, short_date};
 
@@ -211,6 +212,13 @@ fn layout(app: &mut App, area: Rect) {
     } else {
         app.areas.message = Rect::default();
         app.areas.doc = d;
+    }
+    // The commit message wraps to the columns that `Row::Meta` rows draw
+    // their text in, so its rows change with the pane's width.
+    let wrap = usize::from(app.areas.doc.width.saturating_sub(3));
+    if wrap > 0 && wrap != app.detail.wrap {
+        app.detail.wrap = wrap;
+        app.rebuild_doc();
     }
 
     // Keep scroll offsets in range after resizes and reloads.
@@ -998,14 +1006,8 @@ fn draw_history_summary(
         }
     }
     let summary_w = right.saturating_sub(lx);
-    put(
-        buf,
-        lx,
-        y,
-        &truncate(&c.summary, usize::from(summary_w)),
-        summary_w,
-        st,
-    );
+    let line = markdown::summary(&c.summary, usize::from(summary_w), st, t);
+    put_line(buf, lx, y, &line, 0, summary_w);
 }
 
 fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
@@ -1116,7 +1118,7 @@ fn draw_split_header(app: &App, buf: &mut Buffer, d: Rect) {
     let t = &app.theme;
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let commit = app.detail.commit.as_ref().filter(|c| c.id == s.commit);
-    let subject = commit.and_then(|c| c.message.lines().next()).unwrap_or("");
+    let subject = commit.map(|c| markdown::split_message(&c.message).0);
     let end = d.right().saturating_sub(1);
     let mut x = put(
         buf,
@@ -1134,14 +1136,14 @@ fn draw_split_header(app: &App, buf: &mut Buffer, d: Rect) {
         end.saturating_sub(x + 1),
         bold.fg(t.accent),
     );
-    put(
-        buf,
-        x + 1,
-        d.y,
-        subject,
-        end.saturating_sub(x + 1),
+    let max = end.saturating_sub(x + 1);
+    let subject = markdown::summary(
+        subject.as_deref().unwrap_or(""),
+        usize::from(max),
         bold.fg(t.fg),
+        t,
     );
+    put_line(buf, x + 1, d.y, &subject, 0, max);
     let files = commit.map_or(&[][..], |c| c.files.as_slice());
     let text = if s.is_empty() {
         "Pick the changes that go into a new commit".to_string()
@@ -2002,14 +2004,9 @@ fn draw_planner(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         if r.action == PlanAction::Drop {
             sum_style = sum_style.fg(t.faint).add_modifier(Modifier::CROSSED_OUT);
         }
-        let x = put(
-            buf,
-            x + 1,
-            y,
-            &truncate(&r.summary, usize::from(a.right().saturating_sub(x + 2))),
-            a.right().saturating_sub(x + 2),
-            sum_style,
-        );
+        let max = a.right().saturating_sub(x + 2);
+        let summary = markdown::summary(&r.summary, usize::from(max), sum_style, t);
+        let x = put_line(buf, x + 1, y, &summary, 0, max);
         if let Some(m) = &r.message {
             let first = m.lines().next().unwrap_or("");
             put(

@@ -438,6 +438,50 @@ which `Detail::message_rows` lists. The cursor stops on the subject,
 and the pane then draws all of them as selected. A click on any of
 them puts the cursor on the subject (`Detail::message_stop`).
 
+#### Drawing the message as Markdown
+
+`src/ui/markdown.rs` draws the message as Markdown, with
+pulldown-cmark: paragraphs are joined and wrapped again to the pane,
+lists and quotes get markers and indents, code gets the color of
+strings, and fenced code that names a language we lex gets syntax
+colors. Code blocks, tables and HTML keep their lines, and those
+scroll sideways (`Scrolls::Message`). Copying (`.y`, `.Y`) and editing
+use the message as it was written. So does the editor for a reword or
+squash, which takes the place of the drawn message
+(`Detail::hide_message`).
+
+The subject is git's: the first paragraph, its lines joined by spaces
+(`markdown::split_message`). It only gets the inline parts of Markdown,
+such as code spans and emphasis. A subject that Markdown would read as
+something else, such as `1. Fix` as a list or `# 123` as a heading, is
+drawn as it is. The history, the planner and the header of a split
+draw it the same way on one line (`markdown::summary`).
+
+Commit messages are text first, and many aren't written as Markdown,
+so a few things differ from what Markdown would show:
+
+- Blocks are apart where the message had a blank line, and nowhere
+  else. Markdown would put space after every paragraph and none
+  between the items of a tight list, but a list right under the line
+  that introduces it should stay there.
+- Trailers, such as `Signed-off-by:` lines, keep their lines. They're
+  the last paragraph when every line in it is `Token: value`, or goes
+  on from the line before by starting with a blank, much as `git
+  interpret-trailers` reads them.
+- Link reference definitions show as written, where they were, since
+  Markdown would hide them. A reference link keeps its label in
+  brackets to go with its definition, and an inline link is followed
+  by its address.
+- Strikethrough is off, because GitHub's single tildes would strike
+  through the text between `~/a` and `~/b`.
+
+The wrapping depends on the width of the pane, which only drawing
+knows. `Detail::wrap` holds the width the rows were built for, and
+`layout` rebuilds them when the pane's width changes. The number of
+message rows changes with it, so `row_key` counts the header's other
+rows from the end of the message, and the cursor stays on the hash
+or a parent across a resize.
+
 The working directory's message box isn't drawn in the rows. It sits
 above them, and doesn't scroll. So its row, `MessageBox`, comes first,
 and the pane never scrolls up to it: `App::doc_top` is the first row
@@ -2971,6 +3015,11 @@ as the cells go by, and `draw_code` uses it too.
   line, and that the unmarked text on both sides is the same. They also
   check that the pieces of a pair shown as one line make up both of its
   lines exactly, and examples show the pieces of a few pairs.
+- `src/ui/markdown.rs` has examples of how messages are drawn: joined
+  and wrapped paragraphs, lists, quotes, code, tables, links and their
+  definitions, trailers, and subjects. `message_paragraphs_wrap_to_the_pane`
+  in `tests/ui.rs` checks that the message wraps again when the pane
+  gets narrower, and keeps the cursor on the commit's hash.
 - `src/app/doc.rs` has property tests that build the rows from random
   commits and working directories, in both views. They check that each
   file shows its notice or its hunks, that every line shows up once
@@ -3668,6 +3717,10 @@ as the cells go by, and `draw_code` uses it too.
   in the working directory gets lines inserted or removed above a moved
   edge, the choice stays on the old number, and the edge shows up in
   another place.
+- A commit message is drawn as Markdown even when it wasn't written as
+  Markdown. Lines that were meant to stay apart without a blank line
+  between them, such as a list of files without markers, are joined
+  into one paragraph.
 - Word marks only compare a run of removed lines with the run of added
   lines right after it. A line that moved further than that is
   removed in one place and added in another, without marks. Words that

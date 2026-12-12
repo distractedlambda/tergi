@@ -1082,11 +1082,12 @@ fn fetch_from_the_sidebar_asks_only_about_prune() {
     assert_eq!(fetch_dialog(&ui), (origin_out, true));
 }
 
+/// Code blocks in a message keep their lines, which scroll sideways.
 #[test]
 fn long_message_lines_scroll_sideways() {
     let s = Scratch::new();
     s.write("a.txt", "a\n");
-    let long = format!("{}the end", "word ".repeat(40));
+    let long = format!("    {}the end", "word ".repeat(40));
     s.commit_all(&format!("Subject\n\n{long}"));
     let mut ui = Ui::open(&s);
     ui.wait_loaded(1);
@@ -1098,6 +1099,61 @@ fn long_message_lines_scroll_sideways() {
         ui.mouse(MouseEventKind::ScrollRight, r.x, r.y);
     }
     assert!(ui.screen().contains("the end"), "{}", ui.screen());
+}
+
+/// Paragraphs of a message are joined and wrapped to the pane, and wrap
+/// again when the pane gets narrower, with the cursor still on the
+/// line it was on.
+#[test]
+fn message_paragraphs_wrap_to_the_pane() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    let long = format!("{}the\nend of it\n\n- a `list` item", "word ".repeat(40));
+    s.commit_all(&format!("Subject\n\n{long}\n\nSigned-off-by: A <a@b.c>"));
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.select_commit(1);
+    ui.draw();
+    let screen = ui.screen();
+    assert!(screen.contains("the end of it"), "{screen}");
+    assert!(screen.contains("• a list item"), "{screen}");
+    assert!(screen.contains("Signed-off-by: A <a@b.c>"), "{screen}");
+    let rows = |ui: &Ui| {
+        ui.app
+            .detail
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Meta(_)))
+            .count()
+    };
+    let wide = rows(&ui);
+    // Put the cursor on the commit's hash, after the message.
+    let hash = ui
+        .app
+        .detail
+        .rows
+        .iter()
+        .position(|r| matches!(r, Row::Meta(m) if ui_meta_text(&ui, *m).starts_with("Commit")));
+    ui.app.detail.cursor = hash.expect("the commit's hash");
+    ui.term = Terminal::new(TestBackend::new(90, 36)).expect("terminal");
+    ui.handle(AppEvent::Input(Event::Resize(90, 36)));
+    ui.draw();
+    assert!(rows(&ui) > wide, "{}", ui.screen());
+    let screen = ui.screen();
+    assert!(screen.contains("end of it"), "{screen}");
+    let Row::Meta(m) = ui.app.detail.rows[ui.app.detail.cursor] else {
+        panic!("the cursor left the header");
+    };
+    assert!(ui_meta_text(&ui, m).starts_with("Commit"));
+}
+
+fn ui_meta_text(ui: &Ui, m: usize) -> String {
+    ui.app.detail.meta[m]
+        .line
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect()
 }
 
 #[test]
