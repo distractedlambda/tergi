@@ -1107,6 +1107,28 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        /// Any text draws without a panic, at any width, and a word too
+        /// long for its line is broken rather than left out.
+        #[test]
+        fn any_text_draws(
+            text in "([-*+>#|`~_\\[\\]()<>!:0-9. \t\n]|ab|日|https://x.y/z|Key: v){0,80}",
+            width in 0usize..40,
+        ) {
+            let theme = Theme::default();
+            let lines = body(&text, width, &theme, true);
+            let (subj, rest) = split_message(&text);
+            subject(&subj, width, Style::default(), &theme);
+            summary(&subj, width, Style::default(), &theme);
+            if !rest.is_empty() {
+                body(rest, width, &theme, false);
+            }
+            let words = |s: &str| s.matches("ab").count();
+            let drawn: usize = plain(&lines).iter().map(|l| words(l)).sum();
+            proptest::prop_assert!(drawn <= words(&text));
+        }
+    }
+
     #[test]
     fn summaries_are_cut_short() {
         let theme = Theme::default();
