@@ -58,7 +58,8 @@ tergi path/to/repo
   edited a little, the unified diff shows it once, with the removed
   and added words in red and green, rather than as a removed line and
   an added one. Commit messages are drawn as Markdown, with their
-  paragraphs wrapped to the pane. Their trailers, such as
+  paragraphs wrapped to the text width (see below), or to the pane
+  when it's narrower. Their trailers, such as
   `Signed-off-by:`, keep their lines, and editing a message shows it as
   it was written.
 - The **top bar** shows the repository, the current branch and its
@@ -203,8 +204,10 @@ toggles amend.
 The boxes for commit messages, which are the message box, the reword,
 squash and split editors and the planner's message dialog, draw a faint
 line in the 73rd column, so you can see where to break lines, as Vim's
-`colorcolumn=+1` does with `textwidth=72`. Set `text_width` in the
-config file to move it, or to 0 to hide it. tergi doesn't break lines
+`colorcolumn=+1` does with `textwidth=72`. The detail pane wraps the
+messages it draws as Markdown to the same width. Set `text_width` in the
+config file to move it, or to 0 to hide it and wrap drawn messages to
+the pane. tergi doesn't break lines
 for you while you type, but vim's `gq` does on request (see below).
 
 ### Vim keys in text boxes
@@ -454,7 +457,7 @@ tab_width = 4
 relative_dates = true   # "3 days ago" instead of a date in the history
 rainbow_identifiers = true  # give each name in code a color of its own
 vim_keys = false        # vim's keys in commit messages, see above
-text_width = 72         # where the guide in commit messages goes, 0 for none
+text_width = 72         # where commit messages wrap and their guide goes, 0 for none
 ```
 
 You can also change each setting from the command palette (Ctrl+P).

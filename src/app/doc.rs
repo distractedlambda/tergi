@@ -334,8 +334,9 @@ pub struct Detail {
     pub marks: HashMap<(Section, usize), Arc<Vec<Marks>>>,
     /// Width of the line number columns.
     pub gutter: usize,
-    /// The columns the commit message is wrapped to, which follow the
-    /// width of the pane. 0 leaves its paragraphs on one line each.
+    /// The columns the commit message is wrapped to: the width of the
+    /// pane, or the text width if that's narrower. 0 leaves its
+    /// paragraphs on one line each.
     pub wrap: usize,
     /// File paths per section as of the last rebuild, for keeping the
     /// cursor in place.
@@ -736,7 +737,8 @@ impl Detail {
         }
         let mut message_len = 0;
         if !self.hide_message {
-            // The message is drawn as Markdown, wrapped to the pane.
+            // The message is drawn as Markdown, wrapped to the pane or the
+            // text width.
             let (subject, body) = markdown::split_message(&c.message);
             let bold = fg.add_modifier(Modifier::BOLD);
             for line in markdown::subject(&subject, self.wrap, bold, theme) {

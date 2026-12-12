@@ -7,7 +7,7 @@
 //! relative_dates = true   # "3 days ago" instead of "2026-11-08"
 //! rainbow_identifiers = true  # a color for each name in code
 //! vim_keys = false        # vim's modes and keys in commit messages
-//! text_width = 72         # where commit messages wrap, 0 for no guide
+//! text_width = 72         # where commit messages wrap, 0 for the pane's width
 //! ```
 //!
 //! Settings changed from inside tergi are written back to the file. We
@@ -43,9 +43,10 @@ pub struct Config {
     /// commit message, take vim's keys.
     pub vim_keys: bool,
     /// How wide lines of commit messages should be, as Vim's
-    /// 'textwidth'. The message boxes draw a guide past it, and vim's
-    /// `gq` wraps lines to it. 0 means no guide, and `gq` then wraps at
-    /// 79, as in Vim.
+    /// 'textwidth'. The message boxes draw a guide past it, vim's `gq`
+    /// wraps lines to it, and the detail pane wraps the messages it draws
+    /// to it when the pane is wider. 0 means no guide, `gq` then wraps at
+    /// 79, as in Vim, and drawn messages wrap to the pane.
     pub text_width: usize,
 }
 

@@ -215,8 +215,10 @@ fn layout(app: &mut App, area: Rect) {
         app.areas.doc = d;
     }
     // The commit message wraps to the columns that `Row::Meta` rows draw
-    // their text in, so its rows change with the pane's width.
-    let wrap = usize::from(app.areas.doc.width.saturating_sub(3));
+    // their text in, or to the text width if that's narrower, so its rows
+    // change with the pane's width and the setting.
+    let pane = usize::from(app.areas.doc.width.saturating_sub(3));
+    let wrap = app.cfg.message_width().map_or(pane, |tw| pane.min(tw));
     if wrap > 0 && wrap != app.detail.wrap {
         app.detail.wrap = wrap;
         app.rebuild_doc();

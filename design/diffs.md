@@ -441,8 +441,8 @@ them puts the cursor on the subject (`Detail::message_stop`).
 #### Drawing the message as Markdown
 
 `src/ui/markdown.rs` draws the message as Markdown, with
-pulldown-cmark: paragraphs are joined and wrapped again to the pane,
-lists and quotes get markers and indents, code gets the color of
+pulldown-cmark: paragraphs are joined and wrapped again to the
+narrower of the text width (`text_width`) and the pane, lists and quotes get markers and indents, code gets the color of
 strings, and fenced code that names a language we lex gets syntax
 colors. Code blocks, tables and HTML keep their lines, and those
 scroll sideways (`Scrolls::Message`). Copying (`.y`, `.Y`) and editing
@@ -477,7 +477,8 @@ so a few things differ from what Markdown would show:
 
 The wrapping depends on the width of the pane, which only drawing
 knows. `Detail::wrap` holds the width the rows were built for, and
-`layout` rebuilds them when the pane's width changes. The number of
+`layout` rebuilds them when the pane's width or the text width
+changes. The number of
 message rows changes with it, so `row_key` counts the header's other
 rows from the end of the message, and the cursor stays on the hash
 or a parent across a resize.
@@ -3017,9 +3018,11 @@ as the cells go by, and `draw_code` uses it too.
   lines exactly, and examples show the pieces of a few pairs.
 - `src/ui/markdown.rs` has examples of how messages are drawn: joined
   and wrapped paragraphs, lists, quotes, code, tables, links and their
-  definitions, trailers, and subjects. `message_paragraphs_wrap_to_the_pane`
-  in `tests/ui.rs` checks that the message wraps again when the pane
-  gets narrower, and keeps the cursor on the commit's hash.
+  definitions, trailers, and subjects.
+  `message_paragraphs_wrap_to_the_text_width_or_the_pane` in
+  `tests/ui.rs` checks that the message wraps to the text width in a
+  wide pane, to the pane without one, and again when the pane gets
+  narrower, and keeps the cursor on the commit's hash.
 - `src/app/doc.rs` has property tests that build the rows from random
   commits and working directories, in both views. They check that each
   file shows its notice or its hunks, that every line shows up once

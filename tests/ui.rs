@@ -1105,7 +1105,7 @@ fn long_message_lines_scroll_sideways() {
 /// again when the pane gets narrower, with the cursor still on the
 /// line it was on.
 #[test]
-fn message_paragraphs_wrap_to_the_pane() {
+fn message_paragraphs_wrap_to_the_text_width_or_the_pane() {
     let s = Scratch::new();
     s.write("a.txt", "a\n");
     let long = format!("{}the\nend of it\n\n- a `list` item", "word ".repeat(40));
@@ -1126,7 +1126,32 @@ fn message_paragraphs_wrap_to_the_pane() {
             .filter(|r| matches!(r, Row::Meta(_)))
             .count()
     };
+    // In a pane wider than the text width, the message wraps to the text
+    // width.
+    ui.term = Terminal::new(TestBackend::new(220, 36)).expect("terminal");
+    ui.handle(AppEvent::Input(Event::Resize(220, 36)));
+    ui.draw();
+    assert!(ui.app.areas.doc.width > 100, "{:?}", ui.app.areas.doc);
+    assert_eq!(ui.app.detail.wrap, 72);
+    let widest = |ui: &Ui| {
+        let message = ui.app.detail.meta.iter().take_while(|m| {
+            !m.line
+                .spans
+                .iter()
+                .any(|s| s.content.starts_with("Signed-off-by"))
+        });
+        message.map(|m| m.line.width()).max().expect("the message")
+    };
+    assert!((60..=72).contains(&widest(&ui)), "{}", ui.screen());
+    let narrow = rows(&ui);
+    // Without a text width, it wraps to the pane.
+    let mut cfg = ui.app.cfg.clone();
+    cfg.text_width = 0;
+    ui.app.apply_config(cfg);
+    ui.draw();
+    assert!(widest(&ui) > 72, "{}", ui.screen());
     let wide = rows(&ui);
+    assert!(wide < narrow, "{}", ui.screen());
     // Put the cursor on the commit's hash, after the message.
     let hash = ui
         .app
@@ -1138,7 +1163,7 @@ fn message_paragraphs_wrap_to_the_pane() {
     ui.term = Terminal::new(TestBackend::new(90, 36)).expect("terminal");
     ui.handle(AppEvent::Input(Event::Resize(90, 36)));
     ui.draw();
-    assert!(rows(&ui) > wide, "{}", ui.screen());
+    assert!(rows(&ui) > narrow, "{}", ui.screen());
     let screen = ui.screen();
     assert!(screen.contains("end of it"), "{screen}");
     let Row::Meta(m) = ui.app.detail.rows[ui.app.detail.cursor] else {

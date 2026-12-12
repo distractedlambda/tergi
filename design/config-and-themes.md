@@ -102,6 +102,8 @@ lines reload the working directory and the commit on screen. The tab
 width, the date style and rainbow identifiers are read every frame, so
 they need nothing else. A new text width goes to the commit message
 boxes that are open, since each `TextArea` keeps its own for `gq`.
+Drawing reads it too, and rewraps the message in the detail pane when
+it changes, as it does when the pane's width changes.
 
 ## Themes
 
