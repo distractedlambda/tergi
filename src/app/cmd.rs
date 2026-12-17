@@ -1130,7 +1130,7 @@ impl App {
                 .hint(),
                 act(Some(Key::ch('a')), "Stage all", Cmd::StageAll).hint(),
                 act(Some(Key::ch('u')), "Unstage all", Cmd::UnstageAll),
-                act(None, "Stash changes", Cmd::StashPush),
+                act(Some(Key::ch('S')), "Stash changes…", Cmd::StashPush),
             ];
         };
         let id = c.id;
@@ -1222,13 +1222,15 @@ impl App {
                 "New branch here…",
                 Cmd::NewBranch(id.to_string().into()),
             ),
-            act(Some(Key::ch('T')), "New tag here…", Cmd::NewTag(id)),
+            act(Some(Key::ch('t')), "New tag here…", Cmd::NewTag(id)),
         ];
         v.extend(self.branches_action(id));
         v.extend(self.tags_action(id));
         v.extend([
+            // Space by itself selects the commit. In the menu it checks
+            // the commit out, as it checks out a branch in its menu.
             act(
-                Some(Key::ch('c')),
+                Some(Key::ch(' ')),
                 "Check out this commit",
                 Cmd::CheckoutCommit(id),
             ),
@@ -1659,13 +1661,13 @@ impl App {
                 .hint()
                 .enabled(!is_current),
             act(
-                Some(Key::ch('n')),
+                Some(Key::ch('b')),
                 "New branch from here…",
                 Cmd::NewBranch(name.clone()),
             )
             .hint(),
             act(
-                Some(Key::ch('R')),
+                Some(Key::ch('m')),
                 "Rename…",
                 Cmd::RenameBranch(name.clone()),
             ),
@@ -1702,7 +1704,7 @@ impl App {
                 Cmd::Merge(name.clone()),
             ));
             v.push(act(
-                Some(Key::ch('r')),
+                Some(Key::ch('R')),
                 format!("Rebase {cur} onto this"),
                 Cmd::RebaseOnto(name),
             ));
@@ -1722,7 +1724,7 @@ impl App {
             )
             .hint(),
             act(
-                Some(Key::ch('n')),
+                Some(Key::ch('b')),
                 "New branch from here…",
                 Cmd::NewBranch(full.clone()),
             )
@@ -1741,7 +1743,7 @@ impl App {
                 Cmd::Merge(full.clone()),
             ));
             v.push(act(
-                Some(Key::ch('r')),
+                Some(Key::ch('R')),
                 format!("Rebase {cur} onto this"),
                 Cmd::RebaseOnto(full),
             ));
@@ -1782,7 +1784,7 @@ impl App {
                 (format!("Tag {name}"), name, tag_actions(t))
             })
             .collect();
-        ref_submenu(Key::ch('t'), "Tags", subs)
+        ref_submenu(Key::ch('T'), "Tags", subs)
     }
 
     /// Hide the branch with this full name from the history, or show it
@@ -3349,7 +3351,7 @@ fn tag_actions(t: &Tag) -> Vec<ActionDef> {
         .hint(),
         act(Some(Key::ch('P')), "Push tag", Cmd::PushTag(t.name.clone())),
         act(
-            Some(Key::ch('n')),
+            Some(Key::ch('b')),
             "New branch from here…",
             Cmd::NewBranch(t.name.clone()),
         ),

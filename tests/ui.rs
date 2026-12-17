@@ -573,7 +573,7 @@ fn a_branch_at_a_commit_has_a_submenu() {
     ui.key(KeyCode::Right);
     assert_eq!(ui.app.overlays.len(), 2);
     // Choosing an action closes both menus.
-    ui.key(KeyCode::Char('R'));
+    ui.key(KeyCode::Char('m'));
     assert_eq!(ui.app.overlays.len(), 1);
     assert!(matches!(ui.app.overlays.last(), Some(Overlay::Input(_))));
 }
@@ -662,7 +662,7 @@ fn tags_at_a_commit_have_submenus() {
     ui.select_commit(2);
     ui.key(KeyCode::Char('.'));
     assert!(menu_labels(&ui).contains(&"Tag v0"));
-    ui.key(KeyCode::Char('t'));
+    ui.key(KeyCode::Char('T'));
     assert_eq!(ui.app.overlays.len(), 2);
     assert_eq!(top_menu(&ui).title.as_deref(), Some("v0"));
     assert!(menu_labels(&ui).contains(&"Push tag"));
@@ -672,7 +672,7 @@ fn tags_at_a_commit_have_submenus() {
     // An annotated tag counts as being at the commit it points at.
     ui.select_commit(1);
     ui.key(KeyCode::Char('.'));
-    ui.key(KeyCode::Char('t'));
+    ui.key(KeyCode::Char('T'));
     assert_eq!(top_menu(&ui).title.as_deref(), Some("Tags"));
     assert_eq!(menu_labels(&ui), ["v1", "v2"]);
     ui.key(KeyCode::Char('2'));

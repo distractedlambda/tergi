@@ -94,9 +94,10 @@ The keys work like vim's. Movement keys work by themselves. Actions on
 the selected item come after `.`, which opens the menu for it. Git
 operations on the whole repository come after `,`, which opens a menu
 of them in every pane, the rebase planner too. Both menus list their
-keys, and Esc closes them. An item with `▸` opens a submenu beside it.
-Its key, Enter, `l` or the right arrow opens it, and `h`, the left
-arrow or Esc goes back.
+keys, and Esc closes them. An action has the same key in every menu
+that offers it. An item with `▸` opens a submenu beside it. Its key,
+Enter, `l` or the right arrow opens it, and `h`, the left arrow or Esc
+goes back.
 
 The focused pane has a colored border. The bottom bar shows the most
 useful keys for it. Press `?` for the full list, or Ctrl+P to search
@@ -277,9 +278,10 @@ text width, `gq` breaks lines at 79 columns, as Vim does.
 | `.` Ctrl+K / Ctrl+J | Move the commit up or down |
 | `.A` | Amend the staged changes into this commit |
 | `.i` | Open the rebase planner from this commit |
-| `.b` / `.T` | New branch or tag here |
+| `.b` / `.t` | New branch or tag here |
 | `.B` | The menu of the branch whose head is the commit, as in the sidebar. With several, a menu of them, each with its own. |
-| `.t` | The same for the tags at the commit |
+| `.T` | The same for the tags at the commit |
+| `.` Space | Check out the commit, detaching HEAD |
 | `.C` / `.V` | Cherry-pick or revert |
 | `.F` | Fast-forward the current branch to here, if the commit is ahead of it |
 | `.R` | Rebase the current branch onto this commit |
@@ -290,15 +292,23 @@ Reword and squash open the message for editing at the top of the detail
 pane, where the commit's message is normally shown. Ctrl+Enter saves it
 and Esc cancels.
 
+On the working directory, the first entry of the history, `.c`, `.a`,
+`.u` and `.S` write a commit message, stage or unstage everything, and
+stash your changes, as in the git menu.
+
 On a stash, in the history or the sidebar, `.` Space applies it, `.g`
 pops it and `.d` drops it. `.H` hides it from the history, or shows it
 again.
 
-In the sidebar, Space folds a section, and `.` Space checks out the
-selected branch. `.H` hides the selected branch or remote branch from the
-history, or shows it again. `.F` on a remote fetches just that remote,
-from a dialog that only asks whether to prune. On a tag, `.P` pushes it
-to the remote that `git push` would push to, and `.d` deletes it.
+In the sidebar, Space folds a section. On a branch or a remote branch,
+`.` Space checks it out, `.b` makes a new branch there and `.R` rebases
+the current branch onto it, as on a commit in the history, and `.M`
+merges it into the current branch. `.m` renames a branch. `.H` hides
+the selected branch or remote branch from the history, or shows it
+again. `.F` on a remote fetches just that remote, from a dialog that
+only asks whether to prune. On a tag, `.P` pushes it to the remote that
+`git push` would push to, `.b` makes a new branch there, and `.d`
+deletes it.
 
 ### On several commits in the history
 

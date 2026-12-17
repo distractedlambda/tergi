@@ -81,6 +81,16 @@ Because the lists are built from the selection, the labels can say what
 an action will do. The detail pane says "Stage hunk" or "Discard lines"
 depending on what the cursor is on.
 
+An action has the same key in every list that offers it, so that its
+key only has to be learned once. `.` Space checks out, `.b` makes a
+new branch and `.R` rebases the current branch onto what is selected,
+whether that is a commit, a branch or a remote branch, and `.S` on the
+working directory's row stashes the changes as `,S` does. Case
+tells related actions apart: `.b` and `.t` make a branch or a tag at a
+commit, and `.B` and `.T` open the menus of the branches and tags that
+are already there. A key in a menu can be any key but plain `j`, `k`
+and `q`, which `overlay_key` takes for moving and closing first.
+
 ## Esc
 
 Esc backs out of whatever is open. In a text box it cancels or leaves
@@ -284,11 +294,11 @@ otherwise, so a menu has to have been drawn once (`Menu::area`) before
 a submenu of it is placed well. Esc, `h` or the left arrow closes only
 the submenu. Choosing anything else in it closes it and the menus it
 is a submenu of (`close_menus`) before the command runs. The history
-uses submenus for the branches and the tags at the selected commit
-(`branches_action` and `tags_action`, through `ref_submenu`): one
-branch gets one submenu with the same actions as its row in the
-sidebar, and several get a `Branches` submenu with one submenu for
-each. Tags work the same way, under `Tags`. Run from anywhere else, such as the palette,
+uses submenus, on `B` and `T`, for the branches and the tags at the
+selected commit (`branches_action` and `tags_action`, through
+`ref_submenu`): one branch gets one submenu with the same actions as
+its row in the sidebar, and several get a `Branches` submenu with one
+submenu for each. Tags work the same way, under `Tags`. Run from anywhere else, such as the palette,
 `Cmd::Submenu` opens an ordinary menu.
 
 Only the top menu records hits, as for any other overlay. A click that

@@ -276,12 +276,12 @@ the history. So the last answer is kept, keyed by the two commits, and
 forgotten whenever a batch of the walk changes the list.
 
 The menu also offers to rebase the current branch onto any commit but
-`HEAD` itself. That is the same `RebaseOnto` command as the branch menus
-use, holding the commit's hash instead of a ref name, since
-`git rebase` takes any revision. It needs no check like the one above:
-when the commit is already an ancestor, git reports the branch as up to
-date and changes nothing. With a detached `HEAD`, there is no branch,
-so it isn't offered.
+`HEAD` itself. That is the same `RebaseOnto` command, on the same key,
+`R`, as the branch menus use, holding the commit's hash instead of a
+ref name, since `git rebase` takes any revision. It needs no check like
+the one above: when the commit is already an ancestor, git reports the
+branch as up to date and changes nothing. With a detached `HEAD`, there
+is no branch, so it isn't offered.
 
 ## Drawing
 
