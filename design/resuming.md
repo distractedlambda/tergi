@@ -145,7 +145,8 @@ folder and config from a scratch directory, by restarting it:
 - `git_never_gets_the_resume_token` in `src/git/cli.rs` checks that
   `Git::base_command` takes the token away.
 - `tests/resume.rs` runs the tergi executable on a pseudo-terminal from
-  rustix and plays the terminal. It answers the two questions that
+  rustix and plays the terminal, with the harness in
+  `tests/common/pty.rs`. It answers the two questions that
   crossterm and ratatui ask while setting up, the terminal's attributes
   and the cursor position. `reports_until_the_user_quits` checks the
   report at start, another after Ctrl+Z, sending SIGCONT until it comes,
