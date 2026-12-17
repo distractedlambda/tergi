@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bstr::ByteSlice as _;
 
-use super::{App, Busy};
+use super::{App, Busy, Refused};
 use crate::git::rebase::RepoState;
 use crate::program_status::{State, Status};
 
@@ -44,6 +44,9 @@ impl Finished {
         took: Option<Duration>,
     ) -> Option<Finished> {
         match result {
+            // git refused, and tergi asks whether to force it
+            // (`App::offer_force`). That isn't a failure.
+            Err(e) if e.is::<Refused>() => None,
             Err(e) => Some(Finished {
                 ok: false,
                 msg: format!("{label} failed: {e:#}"),
@@ -273,5 +276,12 @@ mod tests {
                 msg: "Push failed: git push failed: rejected".into()
             })
         );
+        // A refusal that asks whether to force it doesn't, however slow.
+        let refused = Err(Refused {
+            why: "b isn't fully merged, so it wasn't deleted".into(),
+            force: crate::app::Cmd::DeleteBranch("b".into(), true),
+        }
+        .into());
+        assert_eq!(Finished::after("Delete branch", &refused, slow), None);
     }
 }

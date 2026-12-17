@@ -3427,6 +3427,119 @@ fn branches_and_remotes_whose_names_are_not_utf8() {
     assert_eq!(remote_rows(&ui), 1);
 }
 
+/// Choose Delete on the branch `name` in the sidebar, and answer yes to
+/// the question it asks first.
+fn delete_branch(ui: &mut Ui, name: &str) {
+    let row = ui
+        .app
+        .sidebar
+        .rows
+        .iter()
+        .position(|r| matches!(r, SideRow::Branch(i) if ui.app.refs.branches[*i].name == name))
+        .expect("a row for the branch");
+    ui.app.focus = Focus::Sidebar;
+    ui.app.sidebar_select(row);
+    ui.dot('d');
+    assert_eq!(question(ui), Some("Delete branch?"), "{}", ui.screen());
+    ui.key(KeyCode::Char('y'));
+}
+
+/// The title of the dialog on top, if it asks something.
+fn question(ui: &Ui) -> Option<&str> {
+    match ui.app.overlays.last() {
+        Some(Overlay::Confirm { title, .. }) => Some(title),
+        _ => None,
+    }
+}
+
+fn status_text(ui: &Ui) -> Option<&str> {
+    ui.app.status.as_ref().map(|s| s.0.as_str())
+}
+
+fn has_branch(s: &Scratch, name: &str) -> bool {
+    !s.sh(&["branch", "--list", name]).is_empty()
+}
+
+#[test]
+fn deleting_a_merged_branch_asks_once() {
+    let s = Scratch::new();
+    two_branches(&s);
+    s.sh(&["branch", "merged", "main~"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    delete_branch(&mut ui, "merged");
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(status_text(&ui), Some("Deleted merged"));
+    assert!(!has_branch(&s, "merged"));
+}
+
+#[test]
+fn deleting_an_unmerged_branch_asks_again() {
+    let s = Scratch::new();
+    two_branches(&s);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    let ask_twice = |ui: &mut Ui| {
+        delete_branch(ui, "side");
+        ui.settle();
+        assert_eq!(
+            question(ui),
+            Some("Delete unmerged branch?"),
+            "{}",
+            ui.screen()
+        );
+        let screen = ui.screen();
+        assert!(screen.contains("side isn't fully merged."), "{screen}");
+        assert!(screen.contains("Delete anyway (y)"), "{screen}");
+        assert_eq!(
+            status_text(ui),
+            Some("side isn't fully merged, so it wasn't deleted")
+        );
+        // git refusing isn't a failure, so the tab doesn't say so.
+        assert_eq!(ui.app.finished, None);
+    };
+
+    // Saying no to the second question keeps the branch.
+    ask_twice(&mut ui);
+    ui.key(KeyCode::Char('n'));
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.settle();
+    assert!(has_branch(&s, "side"));
+
+    // Saying yes deletes it.
+    ask_twice(&mut ui);
+    ui.key(KeyCode::Char('y'));
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(status_text(&ui), Some("Deleted side"));
+    assert!(!has_branch(&s, "side"));
+}
+
+#[test]
+fn no_second_question_on_top_of_a_menu_opened_meanwhile() {
+    let s = Scratch::new();
+    two_branches(&s);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    delete_branch(&mut ui, "side");
+    // The menu opens before git's answer is handled.
+    ui.key(KeyCode::Char('.'));
+    ui.settle();
+    assert_eq!(ui.app.overlays.len(), 1);
+    assert!(
+        matches!(ui.app.overlays.last(), Some(Overlay::Menu(_))),
+        "{}",
+        ui.screen()
+    );
+    assert_eq!(
+        status_text(&ui),
+        Some("side isn't fully merged, so it wasn't deleted")
+    );
+    assert!(has_branch(&s, "side"));
+}
+
 #[test]
 fn force_push_only_pushes_the_branch_the_menu_named() {
     let remote = tempfile::tempdir().expect("tempdir");

@@ -248,6 +248,21 @@ throw away. Some commands are adjusted before the dialog opens, so the
 dialog and the action agree. Discarding a whole section turns into
 discarding the files the dialog lists (see `staging.md`).
 
+Some commands only find out that they need to ask again once git has
+refused. Deleting a branch asks once, then runs `git branch -d`, which
+deletes only a branch that is fully merged. Git decides that against
+the branch's upstream or HEAD, by rules that have changed between
+versions, so tergi doesn't check it itself. When git refuses, the
+operation fails with a `Refused` error, which says why and holds the
+command that forces it: `Cmd::DeleteBranch` with its flag set, which
+runs `git branch -D`. `on_op_done` doesn't count that as a failure. It
+calls `offer_force`, which puts the reason in the status bar and opens
+a second `Confirm` dialog with the question `confirm_for` has for the
+forcing command. That comes after the user may have moved on. If a menu
+or dialog opened in the meantime, the question would go on top of it,
+and a key meant for that one, such as Enter, would answer it. So then
+only the status bar says why the branch is still there.
+
 ## Names in dialogs
 
 The text of a dialog draws the names of branches, remotes, tags,
@@ -449,6 +464,10 @@ above:
   It also checks that no menu has two items on one key.
   `space_in_the_menu_checks_out_a_commit` checks that `.` Space checks
   out, while Space by itself selects.
+- `deleting_a_merged_branch_asks_once`,
+  `deleting_an_unmerged_branch_asks_again` and
+  `no_second_question_on_top_of_a_menu_opened_meanwhile`, for the
+  question after git refuses.
 - `the_theme_menu_previews_themes` and
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at

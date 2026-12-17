@@ -125,6 +125,10 @@ because the root record's label is the terminal's title.
    count things, and each new count would be another report, so they
    add nothing.
 2. **Error**, after an operation failed, with its error as the message.
+   An operation that git refused unless forced, such as deleting a
+   branch that isn't fully merged, hasn't failed. tergi asks whether to
+   force it instead (see `commands-and-input.md`), and the tab says
+   nothing about it.
 3. **Blocked**, while a rebase, merge, cherry-pick or revert waits for
    the user to continue or abort it. The message is the banner's text,
    from `App::repo_state_text`. tergi leaves out `kind`, since none of

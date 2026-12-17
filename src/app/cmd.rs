@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use super::doc::{Depth, Row, Section, Source};
 use super::input::Target;
 use super::planner::{PlanAction, Planner};
-use super::{After, App, AppEvent, Focus, HISTORY_ROW_HEIGHT, Level, Selected, Suspend};
+use super::{After, App, AppEvent, Focus, HISTORY_ROW_HEIGHT, Level, Refused, Selected, Suspend};
 use crate::config;
 use crate::git::ObjectId;
 use crate::git::commit::FileTexts;
@@ -263,6 +263,8 @@ pub enum Cmd {
     Checkout(BString),
     CheckoutRemote(BString, BString),
     RenameBranch(BString),
+    /// Delete a branch, forced (`git branch -D`) if the flag is set. Only
+    /// git refusing the unforced one leads to the forced one (`Refused`).
     DeleteBranch(BString, bool),
     DeleteRemoteBranch(BString, BString),
     SetUpstream(BString),
@@ -1680,12 +1682,6 @@ impl App {
             .hint()
             .enabled(!is_current),
             act(
-                Some(Key::ch('D')),
-                "Force delete",
-                Cmd::DeleteBranch(name.clone(), true),
-            )
-            .enabled(!is_current),
-            act(
                 Some(Key::ch('u')),
                 "Set upstream…",
                 Cmd::SetUpstream(name.clone()),
@@ -1883,17 +1879,19 @@ impl App {
                 ],
                 "Reset",
             ),
-            Cmd::DeleteBranch(name, force) => s(
+            Cmd::DeleteBranch(name, false) => s(
                 "Delete branch?",
-                if *force {
-                    prose![
-                        Name(name),
-                        " isn't merged. Its commits may be lost if nothing else points at them."
-                    ]
-                } else {
-                    prose!["Delete the branch ", Name(name), "?"]
-                },
+                prose!["Delete the branch ", Name(name), "?"],
                 "Delete",
+            ),
+            // Asked after git refused to delete it (`offer_force`).
+            Cmd::DeleteBranch(name, true) => s(
+                "Delete unmerged branch?",
+                prose![
+                    Name(name),
+                    " isn't fully merged. Its commits may be lost if nothing else points at them."
+                ],
+                "Delete anyway",
             ),
             Cmd::DeleteRemoteBranch(r, b) => s(
                 "Delete remote branch?",
@@ -1935,6 +1933,29 @@ impl App {
                 "Stage all and commit",
             ),
             _ => None,
+        }
+    }
+
+    /// Say why git refused to do something (`Refused`), and ask whether
+    /// to force it, with the question that `confirm_for` has for the
+    /// command that forces it.
+    pub(super) fn offer_force(&mut self, refused: Refused) {
+        self.set_status(refused.why, Level::Warn);
+        // The operation ends after the user may have moved on. If a menu
+        // or dialog opened in the meantime, the question would go on top
+        // of it, and a key meant for that one, such as Enter, would answer
+        // it. So it's only asked when nothing else is open. Otherwise the
+        // status bar says why nothing happened, and the user can try again.
+        if !self.overlays.is_empty() {
+            return;
+        }
+        if let Some((title, body, yes_label)) = self.confirm_for(&refused.force) {
+            self.overlays.push(Overlay::Confirm {
+                title,
+                body,
+                yes: Cmd::Confirmed(Box::new(refused.force)),
+                yes_label,
+            });
         }
     }
 
@@ -2798,11 +2819,15 @@ impl App {
                 self.spawn_op("Delete branch", After::Nothing, move |r, _| async move {
                     match ops::delete_branch(&r.git, &b, force).await {
                         Ok(()) => Ok(format!("Deleted {b}")),
+                        // Whether a branch is merged is git's to say. It checks
+                        // against the upstream or HEAD, by rules that have
+                        // changed between versions, so ask once it has refused.
                         Err(e) if !force && format!("{e:#}").contains("not fully merged") => {
-                            Err(anyhow::anyhow!(
-                                "{b} isn't fully merged. Merge it first, \
-                         or use Force delete (D) if you're sure.\n\n{e:#}"
-                            ))
+                            Err(Refused {
+                                why: format!("{b} isn't fully merged, so it wasn't deleted"),
+                                force: Cmd::DeleteBranch(b, true),
+                            }
+                            .into())
                         }
                         Err(e) => Err(e),
                     }

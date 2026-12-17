@@ -105,7 +105,10 @@ holds its label, the top bar shows a spinner, and starting another one
 only shows "Please wait". An operation can report progress lines, which
 the top bar shows. When it finishes, `on_op_done` shows the result,
 applies its `After` action, such as clearing the commit message, and
-refreshes everything.
+refreshes everything. An operation that git refused, but would do if
+forced, fails with a `Refused` error, and then `on_op_done` asks
+whether to force it instead of showing an error (see
+`commands-and-input.md`).
 
 File watcher events are ignored while an operation runs. Git changes
 many files during a rebase or a checkout, and the refresh at the end

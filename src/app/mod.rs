@@ -172,6 +172,26 @@ pub struct OpResult {
     pub after: After,
 }
 
+/// What an operation fails with when git refused to do something that it
+/// would do if forced, such as deleting a branch that isn't fully merged.
+/// `on_op_done` doesn't count it as a failure. It asks whether to run
+/// `force`, the command that forces it, with the question that
+/// `confirm_for` has for that command (`App::offer_force`).
+#[derive(Debug)]
+pub struct Refused {
+    /// Why nothing happened, for the status bar.
+    pub why: String,
+    pub force: Cmd,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What to do in the UI once an operation succeeds.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum After {
@@ -1785,10 +1805,13 @@ impl App {
                     After::Nothing => {}
                 }
             }
-            Err(e) => {
-                self.set_status(format!("{} failed", r.label), Level::Error);
-                self.show_error(&format!("{} failed", r.label), &e);
-            }
+            Err(e) => match e.downcast::<Refused>() {
+                Ok(refused) => self.offer_force(refused),
+                Err(e) => {
+                    self.set_status(format!("{} failed", r.label), Level::Error);
+                    self.show_error(&format!("{} failed", r.label), &e);
+                }
+            },
         }
         self.refresh(REFRESH_ALL);
     }

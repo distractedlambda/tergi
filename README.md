@@ -303,12 +303,13 @@ again.
 In the sidebar, Space folds a section. On a branch or a remote branch,
 `.` Space checks it out, `.b` makes a new branch there and `.R` rebases
 the current branch onto it, as on a commit in the history, and `.M`
-merges it into the current branch. `.m` renames a branch. `.H` hides
-the selected branch or remote branch from the history, or shows it
-again. `.F` on a remote fetches just that remote, from a dialog that
-only asks whether to prune. On a tag, `.P` pushes it to the remote that
-`git push` would push to, `.b` makes a new branch there, and `.d`
-deletes it.
+merges it into the current branch. `.m` renames a branch, and `.d`
+deletes it, after asking. If git won't delete it because it isn't fully
+merged, tergi asks again whether to delete it anyway. `.H` hides the
+selected branch or remote branch from the history, or shows it again.
+`.F` on a remote fetches just that remote, from a dialog that only asks
+whether to prune. On a tag, `.P` pushes it to the remote that `git push`
+would push to, `.b` makes a new branch there, and `.d` deletes it.
 
 ### On several commits in the history
 
