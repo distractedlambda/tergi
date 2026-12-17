@@ -15,7 +15,7 @@ use ratatui::style::Color;
 use bstr::BString;
 use common::Scratch;
 use common::ui::Ui;
-use tergi::app::cmd::{Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
+use tergi::app::cmd::{ActionDef, Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
 use tergi::app::input::{SCROLL_LOCK, Target};
 use tergi::app::planner::PlanAction;
@@ -684,6 +684,113 @@ fn tags_at_a_commit_have_submenus() {
         ui.app.overlays.last(),
         Some(Overlay::Confirm { .. })
     ));
+}
+
+/// What a command does, for the actions that more than one menu offers.
+fn action_kind(cmd: &Cmd) -> Option<&'static str> {
+    Some(match cmd {
+        Cmd::CheckoutCommit(_) | Cmd::Checkout(_) | Cmd::CheckoutRemote(..) => "check out",
+        Cmd::NewBranch(_) => "new branch",
+        Cmd::RebaseOnto(_) => "rebase onto",
+        Cmd::Merge(_) => "merge",
+        _ => return None,
+    })
+}
+
+/// Go through the menu `items`, titled `title`, and its submenus. Check
+/// that no two enabled items of one menu have the same key, and record
+/// the key of each item that `action_kind` knows, with the menu it is in.
+fn walk_menu(title: &str, items: &[ActionDef], keys: &mut Vec<(&str, Option<String>, String)>) {
+    let mut seen = HashSet::new();
+    for a in items {
+        if a.enabled
+            && let Some(k) = a.key
+        {
+            assert!(
+                seen.insert(k.label()),
+                "two items on {} in {title}",
+                k.label()
+            );
+        }
+        if let Some(kind) = action_kind(&a.cmd) {
+            keys.push((kind, a.key.map(|k| k.label()), title.to_string()));
+        }
+        if let Cmd::Submenu { title, items } = &a.cmd {
+            walk_menu(title, items, keys);
+        }
+    }
+}
+
+#[test]
+fn an_action_has_the_same_key_in_every_menu() {
+    let s = two_commits();
+    s.sh(&["branch", "feature", "HEAD~"]);
+    s.sh(&["update-ref", "refs/remotes/origin/feature", "HEAD~"]);
+    s.sh(&["tag", "v1", "HEAD~"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.wait("the refs", |u| {
+        u.app.refs.remote_branches.len() == 1 && u.app.refs.tags.len() == 1
+    });
+
+    // The commit's menu and the menus of the branches and the tag at it.
+    ui.select_commit(2);
+    let menu: Vec<ActionDef> = ui
+        .app
+        .actions(Context::History)
+        .into_iter()
+        .filter(|a| a.menu)
+        .collect();
+    let mut keys = Vec::new();
+    walk_menu("the commit's menu", &menu, &mut keys);
+    for (kind, menus) in [
+        ("check out", 3),
+        ("new branch", 4),
+        ("rebase onto", 3),
+        ("merge", 2),
+    ] {
+        let found: Vec<_> = keys.iter().filter(|(k, ..)| *k == kind).collect();
+        assert_eq!(found.len(), menus, "{kind}: {found:?}");
+        let (_, first, _) = found[0];
+        assert!(first.is_some(), "{kind}: {found:?}");
+        for (_, key, title) in &found {
+            assert_eq!(key, first, "{kind} in {title}: {found:?}");
+        }
+    }
+
+    // The working directory's menu and the git menu.
+    ui.app.select_history(0);
+    let git = ui.app.repo_actions();
+    let mut shared = 0;
+    for a in ui
+        .app
+        .actions(Context::History)
+        .into_iter()
+        .filter(|a| a.menu)
+    {
+        if let Some(g) = git.iter().find(|g| g.cmd == a.cmd) {
+            assert_eq!(a.key, g.key, "{}", a.label);
+            shared += 1;
+        }
+    }
+    assert!(shared > 0);
+}
+
+#[test]
+fn space_in_the_menu_checks_out_a_commit() {
+    let s = two_commits();
+    let first = s.sh(&["rev-parse", "HEAD~"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(2);
+    ui.dot(' ');
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    // It checks out the commit, rather than selecting it as Space does by
+    // itself.
+    assert!(ui.app.history.marked().is_none());
+    assert_eq!(s.sh(&["rev-parse", "HEAD"]), first);
+    ui.wait("the detached HEAD", |u| u.app.refs.head_branch.is_none());
 }
 
 #[test]

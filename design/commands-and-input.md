@@ -411,6 +411,12 @@ above:
 - `a_branch_at_a_commit_has_a_submenu`,
   `several_branches_at_a_commit_have_a_submenu_each` and
   `tags_at_a_commit_have_submenus`, for submenus.
+- `an_action_has_the_same_key_in_every_menu`, which compares the keys
+  in a commit's menu with those in the menus of the branches and the tag
+  at it, and those on the working directory's row with the git menu.
+  It also checks that no menu has two items on one key.
+  `space_in_the_menu_checks_out_a_commit` checks that `.` Space checks
+  out, while Space by itself selects.
 - `the_theme_menu_previews_themes` and
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at
