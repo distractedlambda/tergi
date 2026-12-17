@@ -391,7 +391,7 @@ puts the cursor back on the same file and hunk by path (see
   model takes the old side from the file it came from. Run
   them with `PROPTEST_CASES=5000` after changing `patch.rs`, `ops.rs` or
   `workdir.rs`. Their saved failures are in
-  `tests/patch_props.proptest-regressions`.
+  `proptest-regressions/patch_props.txt`.
 - `tests/path_props.rs` makes files with odd names, such as names with
   spaces, quotes, tabs, newlines or ` b/` in them, and names that aren't
   UTF-8. It gives each file

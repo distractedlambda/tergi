@@ -207,8 +207,10 @@ in detail. Read it before changing the watcher.
   over several files. Most property tests run 256 cases by default, and
   slow ones run fewer. Set `PROPTEST_CASES=5000` to search
   harder after changing the code they cover. When one fails, proptest
-  saves the case under `proptest-regressions/` (or next to the file in
-  `tests/`) and runs it first from then on. Check those files in.
+  saves the case under `proptest-regressions/`, in a file named after
+  the test's path below `src/` or `tests/` (`tests/patch_props.rs`
+  saves to `proptest-regressions/patch_props.txt`), and runs it first
+  from then on. Check those files in.
 - Property tests in `tests/` use `common::split_proptest!`, which splits
   their cases over several tests so that they run at the same time.
   `PROPTEST_CASES` still sets the total.
