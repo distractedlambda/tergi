@@ -24,4 +24,6 @@ with the known gaps.
 - [config-and-themes.md](config-and-themes.md): the config file and how
   themes are built.
 - [watching.md](watching.md): refreshing when files change.
+- [resuming.md](resuming.md): telling the terminal how to bring tergi
+  back after it restarts.
 - [text-width.md](text-width.md): measuring and drawing text.

@@ -445,6 +445,30 @@ watching fails, tergi falls back to checking every few seconds and says
 so in the status bar. It also refreshes whenever the terminal window
 gets focus.
 
+## Coming back after the terminal restarts
+
+Some terminals, such as [Rex](https://www.superlogical.com/rex/docs),
+can start the programs in their panes again after the terminal itself
+restarts. tergi tells such a terminal how to open it again, with the
+[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume):
+the command is `tergi` and the full path of the repository. It takes
+the command back when you quit with `q`, but not when it ends because
+the terminal closed. Only the repository comes back, not the selection
+or a commit message you were writing.
+
+Rex only runs a command that a rule in its config trusts. This rule
+trusts tergi in any repository under your home directory:
+
+```lua
+rex.set("resume.trust.tergi", {
+  command = { "tergi", rex.match.under("~") },
+})
+```
+
+A rule with `detect = true` doesn't help, because Rex prefers the
+command tergi reports. If you start tergi by its path rather than from
+your `PATH`, the command has that path, and the rule has to name it.
+
 ## Configuration
 
 tergi reads `~/.config/tergi/config.toml` on Linux. On macOS it uses

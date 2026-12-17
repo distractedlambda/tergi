@@ -11,6 +11,7 @@ use tokio_stream::StreamExt as _;
 
 use tergi::app::{App, AppEvent, REFRESH_ALL, Repo, Suspend};
 use tergi::config::Config;
+use tergi::resume::Reporter;
 use tergi::state::Store;
 use tergi::terminal;
 
@@ -59,6 +60,12 @@ fn main() -> ExitCode {
 
 async fn run(path: &Path) -> Result<()> {
     let repo = Repo::open(path).await?;
+    let resume = Reporter::from_env(&repo.workdir);
+    let report = || {
+        if let Some(r) = &resume {
+            terminal::write_raw(&r.report());
+        }
+    };
     let config_path = Config::path();
     let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     terminal::install_panic_hook();
@@ -67,6 +74,7 @@ async fn run(path: &Path) -> Result<()> {
     app.config_path = config_path;
     app.store = Store::default_path().map(|p| Store::new(p, &app.repo.common_dir));
     app.start();
+    report();
 
     let result = async {
         let mut pointer = "default";
@@ -123,6 +131,9 @@ async fn run(path: &Path) -> Result<()> {
                     Suspend::Edit(file) => edit(&app.repo, &file).await,
                 };
                 terminal::resume(&mut term)?;
+                // While we were away, another program may have told the
+                // terminal how to bring it back in our place.
+                report();
                 input = EventStream::new();
                 pointer = "default";
                 cursor_mode = None;
@@ -136,6 +147,11 @@ async fn run(path: &Path) -> Result<()> {
     }
     .await;
 
+    if app.quit
+        && let Some(r) = &resume
+    {
+        terminal::write_raw(&r.clear());
+    }
     terminal::restore();
     app.finish_saving().await;
     result
@@ -153,6 +169,7 @@ async fn edit(repo: &Repo, file: &Path) -> Result<()> {
         .arg("editor")
         .arg(file)
         .current_dir(&repo.workdir)
+        .env_remove(tergi::resume::TOKEN)
         .status()
         .await
         .context("could not start the editor")?;

@@ -121,6 +121,15 @@ them fail instead of asking on the terminal (`design/running-git.md`).
 Integration tests set `repo.exe` to `CARGO_BIN_EXE_tergi`, because the
 current executable there is the test runner.
 
+### Resuming after the terminal restarts
+
+In a terminal that sets `OSC7577_TOKEN`, such as Rex, tergi reports the
+command that opens the same repository again (`src/resume.rs`,
+`design/resuming.md`). Nothing tergi starts may get the token, and the
+crate can't remove it from its own environment without unsafe code, so
+every place that starts a program calls `env_remove(resume::TOKEN)`, as
+`Git::base_command` does.
+
 ### Commands and actions
 
 `app/cmd.rs` defines `Cmd`, every action the user can take. Each pane

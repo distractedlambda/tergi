@@ -44,7 +44,8 @@ handler can't do that itself, so it sets `App::suspend`, and the loop
 does the rest. It drops the terminal event stream, so crossterm stops
 reading keys meant for the editor. Then it restores the terminal, runs
 the editor or stops the process, sets up the terminal again and
-refreshes everything.
+refreshes everything. A terminal that can resume programs hears again
+how to bring tergi back (see `resuming.md`).
 
 ## Background tasks
 

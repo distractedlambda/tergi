@@ -22,6 +22,7 @@ mod rebase;
 mod rebase_props;
 mod rebase_stop_props;
 mod refs_props;
+mod resume;
 mod revert;
 mod split;
 mod staging;

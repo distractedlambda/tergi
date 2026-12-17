@@ -102,6 +102,9 @@ impl Git {
         // magic can turn that off for one path. The other settings of this
         // kind work together with `ops::pathspec`.
         cmd.env_remove("GIT_ICASE_PATHSPECS");
+        // tergi tells the terminal how to bring it back, so nothing it
+        // starts should do it in its place (`design/resuming.md`).
+        cmd.env_remove(crate::resume::TOKEN);
         // ssh asks for passphrases, passwords and new host keys on
         // /dev/tty, which tergi owns. With this, ssh runs an askpass
         // program instead, even with a terminal. The default one always
@@ -621,6 +624,15 @@ mod tests {
             assert_eq!(BStr::new(&out.stdout), BStr::new(&expected), "{shell:?}");
         }
         assert!(shell_quote(b"a\0b").is_err());
+    }
+
+    #[test]
+    fn git_never_gets_the_resume_token() {
+        let cmd = Git::new(".").base_command();
+        let token = cmd
+            .get_envs()
+            .find(|(k, _)| *k == OsStr::new(crate::resume::TOKEN));
+        assert_eq!(token, Some((OsStr::new(crate::resume::TOKEN), None)));
     }
 
     #[test]
