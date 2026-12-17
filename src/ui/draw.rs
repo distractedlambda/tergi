@@ -26,7 +26,8 @@ use crate::git::words::{Piece, inline_text};
 use crate::highlight::LineSpans;
 use crate::theme::{SyntaxColors, Theme};
 use crate::ui::markdown;
-use crate::ui::text::{self, put, put_line, truncate, width};
+use crate::ui::prose::{Name, Prose, prose};
+use crate::ui::text::{self, put, put_line, put_prose, truncate, width};
 use crate::util::{format_day, short_date};
 
 type Hits = Vec<(Rect, Target)>;
@@ -928,8 +929,16 @@ fn draw_history(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             let y = a.y + l as u16;
             let w = a.width.saturating_sub(2);
             let msg = format!("Couldn't read the history: {err}");
-            for (line, y) in wrap(&msg, usize::from(w)).iter().zip(y..a.bottom()) {
-                put(buf, a.x + 1, y, line, w, Style::default().fg(t.error));
+            let lines = Prose::from(msg).wrap(usize::from(w));
+            for (line, y) in lines.iter().zip(y..a.bottom()) {
+                put(
+                    buf,
+                    a.x + 1,
+                    y,
+                    line.as_str(),
+                    w,
+                    Style::default().fg(t.error),
+                );
             }
         }
     }
@@ -991,15 +1000,16 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         let focused = app.edit.is_some() || app.focus == Focus::Message;
         let lit = focused || message_box_selected(app);
         let editing;
+        let no_hint = Prose::default();
         let (label, hint, text) = match &app.edit {
-            Some(e) => (e.input.title.as_str(), e.input.hint.as_str(), &e.input.text),
-            None if app.amend => ("Amend last commit", "", &app.message),
+            Some(e) => (e.input.title.as_str(), &e.input.hint, &e.input.text),
+            None if app.amend => ("Amend last commit", &no_hint, &app.message),
             None => match &app.editing {
                 Some(e) => {
                     editing = format!("Commit the edit of {}", e.commit.short());
-                    (editing.as_str(), "", &app.message)
+                    (editing.as_str(), &no_hint, &app.message)
                 }
-                None => ("Commit message", "", &app.message),
+                None => ("Commit message", &no_hint, &app.message),
             },
         };
         // The vim mode goes at the right end of the label's row.
@@ -1023,13 +1033,14 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 .add_modifier(Modifier::BOLD),
         );
         if !hint.is_empty() {
-            put(
+            put_prose(
                 buf,
                 x + 2,
                 label_y,
                 hint,
                 right.saturating_sub(x + 2),
                 Style::default().fg(t.dim),
+                Style::default().fg(t.code()),
             );
         }
         let m = app.areas.message;
@@ -2138,24 +2149,6 @@ fn frame(buf: &mut Buffer, r: Rect, t: &Theme, title: Option<&str>) {
     b.render(r, buf);
 }
 
-fn wrap(text: &str, w: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for para in text.split('\n') {
-        let mut line = String::new();
-        for word in para.split(' ') {
-            if !line.is_empty() && width(&line, 4) + 1 + width(word, 4) > w {
-                out.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        out.push(line);
-    }
-    out
-}
-
 fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -> Option<Position> {
     let theme = app.theme.clone();
     let t = &theme;
@@ -2275,21 +2268,23 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 yes_label,
             } => {
                 let w = 64u16.min(area.width.saturating_sub(4));
-                let lines = wrap(body, usize::from(w.saturating_sub(4)));
+                let lines = body.wrap(usize::from(w.saturating_sub(4)));
                 let h = lines.len() as u16 + 5;
                 let r = centered(area, w, h);
                 frame(buf, r, t, Some(title));
                 if top {
                     hits.push((r, Target::Overlay));
                 }
+                let st = Style::default().bg(t.panel).fg(t.fg);
                 for (i, l) in lines.iter().enumerate() {
-                    put(
+                    put_prose(
                         buf,
                         r.x + 2,
                         r.y + 2 + i as u16,
                         l,
                         r.width.saturating_sub(4),
-                        Style::default().bg(t.panel).fg(t.fg),
+                        st,
+                        st.fg(t.code()),
                     );
                 }
                 let by = r.bottom().saturating_sub(2);
@@ -2311,7 +2306,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
             }
             Overlay::Input(b) => {
                 let w = if b.text.multiline { 80u16 } else { 60 }.min(area.width.saturating_sub(4));
-                let hint_lines = wrap(&b.hint, usize::from(w.saturating_sub(4)));
+                let hint_lines = b.hint.wrap(usize::from(w.saturating_sub(4)));
                 let text_h: u16 = if b.text.multiline { 10 } else { 1 };
                 let h = text_h + hint_lines.len() as u16 + 6;
                 let r = centered(area, w, h);
@@ -2319,14 +2314,16 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 if top {
                     hits.push((r, Target::Overlay));
                 }
+                let st = Style::default().bg(t.panel).fg(t.dim);
                 for (i, l) in hint_lines.iter().enumerate() {
-                    put(
+                    put_prose(
                         buf,
                         r.x + 2,
                         r.y + 1 + i as u16,
                         l,
                         r.width.saturating_sub(4),
-                        Style::default().bg(t.panel).fg(t.dim),
+                        st,
+                        st.fg(t.code()),
                     );
                 }
                 let tr = Rect::new(
@@ -2380,8 +2377,8 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
             }
             Overlay::Fetch(d) => {
                 let heading = match &d.single {
-                    Some(r) => format!("Fetch from {}", r.to_str_lossy()),
-                    None => "Remotes:".to_string(),
+                    Some(r) => prose!["Fetch from ", Name(r)],
+                    None => "Remotes:".into(),
                 };
                 let list: Vec<Choice> = d
                     .remotes
@@ -2404,7 +2401,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 draw_choices(t, mouse, buf, hits, area, top, &dialog, &mut d.scroll);
             }
             Overlay::Push(d) => {
-                let heading = format!("Push {} to:", d.branch.to_str_lossy());
+                let heading = prose!["Push ", Name(&d.branch), " to:"];
                 let mut list: Vec<Choice> = d
                     .remotes
                     .iter()
@@ -2570,7 +2567,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 error,
             } => {
                 let w = 80u16.min(area.width.saturating_sub(4));
-                let lines = wrap(body, usize::from(w.saturating_sub(4)));
+                let lines = body.wrap(usize::from(w.saturating_sub(4)));
                 let max_body = area.height.saturating_sub(8);
                 let body_h = (lines.len() as u16).min(max_body);
                 let r = centered(area, w, body_h + 5);
@@ -2586,17 +2583,15 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     .take(usize::from(body_h))
                     .enumerate()
                 {
-                    put(
+                    let st = Style::default().bg(t.panel);
+                    put_prose(
                         buf,
                         r.x + 2,
                         r.y + 1 + i as u16,
                         l,
                         r.width.saturating_sub(4),
-                        Style::default().bg(t.panel).fg(if i == 0 && *scroll == 0 {
-                            color
-                        } else {
-                            t.fg
-                        }),
+                        st.fg(if i == 0 && *scroll == 0 { color } else { t.fg }),
+                        st.fg(t.code()),
                     );
                 }
                 draw_dialog_buttons(
@@ -2644,7 +2639,7 @@ impl Choice {
 /// a `Target::Checkbox` with its number.
 struct ChoiceDialog<'a> {
     title: &'a str,
-    heading: &'a str,
+    heading: &'a Prose,
     list: &'a [Choice],
     options: &'a [Choice],
     selected: usize,
@@ -2672,7 +2667,7 @@ fn draw_choices(
         .max()
         .unwrap_or(0);
     let w = (longest as u16 + 10)
-        .max(width(d.heading, 4) as u16 + 4)
+        .max(width(d.heading.as_str(), 4) as u16 + 4)
         .max(48)
         .min(area.width.saturating_sub(4));
     let n = d.list.len();
@@ -2695,13 +2690,15 @@ fn draw_choices(
     if top {
         hits.push((r, Target::Overlay));
     }
-    put(
+    let st = Style::default().bg(t.panel).fg(t.dim);
+    put_prose(
         buf,
         r.x + 2,
         r.y + 1,
         d.heading,
         r.width.saturating_sub(4),
-        Style::default().bg(t.panel).fg(t.dim),
+        st,
+        st.fg(t.code()),
     );
     let first = *scroll;
     let rows = (first..first + visible)

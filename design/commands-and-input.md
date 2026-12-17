@@ -248,6 +248,38 @@ throw away. Some commands are adjusted before the dialog opens, so the
 dialog and the action agree. Discarding a whole section turns into
 discarding the files the dialog lists (see `staging.md`).
 
+## Names in dialogs
+
+The text of a dialog draws the names of branches, remotes, tags,
+commits, stashes and files in the color of code in commit messages
+(`Theme::code`), and the words around them in the dialog's text color.
+The text is a `Prose` (`src/ui/prose.rs`), in which the code that
+builds the dialog marks each name as it puts it in:
+
+```rust
+prose!["This deletes ", Name(b), " on ", Name(r), " for everyone."]
+```
+
+Names are never found by reading them back out of a string, because a
+ref name, a path or a stash message can have any character in it. A
+stash is named by its message, without quotes. The color shows where
+it starts and ends, as code spans in commit messages don't show their
+backticks. `draw.rs` picks the colors while it draws, so a dialog that
+is open when the theme changes, as when the config file is edited,
+gets the new ones. `Prose::wrap` breaks the text into lines at spaces,
+and `text::put_prose` draws each line.
+
+The message of a `Confirm` dialog, the hint of an `Input` box, the
+headings of the fetch and push dialogs and the text of a `Message` are
+all `Prose`. A `Message` mostly shows an error from git, which stays
+plain. The errors that the app writes itself and that name something,
+such as a branch that isn't checked out any more, are `Prose`
+themselves. `Prose` implements `std::error::Error`, so they go through
+`anyhow` like any other error, and `App::show_error` keeps their names
+with `Prose::from_error`. Menus, the titles in dialog frames, the rows
+of the fetch and push dialogs, the hint bar and the status bar draw
+names plainly.
+
 ## Overlays
 
 Menus and dialogs are `Overlay`s, kept as a stack in `App::overlays`.
@@ -421,6 +453,11 @@ above:
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at
   many small sizes to catch layout code that panics.
+- `names_in_dialogs_are_drawn_like_code`, which also changes the theme
+  while a dialog is open. The unit tests in `ui/prose.rs` check that
+  `Prose::wrap` breaks lines as plain text was broken before, and keeps
+  the names where they were, and that `Prose::from_error` writes an
+  error as `{:#}` does.
 - `clicks_on_detail_rows_that_are_gone_do_nothing`.
 - `fetch_asks_which_remotes_and_remembers_the_choices`, which also
   opens the app again to see that the choices are kept.
@@ -440,5 +477,8 @@ exists, and that a submenu is always on top of a menu.
   step of its own.
 
 - Keys can't be changed.
+- The errors that the code in `src/git/` writes, such as "The new
+  message for commit … is empty.", draw the names in them plainly. That
+  code doesn't use the types of the UI.
 - The hint bar shows as many hints as fit and drops the rest. There is
   no sign that some are missing.

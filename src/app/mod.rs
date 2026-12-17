@@ -35,6 +35,7 @@ use crate::git::workdir::Workdir;
 use crate::highlight::{self, FileHighlight, Highlighter};
 use crate::state::{self, Store};
 use crate::theme::Theme;
+use crate::ui::prose::Prose;
 use crate::ui::textarea::{Register, TextArea};
 use crate::util::Generation;
 use crate::watch;
@@ -1055,7 +1056,7 @@ impl App {
     pub fn show_error(&mut self, title: &str, err: &anyhow::Error) {
         self.overlays.push(cmd::Overlay::Message {
             title: title.to_string(),
-            body: format!("{err:#}"),
+            body: Prose::from_error(err),
             scroll: 0,
             error: true,
         });

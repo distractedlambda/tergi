@@ -91,6 +91,8 @@ Everything that draws text goes through `draw`:
 - `put` draws a string in one style. Most of the UI uses it.
 - `put_line` draws a ratatui `Line` span by span. The commit details use
   it.
+- `put_prose` draws a line of a dialog's text, with the names in it in
+  another style (`commands-and-input.md`).
 - `draw_code` in `ui/draw.rs` draws a line of a diff, with a style for
   each grapheme from the syntax colors and word marks.
 - `TextArea::render` draws commit messages and prompts.
@@ -168,5 +170,5 @@ width between the borders.
   Unicode versions, so very new emoji may be measured differently.
 - `put_line` measures tabs from the start of each span, not the start of
   the line.
-- `wrap` in `ui/draw.rs` breaks text at spaces only. A word longer than
-  the line is cut off.
+- `Prose::wrap` in `ui/prose.rs`, which wraps the text of dialogs,
+  breaks it at spaces only. A word longer than the line is cut off.

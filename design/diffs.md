@@ -442,13 +442,14 @@ them puts the cursor on the subject (`Detail::message_stop`).
 
 `src/ui/markdown.rs` draws the message as Markdown, with
 pulldown-cmark: paragraphs are joined and wrapped again to the
-narrower of the text width (`text_width`) and the pane, lists and quotes get markers and indents, code gets the color of
-strings, and fenced code that names a language we lex gets syntax
-colors. Code blocks, tables and HTML keep their lines, and those
-scroll sideways (`Scrolls::Message`). Copying (`.y`, `.Y`) and editing
-use the message as it was written. So does the editor for a reword or
-squash, which takes the place of the drawn message
-(`Detail::hide_message`).
+narrower of the text width (`text_width`) and the pane, lists and
+quotes get markers and indents, code gets the color of strings
+(`Theme::code`, which names in dialogs get too), and fenced code that
+names a language we lex gets syntax colors. Code blocks, tables and
+HTML keep their lines, and those scroll sideways (`Scrolls::Message`).
+Copying (`.y`, `.Y`) and editing use the message as it was written. So
+does the editor for a reword or squash, which takes the place of the
+drawn message (`Detail::hide_message`).
 
 The subject is git's: the first paragraph, its lines joined by spaces
 (`markdown::split_message`). It only gets the inline parts of Markdown,

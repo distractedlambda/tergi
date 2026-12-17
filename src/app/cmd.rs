@@ -24,6 +24,7 @@ use crate::git::diff::FileDiff;
 use crate::git::ops::{self, ApplyMode, ResetMode};
 use crate::git::rebase::{self, Action, Outcome, RepoState};
 use crate::git::refs::{Branch, Refs, RemoteBranch, Tag};
+use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::textarea::TextArea;
 use crate::util::{fs_path, os_str};
 
@@ -527,7 +528,7 @@ pub enum Purpose {
 
 pub struct InputBox {
     pub title: String,
-    pub hint: String,
+    pub hint: Prose,
     pub text: TextArea,
     pub purpose: Purpose,
 }
@@ -703,7 +704,7 @@ pub enum Overlay {
     Menu(Menu),
     Confirm {
         title: String,
-        body: String,
+        body: Prose,
         yes: Cmd,
         yes_label: String,
     },
@@ -720,7 +721,7 @@ pub enum Overlay {
     },
     Message {
         title: String,
-        body: String,
+        body: Prose,
         scroll: usize,
         error: bool,
     },
@@ -1839,67 +1840,84 @@ impl App {
         v
     }
 
-    fn confirm_for(&self, cmd: &Cmd) -> Option<(String, String, String)> {
-        let s = |a: &str, b: String, c: &str| Some((a.to_string(), b, c.to_string()));
+    fn confirm_for(&self, cmd: &Cmd) -> Option<(String, Prose, String)> {
+        let s = |a: &str, b: Prose, c: &str| Some((a.to_string(), b, c.to_string()));
         match cmd {
             Cmd::Discard(u) => {
                 let what = match u {
                     Unit::Section(Section::Untracked) => {
-                        "all untracked files will be deleted".to_string()
+                        "all untracked files will be deleted".into()
                     }
-                    Unit::Section(_) => "all unstaged changes will be lost".to_string(),
+                    Unit::Section(_) => "all unstaged changes will be lost".into(),
                     Unit::File(sec, p) => discard_what(*sec, std::slice::from_ref(p)),
                     Unit::Files(sec, paths) => discard_what(*sec, paths),
-                    Unit::Hunk(..) => "this hunk's changes will be lost".to_string(),
-                    Unit::Lines(..) => "the selected changes will be lost".to_string(),
+                    Unit::Hunk(..) => "this hunk's changes will be lost".into(),
+                    Unit::Lines(..) => "the selected changes will be lost".into(),
                 };
                 s(
                     "Discard changes?",
-                    format!("This can't be undone: {what}."),
+                    prose!["This can't be undone: ", what, "."],
                     "Discard",
                 )
             }
             Cmd::Drop(id) => s(
                 "Drop commit?",
-                format!("Commit {} will be removed from the branch.", short(id)),
+                prose![
+                    "Commit ",
+                    Name(short(id)),
+                    " will be removed from the branch."
+                ],
                 "Drop",
             ),
             Cmd::DropCommits(ids) => s(
                 &format!("Drop {}?", commits_noun(ids.len())),
-                format!("{} will be removed from the branch.", list_commits(ids)),
+                prose![list_commits(ids), " will be removed from the branch."],
                 "Drop",
             ),
             Cmd::Reset(id, ResetMode::Hard) => s(
                 "Hard reset?",
-                format!(
-                    "The branch moves to {} and all uncommitted changes are lost.",
-                    short(id)
-                ),
+                prose![
+                    "The branch moves to ",
+                    Name(short(id)),
+                    " and all uncommitted changes are lost."
+                ],
                 "Reset",
             ),
             Cmd::DeleteBranch(name, force) => s(
                 "Delete branch?",
                 if *force {
-                    format!(
-                        "{name} isn't merged. Its commits may be lost if nothing else points at them."
-                    )
+                    prose![
+                        Name(name),
+                        " isn't merged. Its commits may be lost if nothing else points at them."
+                    ]
                 } else {
-                    format!("Delete the branch {name}?")
+                    prose!["Delete the branch ", Name(name), "?"]
                 },
                 "Delete",
             ),
             Cmd::DeleteRemoteBranch(r, b) => s(
                 "Delete remote branch?",
-                format!("This deletes {b} on {r} for everyone."),
+                prose!["This deletes ", Name(b), " on ", Name(r), " for everyone."],
                 "Delete",
             ),
-            Cmd::DeleteTag(t) => s("Delete tag?", format!("Delete the tag {t}?"), "Delete"),
+            Cmd::DeleteTag(t) => s(
+                "Delete tag?",
+                prose!["Delete the tag ", Name(t), "?"],
+                "Delete",
+            ),
             Cmd::StashDrop(id) => {
+                // The color shows where a stash's message starts and ends,
+                // as it does for code in commit messages, so it needs no
+                // quotes.
                 let what = match self.refs.stashes.iter().find(|st| st.id == *id) {
-                    Some(st) => format!("\"{}\"", st.message),
-                    None => format!("Stash {}", short(id)),
+                    Some(st) => st.message.clone(),
+                    None => short(id),
                 };
-                s("Drop stash?", format!("{what} will be deleted."), "Drop")
+                s(
+                    "Drop stash?",
+                    prose!["Stash ", Name(what), " will be deleted."],
+                    "Drop",
+                )
             }
             Cmd::StopSplit if self.split.as_ref().is_some_and(|s| !s.is_empty()) => s(
                 "Stop splitting?",
@@ -2024,17 +2042,17 @@ impl App {
             Cmd::ChooseContextLines => {
                 let hint = format!("Lines to show around each change, from 0 to {}", config::MAX_CONTEXT_LINES);
                 let current = self.cfg.context_lines.to_string();
-                self.open_input("Context lines", &hint, false, &current, Purpose::ContextLines);
+                self.open_input("Context lines", hint, false, &current, Purpose::ContextLines);
             }
             Cmd::ChooseTabWidth => {
                 let hint = format!("Columns per tab, from 1 to {}", config::MAX_TAB_WIDTH);
                 let current = self.cfg.tab_width.to_string();
-                self.open_input("Tab width", &hint, false, &current, Purpose::TabWidth);
+                self.open_input("Tab width", hint, false, &current, Purpose::TabWidth);
             }
             Cmd::ChooseTextWidth => {
                 let hint = format!("Columns that commit messages wrap at, from 0 to {}. 0 hides the guide.", config::MAX_TEXT_WIDTH);
                 let current = self.cfg.text_width.to_string();
-                self.open_input("Commit message width", &hint, false, &current, Purpose::TextWidth);
+                self.open_input("Commit message width", hint, false, &current, Purpose::TextWidth);
             }
             Cmd::ToggleRelativeDates => self.change_config(|c| c.relative_dates = !c.relative_dates),
             Cmd::ToggleRainbowIdentifiers => {
@@ -2164,7 +2182,7 @@ impl App {
                     // when it runs. We leave the refspec out so that settings
                     // like pushRemote work, so check the branch instead.
                     if ops::head_branch(&r.git).await.as_ref() != Some(&branch.name) {
-                        return Err(anyhow::anyhow!("{} isn't checked out any more, so nothing was pushed.", branch.name));
+                        return Err(prose![Name(&branch.name), " isn't checked out any more, so nothing was pushed."].into());
                     }
                     let mut args = vec!["push", "--progress"];
                     if force {
@@ -2211,10 +2229,14 @@ impl App {
                         if let Err(e) = pushed {
                             return Err(match done.as_slice() {
                                 [] => e,
-                                _ => e.context(format!(
-                                    "{branch} was pushed to {}, but not to {remote}.",
-                                    done.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
-                                )),
+                                _ => e.context(prose![
+                                    Name(&branch),
+                                    " was pushed to ",
+                                    Prose::join(done.iter().map(Name), ", "),
+                                    ", but not to ",
+                                    Name(remote),
+                                    "."
+                                ]),
                             });
                         }
                         done.push(remote);
@@ -2291,9 +2313,9 @@ impl App {
                 });
             }
             Cmd::NewBranch(at) => {
-                self.open_input("New branch", &format!("Created at {} and checked out", short_name(at.as_ref())), false, "", Purpose::NewBranch { at });
+                self.open_input("New branch", prose!["Created at ", Name(short_name(at.as_ref())), " and checked out"], false, "", Purpose::NewBranch { at });
             }
-            Cmd::NewTag(id) => self.open_input("New tag", &format!("At {}", short(&id)), false, "", Purpose::NewTag(id)),
+            Cmd::NewTag(id) => self.open_input("New tag", prose!["At ", Name(short(&id))], false, "", Purpose::NewTag(id)),
             Cmd::CherryPick(id) => {
                 let s = id.to_string();
                 self.spawn_op("Cherry-pick", After::Nothing, move |r, _| async move {
@@ -2308,7 +2330,7 @@ impl App {
                 self.spawn_op("Fast-forward", After::Nothing, move |r, _| async move {
                     // git fast-forwards whatever is checked out when it runs.
                     if ops::head_branch(&r.git).await.as_ref() != Some(&branch) {
-                        return Err(anyhow::anyhow!("{branch} isn't checked out any more, so nothing was fast-forwarded."));
+                        return Err(prose![Name(&branch), " isn't checked out any more, so nothing was fast-forwarded."].into());
                     }
                     ops::fast_forward(&r.git, &to.to_string()).await.map(|()| format!("Fast-forwarded {branch} to {}", short(&to)))
                 });
@@ -2520,7 +2542,7 @@ impl App {
             }
             Cmd::RenameBranch(b) => {
                 let initial = b.to_str_lossy().into_owned();
-                self.open_input("Rename branch", &format!("New name for {b}"), false, &initial, Purpose::RenameBranch(b));
+                self.open_input("Rename branch", prose!["New name for ", Name(&b)], false, &initial, Purpose::RenameBranch(b));
             }
             Cmd::DeleteBranch(b, force) => self.spawn_op("Delete branch", After::Nothing, move |r, _| async move {
                 match ops::delete_branch(&r.git, &b, force).await {
@@ -2545,7 +2567,7 @@ impl App {
                     Some(up) => up.to_string(),
                     None => format!("{}/{b}", remote.map_or("origin".into(), |r| r.to_str_lossy())),
                 };
-                self.open_input("Set upstream", &format!("Remote branch for {b} to track"), false, &guess, Purpose::SetUpstream(b));
+                self.open_input("Set upstream", prose!["Remote branch for ", Name(&b), " to track"], false, &guess, Purpose::SetUpstream(b));
             }
             Cmd::Merge(b) => self.spawn_op("Merge", After::Nothing, move |r, _| async move { ops::merge(&r.git, &b).await.map(|()| format!("Merged {b}")) }),
             Cmd::RebaseOnto(b) => self.rebase_op("Rebase", move |r| async move { rebase::rebase_onto(&r.git, &b).await }),
@@ -2554,7 +2576,7 @@ impl App {
                 let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
                 self.spawn_op("Push tag", After::Nothing, move |r, p| async move {
                     let Some(remote) = ops::push_remote(&r.git, &remotes).await else {
-                        return Err(anyhow::anyhow!("This repository has no remotes, so {t} wasn't pushed."));
+                        return Err(prose!["This repository has no remotes, so ", Name(&t), " wasn't pushed."].into());
                     };
                     let refspec = [b"refs/tags/", t.as_bytes()].concat();
                     r.git
@@ -2825,7 +2847,7 @@ impl App {
     fn open_input(
         &mut self,
         title: &str,
-        hint: &str,
+        hint: impl Into<Prose>,
         multiline: bool,
         initial: &str,
         purpose: Purpose,
@@ -2872,7 +2894,7 @@ impl App {
         &mut self,
         shown: Source,
         title: &str,
-        hint: &str,
+        hint: impl Into<Prose>,
         initial: &str,
         purpose: Purpose,
     ) -> bool {
@@ -2969,11 +2991,22 @@ impl App {
                     let (remote, dest) = (BString::from(remote), BString::from(dest));
                     self.overlays.push(Overlay::Confirm {
                         title: "Create remote branch?".into(),
-                        body: format!("{remote} has no branch {dest}. Push {branch} to create it there, and make it the upstream?"),
+                        body: prose![
+                            Name(&remote),
+                            " has no branch ",
+                            Name(&dest),
+                            ". Push ",
+                            Name(&branch),
+                            " to create it there, and make it the upstream?"
+                        ],
                         yes: Cmd::PushTo {
                             branch,
                             remotes: vec![remote],
-                            opts: ops::PushOpts { dest: Some(dest), set_upstream: true, force: false },
+                            opts: ops::PushOpts {
+                                dest: Some(dest),
+                                set_upstream: true,
+                                force: false,
+                            },
                         },
                         yes_label: "Push".into(),
                     });
@@ -3316,26 +3349,16 @@ pub(super) fn all_changed_lines(f: &FileDiff, hunks: Range<usize>) -> Vec<(usize
 }
 
 /// What discarding `paths` in `sec` does, for the dialog that asks first.
-fn discard_what(sec: Section, paths: &[BString]) -> String {
-    const SHOWN: usize = 5;
+fn discard_what(sec: Section, paths: &[BString]) -> Prose {
     let paths: Vec<String> = paths
         .iter()
         .map(|p| p.to_str_lossy().into_owned())
         .collect();
-    let list = match &paths[..] {
-        [] => String::new(),
-        [p] => p.clone(),
-        [rest @ .., last] if paths.len() <= SHOWN => format!("{} and {last}", rest.join(", ")),
-        _ => format!(
-            "{} and {} other files",
-            paths[..SHOWN - 1].join(", "),
-            paths.len() - (SHOWN - 1)
-        ),
-    };
+    let list = name_list(&paths, "other files");
     if sec == Section::Untracked {
-        format!("{list} will be deleted")
+        prose![list, " will be deleted"]
     } else {
-        format!("unstaged changes to {list} will be lost")
+        prose!["unstaged changes to ", list, " will be lost"]
     }
 }
 
@@ -3401,20 +3424,34 @@ fn commits_noun(n: usize) -> String {
 }
 
 /// The commits that dropping `ids` removes, for the dialog that asks first.
-fn list_commits(ids: &[ObjectId]) -> String {
-    const SHOWN: usize = 5;
+fn list_commits(ids: &[ObjectId]) -> Prose {
     let ids: Vec<String> = ids.iter().map(short).collect();
-    match &ids[..] {
-        [] => String::new(),
-        [id] => format!("Commit {id}"),
-        [rest @ .., last] if ids.len() <= SHOWN => {
-            format!("Commits {} and {last}", rest.join(", "))
+    match ids.len() {
+        0 => Prose::default(),
+        1 => prose!["Commit ", name_list(&ids, "others")],
+        _ => prose!["Commits ", name_list(&ids, "others")],
+    }
+}
+
+/// Names in a sentence, as in "a, b and c". When there are more than
+/// five, the first four are named and the rest only counted, as in
+/// "a, b, c, d and 3 {others}".
+fn name_list(names: &[String], others: &str) -> Prose {
+    const SHOWN: usize = 5;
+    match names {
+        [] => Prose::default(),
+        [one] => Name(one).into(),
+        [rest @ .., last] if names.len() <= SHOWN => {
+            prose![
+                Prose::join(rest.iter().map(Name), ", "),
+                " and ",
+                Name(last)
+            ]
         }
-        _ => format!(
-            "Commits {} and {} others",
-            ids[..SHOWN - 1].join(", "),
-            ids.len() - (SHOWN - 1)
-        ),
+        _ => prose![
+            Prose::join(names[..SHOWN - 1].iter().map(Name), ", "),
+            format!(" and {} {others}", names.len() - (SHOWN - 1))
+        ],
     }
 }
 

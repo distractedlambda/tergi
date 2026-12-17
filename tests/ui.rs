@@ -21,6 +21,7 @@ use tergi::app::input::{SCROLL_LOCK, Target};
 use tergi::app::planner::PlanAction;
 use tergi::app::{After, AppEvent, DETAIL_GRACE, Focus, HISTORY_ROW_HEIGHT};
 use tergi::highlight::Kind;
+use tergi::theme::Theme;
 use tergi::ui::draw::draw;
 use tergi::ui::textarea::Mode;
 use tergi::util::fs_path;
@@ -2189,7 +2190,7 @@ fn fast_forward_fails_rather_than_lose_changes() {
     match ui.app.overlays.last() {
         Some(Overlay::Message {
             body, error: true, ..
-        }) => assert!(body.contains("one.txt"), "{body}"),
+        }) => assert!(body.as_str().contains("one.txt"), "{body}"),
         _ => panic!("no error\n{}", ui.screen()),
     }
     assert_eq!(s.sh(&["rev-parse", "main"]), main_before);
@@ -2934,7 +2935,10 @@ fn discarding_a_section_spares_files_that_show_up_later() {
     ask_to_discard(&mut ui, |_, r| *r == Row::Section(Section::Untracked));
     match ui.app.overlays.last() {
         Some(Overlay::Confirm { body, .. }) => {
-            assert!(body.contains("a.txt and b.txt will be deleted"), "{body}");
+            assert!(
+                body.as_str().contains("a.txt and b.txt will be deleted"),
+                "{body}"
+            );
         }
         _ => panic!("no dialog\n{}", ui.screen()),
     }
@@ -2948,6 +2952,58 @@ fn discarding_a_section_spares_files_that_show_up_later() {
     ui.key(KeyCode::Char('y'));
     ui.settle();
     assert_eq!(s.sh(&["status", "--porcelain"]).trim(), "?? c.txt");
+}
+
+#[test]
+fn names_in_dialogs_are_drawn_like_code() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("init");
+    s.sh(&["tag", "v1"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    // Where `text`, which is ASCII, starts on screen.
+    let at = |u: &Ui, text: &str| -> (u16, u16) {
+        let buf = u.term.backend().buffer();
+        let a = buf.area;
+        let n = text.len() as u16;
+        (a.top()..a.bottom())
+            .flat_map(|y| (a.left()..=a.right().saturating_sub(n)).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                text.bytes()
+                    .zip(x..)
+                    .all(|(b, x)| buf[(x, y)].symbol().as_bytes() == [b])
+            })
+            .unwrap_or_else(|| panic!("no {text:?} on screen\n{}", u.screen()))
+    };
+    let fg = |u: &Ui, (x, y): (u16, u16), dx: u16| u.term.backend().buffer()[(x + dx, y)].fg;
+
+    ui.run_cmd(Cmd::DeleteTag("v1".into()));
+    ui.draw();
+    let body = at(&ui, "Delete the tag v1?");
+    let t = ui.app.theme.clone();
+    assert_ne!(t.code(), t.fg);
+    assert_eq!(fg(&ui, body, 0), t.fg);
+    assert_eq!(fg(&ui, body, 14), t.fg);
+    assert_eq!(fg(&ui, body, 15), t.code());
+    assert_eq!(fg(&ui, body, 16), t.code());
+    assert_eq!(fg(&ui, body, 17), t.fg);
+
+    // The color comes from the theme of the moment, which can change
+    // while the dialog is open.
+    ui.app.theme = Theme::named("nord").expect("a theme");
+    ui.draw();
+    assert_ne!(ui.app.theme.code(), t.code());
+    assert_eq!(fg(&ui, body, 15), ui.app.theme.code());
+    ui.key(KeyCode::Char('n'));
+
+    // Text boxes name what they're for the same way, in their dimmer hint.
+    ui.run_cmd(Cmd::RenameBranch("main".into()));
+    ui.draw();
+    let hint = at(&ui, "New name for main");
+    let t = ui.app.theme.clone();
+    assert_eq!(fg(&ui, hint, 0), t.dim);
+    assert_eq!(fg(&ui, hint, 13), t.code());
 }
 
 #[test]
@@ -3410,7 +3466,7 @@ fn force_push_only_pushes_the_branch_the_menu_named() {
     match ui.app.overlays.last() {
         Some(Overlay::Message {
             body, error: true, ..
-        }) => assert!(body.contains("main isn't checked out"), "{body}"),
+        }) => assert!(body.as_str().contains("main isn't checked out"), "{body}"),
         _ => panic!("no error\n{}", ui.screen()),
     }
     assert_eq!(on_remote("main"), main_before);
@@ -4475,7 +4531,10 @@ fn setting_an_upstream_that_does_not_exist_offers_to_create_it() {
     match ui.app.overlays.last() {
         Some(Overlay::Confirm { title, body, .. }) => {
             assert_eq!(title, "Create remote branch?");
-            assert!(body.contains("origin has no branch topic"), "{body}");
+            assert!(
+                body.as_str().contains("origin has no branch topic"),
+                "{body}"
+            );
         }
         _ => panic!("no question\n{}", ui.screen()),
     }

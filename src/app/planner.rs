@@ -8,6 +8,7 @@ use super::{App, Level};
 use crate::git::ObjectId;
 use crate::git::ops;
 use crate::git::rebase::{self, Action, Plan, Step};
+use crate::ui::prose::{Name, prose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAction {
@@ -107,17 +108,19 @@ impl Planner {
                 PlanAction::Fixup => Action::Fixup,
                 PlanAction::Reword => match &r.message {
                     Some(m) if !rebase::is_blank_message(m) => Action::Reword(m.clone()),
-                    _ => bail!(
-                        "Commit {} is set to reword but has no new message.",
-                        r.id.short()
-                    ),
+                    _ => bail!(prose![
+                        "Commit ",
+                        Name(r.id.short()),
+                        " is set to reword but has no new message."
+                    ]),
                 },
                 PlanAction::Squash => match &r.message {
                     Some(m) if !rebase::is_blank_message(m) => Action::Squash(m.clone()),
-                    _ => bail!(
-                        "Commit {} is set to squash but has no message.",
-                        r.id.short()
-                    ),
+                    _ => bail!(prose![
+                        "Commit ",
+                        Name(r.id.short()),
+                        " is set to squash but has no message."
+                    ]),
                 },
             };
             steps.push(Step {
@@ -131,11 +134,14 @@ impl Planner {
         if let Some(first) = steps.first()
             && first.action.melds()
         {
-            bail!(
-                "Commit {} is the oldest one, so it has nothing below it to {} into.",
-                first.id.short(),
-                first.action.name()
-            );
+            bail!(prose![
+                "Commit ",
+                Name(first.id.short()),
+                format!(
+                    " is the oldest one, so it has nothing below it to {} into.",
+                    first.action.name()
+                )
+            ]);
         }
         // The commit before them also can't be a dropped one.
         for w in steps.windows(2) {

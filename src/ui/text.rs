@@ -12,6 +12,8 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::ui::prose::Prose;
+
 /// One grapheme of some text and the columns it takes up on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell<'a> {
@@ -154,6 +156,22 @@ pub fn draw(
 /// Draw a string in one style. See `draw`.
 pub fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, max: u16, style: Style) -> u16 {
     draw(buf, x, y, s, 0, usize::from(max), PUT_TAB, |_| style)
+}
+
+/// Draw a line of dialog text, with its names in `name` and the rest in
+/// `plain`. See `draw`.
+pub fn put_prose(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    p: &Prose,
+    max: u16,
+    plain: Style,
+    name: Style,
+) -> u16 {
+    draw(buf, x, y, p.as_str(), 0, usize::from(max), PUT_TAB, |c| {
+        if p.is_name(c.byte) { name } else { plain }
+    })
 }
 
 /// How many columns `put_line` takes to draw the whole line.
