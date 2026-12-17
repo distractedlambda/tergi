@@ -70,15 +70,10 @@ struct Styles<'a> {
 
 impl<'a> Styles<'a> {
     fn new(theme: &'a Theme, identifiers: bool) -> Self {
-        let text = Style::default().fg(theme.fg);
-        let code = theme
-            .syntax
-            .color(crate::highlight::Kind::String)
-            .map_or(text, |c| Style::default().fg(c));
         Styles {
-            text,
+            text: Style::default().fg(theme.fg),
             dim: Style::default().fg(theme.dim),
-            code,
+            code: Style::default().fg(theme.code()),
             link: Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::UNDERLINED),

@@ -713,6 +713,12 @@ impl Theme {
         }
     }
 
+    /// The color of code spans in commit messages. Dialogs draw the
+    /// names in their text in it too (`ui::prose`).
+    pub fn code(&self) -> Color {
+        self.syntax.color(Kind::String).unwrap_or(self.fg)
+    }
+
     pub fn lane(&self, i: u8) -> Color {
         self.lanes[usize::from(i) % self.lanes.len()]
     }
