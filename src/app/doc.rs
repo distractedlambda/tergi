@@ -831,6 +831,9 @@ impl Detail {
                     _ if f.status == crate::git::diff::FileStatus::Renamed => {
                         Some("Renamed without changes".to_string())
                     }
+                    _ if f.status == crate::git::diff::FileStatus::Copied => {
+                        Some("Copied without changes".to_string())
+                    }
                     _ => Some("No content changes".to_string()),
                 }
             } else {

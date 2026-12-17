@@ -3,9 +3,9 @@ use crate::common;
 use std::sync::Arc;
 
 use common::Scratch;
-use tergi::git::diff::{FileDiff, LineKind};
+use tergi::git::diff::{FileDiff, FileStatus, LineKind};
 use tergi::git::ops::{ApplyMode, apply_lines};
-use tergi::git::workdir::Workdir;
+use tergi::git::workdir::{Workdir, load_full_diff};
 
 async fn unstaged(s: &Scratch, path: &str) -> FileDiff {
     let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
@@ -621,4 +621,155 @@ async fn texts_after_a_missing_submodule_commit() {
     assert_eq!(wd.staged_texts[0].new, None);
     assert_eq!(wd.staged_texts[1].old.as_deref(), Some("b\n"));
     assert_eq!(wd.staged_texts[1].new.as_deref(), Some("b\nc\n"));
+}
+
+/// Ten numbered lines.
+fn numbers() -> String {
+    (1..=10).map(|i| format!("{i}\n")).collect()
+}
+
+/// A staged rename is one file. Unstaging its lines changes the file
+/// where it is now, and the rename stays staged.
+#[tokio::test]
+async fn lines_of_a_staged_rename() {
+    let s = Scratch::new();
+    let text = numbers();
+    s.write("old.txt", &text);
+    s.commit_all("init");
+    s.sh(&["mv", "old.txt", "new.txt"]);
+    let changed = text.replace("2\n", "two\n").replace("9\n", "nine\n");
+    s.write("new.txt", &changed);
+    s.sh(&["add", "new.txt"]);
+
+    let wd = Workdir::load(&s.git, 1, 100_000).await.expect("load");
+    assert_eq!(wd.staged.len(), 1);
+    let f = &wd.staged[0];
+    assert_eq!(f.status, FileStatus::Renamed);
+    assert_eq!(f.display_path(), "old.txt → new.txt");
+    assert_eq!(f.renamed_from(), Some("old.txt".into()));
+    assert_eq!(f.hunks.len(), 2);
+    assert_eq!(wd.staged_texts[0].old.as_deref(), Some(&*text));
+    assert_eq!(wd.staged_texts[0].new.as_deref(), Some(&*changed));
+
+    apply_lines(&s.git, f, ApplyMode::Unstage, &select(f, &["2", "two"]))
+        .await
+        .expect("unstage");
+    assert_eq!(s.index("new.txt"), text.replace("9\n", "nine\n"));
+    assert_eq!(s.sh(&["ls-files", "old.txt"]), "");
+    assert_eq!(s.read("new.txt"), changed);
+
+    // With every line unstaged, the file is still renamed.
+    let f = staged(&s, "new.txt").await;
+    assert_eq!(f.status, FileStatus::Renamed);
+    apply_lines(&s.git, &f, ApplyMode::Unstage, &|_, _| true)
+        .await
+        .expect("unstage");
+    assert_eq!(s.index("new.txt"), text);
+    let f = staged(&s, "new.txt").await;
+    assert_eq!(f.status, FileStatus::Renamed);
+    assert_eq!(f.renamed_from(), Some("old.txt".into()));
+    assert!(f.hunks.is_empty());
+}
+
+/// With `diff.renames` set to `copies`, a staged copy is one file.
+/// Unstaging its lines leaves the file it was copied from alone.
+#[tokio::test]
+async fn lines_of_a_staged_copy() {
+    let s = Scratch::new();
+    s.sh(&["config", "diff.renames", "copies"]);
+    let text = numbers();
+    s.write("a.txt", &text);
+    s.commit_all("init");
+    // Git only looks for copies of files that changed too.
+    s.write("a.txt", &text.replace("10\n", "ten\n"));
+    s.write("b.txt", &text.replace("2\n", "two\n"));
+    s.sh(&["add", "-A"]);
+
+    let f = staged(&s, "b.txt").await;
+    assert_eq!(f.status, FileStatus::Copied);
+    assert_eq!(f.display_path(), "a.txt → b.txt");
+    assert_eq!(f.renamed_from(), None);
+    apply_lines(&s.git, &f, ApplyMode::Unstage, &|_, _| true)
+        .await
+        .expect("unstage");
+    assert_eq!(s.index("b.txt"), text);
+    assert_eq!(s.index("a.txt"), text.replace("10\n", "ten\n"));
+}
+
+/// With `diff.renames` off, a staged rename is a deleted file and an
+/// added one, as `git diff --cached` shows it.
+#[tokio::test]
+async fn staged_renames_follow_the_config() {
+    let s = Scratch::new();
+    s.sh(&["config", "diff.renames", "false"]);
+    s.write("old.txt", &numbers());
+    s.commit_all("init");
+    s.sh(&["mv", "old.txt", "new.txt"]);
+    let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
+    let files: Vec<(FileStatus, String)> = wd
+        .staged
+        .iter()
+        .map(|f| (f.status, f.path().to_string()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (FileStatus::Added, "new.txt".into()),
+            (FileStatus::Deleted, "old.txt".into())
+        ]
+    );
+}
+
+/// In the working tree, git can pair a deleted file with one added by
+/// `git add -N`. The unstaged diff keeps them apart, because the added
+/// file's index entry is empty, and the lines of the rename couldn't be
+/// staged into it.
+#[tokio::test]
+async fn unstaged_changes_have_no_renames() {
+    let s = Scratch::new();
+    s.write("old.txt", &numbers());
+    s.commit_all("init");
+    std::fs::rename(s.file("old.txt"), s.file("new.txt")).expect("rename");
+    s.sh(&["add", "-N", "new.txt"]);
+    let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
+    let files: Vec<(FileStatus, String)> = wd
+        .unstaged
+        .iter()
+        .map(|f| (f.status, f.path().to_string()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (FileStatus::Added, "new.txt".into()),
+            (FileStatus::Deleted, "old.txt".into())
+        ]
+    );
+    let f = unstaged(&s, "new.txt").await;
+    apply_lines(&s.git, &f, ApplyMode::Stage, &select(&f, &["1", "2"]))
+        .await
+        .expect("stage");
+    assert_eq!(s.index("new.txt"), "1\n2\n");
+}
+
+/// "Show anyway" finds a staged rename that was too large to show.
+#[tokio::test]
+async fn a_large_staged_rename_in_full() {
+    let s = Scratch::new();
+    let text = numbers();
+    s.write("old.txt", &text);
+    s.commit_all("init");
+    s.sh(&["mv", "old.txt", "new.txt"]);
+    s.write("new.txt", &text.replace("5\n", "five\n"));
+    s.sh(&["add", "new.txt"]);
+    let wd = Workdir::load(&s.git, 3, 2).await.expect("load");
+    let f = &wd.staged[0];
+    assert!(f.too_large);
+    let full = load_full_diff(&s.git, f, true, 3)
+        .await
+        .expect("load")
+        .expect("the file");
+    assert_eq!(full.status, FileStatus::Renamed);
+    assert_eq!(full.display_path(), "old.txt → new.txt");
+    assert!(!full.too_large);
+    assert_eq!(full.added_removed(), (1, 1));
 }

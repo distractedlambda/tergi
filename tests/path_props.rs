@@ -317,7 +317,7 @@ struct Change {
     new: Option<Side>,
 }
 
-/// Parse the output of `git diff --raw -z --no-renames --no-abbrev`.
+/// Parse the output of `git diff --raw -z --no-abbrev`.
 ///
 /// If `split_types` is true, a file that changed type becomes a deleted
 /// file and an added file, the way `git diff -p` shows it.
@@ -325,22 +325,27 @@ fn raw(out: &[u8], split_types: bool) -> Vec<Change> {
     let f = fields(out);
     let zero = |id: &str| (!id.bytes().all(|b| b == b'0')).then(|| id.to_string());
     let mut changes = Vec::new();
-    for pair in f.chunks(2) {
-        let [meta, path] = pair else {
-            panic!("odd raw output: {f:?}")
-        };
+    let mut f = f.into_iter();
+    while let Some(meta) = f.next() {
         let meta = meta.to_str().expect("ASCII");
         let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
         let [old_mode, new_mode, old_id, new_id, status] = parts[..] else {
             panic!("odd raw line: {meta}")
         };
-        let side = |mode: &str, id: &str| Side {
+        // A rename or copy has a score after its letter, and both paths.
+        let status = &status[..1];
+        let old_path = f.next().expect("a path");
+        let new_path = match status {
+            "R" | "C" => f.next().expect("a second path"),
+            _ => old_path.clone(),
+        };
+        let side = |path: &BString, mode: &str, id: &str| Side {
             path: path.clone(),
             mode: mode.to_string(),
             id: zero(id),
         };
-        let old = side(old_mode, old_id);
-        let new = side(new_mode, new_id);
+        let old = side(&old_path, old_mode, old_id);
+        let new = side(&new_path, new_mode, new_id);
         match status {
             "A" => changes.push(Change {
                 status: 'A',
@@ -364,7 +369,7 @@ fn raw(out: &[u8], split_types: bool) -> Vec<Change> {
                     new: Some(new),
                 });
             }
-            "M" | "T" => changes.push(Change {
+            "M" | "T" | "R" | "C" => changes.push(Change {
                 status: status.chars().next().unwrap_or('?'),
                 old: Some(old),
                 new: Some(new),
@@ -391,6 +396,19 @@ fn change_of(f: &FileDiff, with_ids: bool) -> Change {
         old: side(&f.old_path, &f.old_mode, f.old_id),
         new: side(&f.new_path, &f.new_mode, f.new_id),
     }
+}
+
+/// `git diff -p` gives no modes for a file that it renamed or copied
+/// without changing its contents or its mode, so tergi has none either.
+fn unknown_modes(mut c: Change) -> Change {
+    if let (Some(old), Some(new)) = (&mut c.old, &mut c.new)
+        && matches!(c.status, 'R' | 'C')
+        && (&old.mode, &old.id) == (&new.mode, &new.id)
+    {
+        old.mode.clear();
+        new.mode.clear();
+    }
+    c
 }
 
 fn strip_ids(mut c: Change) -> Change {
@@ -446,7 +464,7 @@ fn check_list(
         .map(|(f, t)| (change_of(f, false), &**f, t))
         .collect();
     got.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut want = want;
+    let mut want: Vec<Change> = want.into_iter().map(unknown_modes).collect();
     want.sort_by_key(|c| strip_ids(c.clone()));
     let got_changes: Vec<&Change> = got.iter().map(|g| &g.0).collect();
     let want_changes: Vec<Change> = want.iter().cloned().map(strip_ids).collect();
@@ -514,11 +532,11 @@ fn check_workdir(s: &Scratch, case: &Case, wd: &Workdir) -> Result<(), TestCaseE
     got.sort();
     prop_assert_eq!(got, status_paths(s), "status");
 
+    // The staged diff finds renames as `diff.renames` says, and the
+    // unstaged one never does.
     let diff = |cached: bool| {
-        let mut args = vec!["diff", "--raw", "-z", "--no-renames", "--no-abbrev"];
-        if cached {
-            args.push("--cached");
-        }
+        let mut args = vec!["diff", "--raw", "-z", "--no-abbrev"];
+        args.push(if cached { "--cached" } else { "--no-renames" });
         raw(&git(s, &args), true)
     };
     let stored = |side: &Side| blob(s, side.id.as_deref().expect("blob id"));
@@ -658,12 +676,14 @@ fn check_staging(
             prop_assert_ne!(got, before.get(path), "{:?} of a line in {:?}", mode, path);
             continue;
         }
+        // A renamed or copied file goes back to what it was copied from,
+        // and stays where it is now.
         let want = match mode {
             ApplyMode::Stage => f.new_path.as_ref().map(|p| {
                 let mode = f.new_mode.clone().unwrap_or_default();
                 (mode, hash(s, &disk(s, p)))
             }),
-            _ => head.get(path).cloned(),
+            _ => f.old_path.as_ref().and_then(|p| head.get(p)).cloned(),
         };
         prop_assert_eq!(got, want.as_ref(), "{:?} of all of {:?}", mode, path);
     }

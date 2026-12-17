@@ -3490,6 +3490,17 @@ impl App {
             }
             _ => After::Nothing,
         };
+        // Unstaging a rename also puts back the file that it deleted.
+        let mut paths = paths;
+        if mode == ApplyMode::Unstage {
+            let from: Vec<BString> = self
+                .section_files(unit.section())
+                .iter()
+                .filter(|f| paths.iter().any(|p| p.as_bstr() == f.path()))
+                .filter_map(|f| f.renamed_from().map(ToOwned::to_owned))
+                .collect();
+            paths.extend(from);
+        }
         self.detail.anchor = None;
         self.spawn_op(label, after, move |r, _| async move {
             let git = &r.git;

@@ -59,11 +59,13 @@ pub async fn apply_lines_with(
     env: Vec<(&'static str, OsString)>,
 ) -> Result<()> {
     let reverse = mode != ApplyMode::Stage;
-    // A commit's diff can rename or copy a file. Reverting its lines
-    // changes the file where it is now, and doesn't move it back.
+    // A staged diff or a commit's diff can rename or copy a file. Its
+    // lines change the file where it is now. They don't move it back, or
+    // change the file it was copied from, so the patch names the new path
+    // on both sides.
     let renamed;
     let file = match (&file.old_path, &file.new_path) {
-        (Some(old), Some(new)) if mode == ApplyMode::Revert && old != new => {
+        (Some(old), Some(new)) if old != new => {
             renamed = FileDiff {
                 old_path: Some(new.clone()),
                 ..file.clone()

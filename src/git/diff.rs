@@ -199,6 +199,19 @@ impl FileDiff {
     pub fn is_deleted(&self) -> bool {
         self.new_path.is_none()
     }
+
+    /// The path that a rename moved this file away from. A command on
+    /// the whole file in the index has to name it too, because the
+    /// rename deleted it. A copy leaves its source alone, so a copy has
+    /// none.
+    pub fn renamed_from(&self) -> Option<&BStr> {
+        match (&self.old_path, &self.new_path) {
+            (Some(old), Some(new)) if self.status == FileStatus::Renamed && old != new => {
+                Some(old.as_bstr())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Files with more diff lines than this are marked `too_large` and their
@@ -583,6 +596,8 @@ Binary files a/img.png and b/img.png differ
         assert_eq!(r.status, FileStatus::Renamed);
         assert_eq!(r.display_path(), "old.txt → renamed.txt");
         assert_eq!(r.similarity, Some(90));
+        assert_eq!(r.renamed_from(), Some("old.txt".into()));
+        assert_eq!(a.renamed_from(), None);
 
         assert!(files[3].binary);
     }

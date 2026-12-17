@@ -30,14 +30,20 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
 5. It reads the full text of both sides of each staged and unstaged
    file, for syntax highlighting (see `diffs.md`).
 
-Both diffs use `--no-ext-diff`, `--no-color`, `--no-renames` and
-`--full-index`. The full blob ids are for reading the texts in step 5.
-`Git` also sets `color.ui=false` and `core.quotepath=false` on every
-command. Renames are off because a patch for line staging must name one
-path. A staged rename therefore shows up as a deleted file and an added
-file. They also pass `--src-prefix=a/` and `--dst-prefix=b/`, because
-the user's `diff.mnemonicPrefix` or `diff.noprefix` would change the
-prefixes that the parser strips from the paths.
+Both diffs use `--no-ext-diff`, `--no-color` and `--full-index`. The
+full blob ids are for reading the texts in step 5. `Git` also sets
+`color.ui=false` and `core.quotepath=false` on every command. They also
+pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
+`diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that
+the parser strips from the paths.
+
+The staged diff finds renames, and copies, as the user's `diff.renames`
+says, the way `git diff --cached` does (see "Staged renames" below). The
+unstaged diff passes `--no-renames`. In the working tree, git can only
+pair a deleted file with one that `git add -N` added, whose index entry
+is empty. The lines of that rename would make a patch for the old
+file's text, which can't apply to the empty entry, so the two files
+show up as a deleted file and an added one.
 
 `git diff` lists a conflicted file as an unmerged combined diff. We don't
 show those. The parser marks them `too_large` and skips their lines, and
@@ -107,7 +113,7 @@ Files, sections and stage-all go through plain git commands:
 | Action | Command |
 | --- | --- |
 | Stage files | `git add -A -- <paths>` |
-| Unstage files | `git restore --staged -- <paths>` |
+| Unstage files | `git restore --staged -- <paths>`, with the old path of a rename |
 | Unstage all | `git reset -q` |
 | Discard tracked files | `git restore --worktree -- <paths>` |
 | Discard untracked files | `git clean -f -q -- <paths>` |
@@ -120,6 +126,38 @@ staged.
 Git reads paths on the command line as patterns. `ops::pathspec` adds
 `:(literal)` to any path with `*`, `?`, `[` or `\` in it, or one that
 starts with a colon, so a command only touches the file we mean.
+
+## Staged renames
+
+A staged rename or copy is one file, which the new path names, as
+everywhere else. Its diff turns the old file in HEAD into the new one
+in the index. A rename also deletes the old path in the index, and
+`FileDiff::renamed_from` gives that path. A copy leaves the file it was
+copied from alone. Git only finds copies of files that changed too, so
+that file is usually listed on its own as well.
+
+Unstaging the whole file undoes the rename. `apply_unit` adds the old
+path of each renamed file to the paths it gives `git restore --staged`,
+so the old file comes back in the index and the new one leaves it.
+Unstaging a copy only names the copy. The old path is looked up in the
+list the user sees when the command runs, not when the menu opened.
+
+Unstaging hunks or lines changes the file where it is now. A patch with
+two paths would move the file back, or patch the file it was copied
+from. So `apply_lines` gives the patch the new path on both sides. The
+rename stays staged, and once every line is unstaged, the file is
+renamed without changes.
+
+"Show anyway" runs the staged diff again with both paths, because git
+only pairs a renamed file with one that is in the pathspec as well. It
+also has to find the file with the same status. A file that git copied
+from one that it also renamed to a third path comes back as the rename,
+because the third path isn't in the pathspec. Then nothing is shown,
+rather than the wrong kind of change.
+
+A file renamed or copied without changes has no `index` line in the
+diff, so it has no modes and no blob ids, and no texts are read for
+it. It has no lines to highlight anyway.
 
 ## Building a partial patch
 
@@ -275,11 +313,9 @@ another line number if it has to, so later commits that moved the lines
 don't matter. If the lines around a change, or the change itself, are
 different now, git refuses the whole patch and the file stays as it was.
 
-A commit's diff can rename or copy a file, unlike the working
-directory diffs. A patch with two paths would move the file back, or
-patch the file it was copied from. So `apply_lines` gives the patch the
-new path on both sides, and the file changes where it is now. The other
-rules are those of `build_patch`: reverting every line of a file that
+A commit's diff can rename or copy a file, like the staged diff. The
+file changes where it is now, for the same reasons as unstaging (see
+"Staged renames"). The other rules are those of `build_patch`: reverting every line of a file that
 the commit added deletes it, reverting lines of a file that the commit
 deleted creates it with those lines, and a change of mode is only
 reverted with all of the file's lines.
@@ -329,9 +365,9 @@ puts the cursor back on the same file and hunk by path (see
 
 - `tests/staging.rs` stages, unstages and discards lines with the real
   git. It covers selections across hunks, new and deleted files, missing
-  newlines, CRLF, unusual paths and files that aren't UTF-8.
-  `every_selection_with_every_context_size` tries every selection of a
-  few small diffs with context sizes from 0 up.
+  newlines, CRLF, unusual paths and files that aren't UTF-8, and staged
+  renames and copies. `every_selection_with_every_context_size` tries
+  every selection of a few small diffs with context sizes from 0 up.
 - `tests/patch_props.rs` makes random files and random edits, picks
   random lines, applies them with `apply_lines`, and checks the index or
   working tree against a small model. The model works out the rows of
@@ -342,7 +378,9 @@ puts the cursor back on the same file and hunk by path (see
   that can have staged and unstaged changes at once. Each step stages,
   unstages or discards a section, a file, a hunk or some lines through
   the functions in `ops.rs`. After each step it checks HEAD, the index and the working
-  tree against the model, and checks what `Workdir::load` lists. Run
+  tree against the model, and checks what `Workdir::load` lists. Git
+  often finds a staged rename between two of the files, and then the
+  model takes the old side from the file it came from. Run
   them with `PROPTEST_CASES=5000` after changing `patch.rs`, `ops.rs` or
   `workdir.rs`. Their saved failures are in
   `tests/patch_props.proptest-regressions`.
@@ -351,8 +389,9 @@ puts the cursor back on the same file and hunk by path (see
   UTF-8. It gives each file
   random versions in HEAD, the index and the working tree, including
   binary files, symlinks and executables. Then it checks the paths,
-  modes and texts in `Workdir` against git's `-z` output, stages or
-  unstages a line or all lines of each file, and checks the paths that
+  modes and texts in `Workdir` against git's `-z` output, with the
+  renames that git finds in the staged changes, stages or unstages a
+  line or all lines of each file, and checks the paths that
   `commit::load` gives for a commit.
 - `tests/ops.rs` covers pattern-like paths, modes of untracked
   executables and symlinks, taking a side when one side deleted the
@@ -375,7 +414,8 @@ puts the cursor back on the same file and hunk by path (see
   added and deleted files, and checks that git refuses lines that
   changed since. `reverts_a_hunk_and_lines_of_a_commit` in
   `tests/ui.rs` does it with the keys.
-- `tests/ui.rs` checks that a file or hunk waiting in the discard dialog
+- `tests/ui.rs` checks that unstaging a staged rename puts back the old
+  file, that a file or hunk waiting in the discard dialog
   stays the same one after a reload, and that discarding a section
   spares files that show up later.
   `stages_and_discards_files_whose_names_are_not_utf8` stages one of two
@@ -384,8 +424,8 @@ puts the cursor back on the same file and hunk by path (see
 
 ## Known gaps
 
-- Renames show up as a deletion and an addition, because line staging
-  needs one path per patch.
+- A file that `git add -N` added in place of a deleted one shows up
+  as an added file and a deleted file, not as an unstaged rename.
 - Untracked files past the first 200 show no contents until you ask for
   them one at a time.
 - A selection that splits a change to the last line of a file is

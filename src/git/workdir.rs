@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use anyhow::Result;
-use bstr::{BStr, ByteSlice as _};
+use bstr::{BStr, BString, ByteSlice as _};
 
 use super::cli::{Git, RunOpts};
 use super::commit::{BINARY_TEST_LEN, FileTexts, diff_texts, is_binary};
@@ -32,14 +32,22 @@ pub struct Workdir {
 /// How every `git diff` we parse starts. The user's config can change what
 /// git prints. `diff.mnemonicPrefix` and `diff.noprefix` change the prefixes
 /// on the paths, which `parse_unified` strips, so we name the usual ones.
+///
+/// The staged diff finds renames as `diff.renames` says, like `git diff
+/// --cached`. The unstaged diff never does (`UNSTAGED`).
 const DIFF: &[&str] = &[
     "diff",
     "--no-ext-diff",
     "--no-color",
-    "--no-renames",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
+
+/// What the unstaged diff adds to `DIFF`. In the working tree, git can
+/// only pair a deleted file with one added by `git add -N`, whose index
+/// entry is empty. Lines of that rename would make a patch for the old
+/// file's text, which can't apply to the empty entry.
+const UNSTAGED: &str = "--no-renames";
 
 /// Only this many untracked files get their contents read and shown.
 const MAX_UNTRACKED_DIFFS: usize = 200;
@@ -50,7 +58,7 @@ impl Workdir {
         let u = format!("-U{context}");
         let unstaged_diff = if status.unstaged().next().is_some() {
             let mut args = DIFF.to_vec();
-            args.extend(["--full-index", &u]);
+            args.extend([UNSTAGED, "--full-index", &u]);
             let out = git.read(&args).await?;
             Some(out.stdout)
         } else {
@@ -378,18 +386,24 @@ pub async fn load_full_diff(
         .chain([&u.as_str()])
         .map(OsString::from)
         .collect();
-    if staged {
-        args.push("--cached".into());
-    }
-    args.extend(["--".into(), super::ops::pathspec(file.path())]);
+    args.push(if staged { "--cached" } else { UNSTAGED }.into());
+    args.push("--".into());
+    // Git only pairs a renamed or copied file with its source when both
+    // paths are in the pathspec.
+    let mut paths: Vec<&BString> = file.old_path.iter().chain(&file.new_path).collect();
+    paths.dedup();
+    args.extend(paths.into_iter().map(|p| super::ops::pathspec(p)));
     let out = git.read_opts(&args, &RunOpts::default()).await?;
     let (old_path, new_path) = (file.old_path.clone(), file.new_path.clone());
+    let status = file.status;
     // A file that changed type shows up twice under the same path, once
-    // deleted and once added.
+    // deleted and once added. A copy of a file that git also renamed to
+    // another path comes back as a rename, because that path isn't in the
+    // pathspec, and then nothing matches.
     Ok(crate::util::blocking(move || {
         parse_unified(&out.stdout, usize::MAX)
             .into_iter()
-            .find(|d| d.old_path == old_path && d.new_path == new_path)
+            .find(|d| d.old_path == old_path && d.new_path == new_path && d.status == status)
     })
     .await)
 }

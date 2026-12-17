@@ -27,7 +27,7 @@ use common::settings::{Settings, settings};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use tergi::git::commit::FileTexts;
-use tergi::git::diff::{FileDiff, Hunk, LineKind};
+use tergi::git::diff::{FileDiff, FileStatus, Hunk, LineKind};
 use tergi::git::ops::{self, ApplyMode, apply_lines};
 use tergi::git::patch::build_patch;
 use tergi::git::words::hunk_marks;
@@ -439,6 +439,22 @@ fn path_of(f: &FileDiff) -> &str {
     f.path().to_str().expect("utf-8")
 }
 
+/// The path that a staged file was renamed or copied from, if any.
+fn source_of(f: &FileDiff) -> Option<&str> {
+    match f.status {
+        FileStatus::Renamed | FileStatus::Copied => f.old_path.as_ref()?.to_str().ok(),
+        _ => None,
+    }
+}
+
+/// The paths that a command on the whole file names. Like the app, that
+/// is the path a rename deleted too, but not the source of a copy.
+fn paths_of(f: &FileDiff) -> Vec<&str> {
+    let mut paths = vec![path_of(f)];
+    paths.extend(source_of(f).filter(|_| f.status == FileStatus::Renamed));
+    paths
+}
+
 /// How one version of a file comes from the version below it.
 #[derive(Debug, Clone)]
 enum Layer {
@@ -648,6 +664,10 @@ fn all_lines(diff: &FileDiff) -> HashSet<(usize, usize)> {
 /// Check one list of `Workdir` against the model. `diffs` should hold the
 /// files for which `listed` is true, applying all of a file's diff to `old`
 /// should give `new`, and `texts` should hold both versions.
+///
+/// Git can find that a staged file was renamed or copied from another
+/// one, whatever `diff.renames` says. Then the old side is that file's,
+/// and a rename lists both paths.
 fn check_list(
     name: &str,
     diffs: &[Arc<FileDiff>],
@@ -663,13 +683,26 @@ fn check_list(
         .filter(|(_, v)| listed(v))
         .map(|(p, _)| *p)
         .collect();
-    let got: Vec<&str> = diffs.iter().map(|f| path_of(f)).collect();
+    let mut got: Vec<&str> = diffs.iter().flat_map(|f| paths_of(f)).collect();
+    got.sort_unstable();
     prop_assert_eq!(got, want, "the {} files", name);
+    let model_of = |path: &str| PATHS.iter().position(|p| *p == path).map(|i| &model[i]);
     for (i, f) in diffs.iter().enumerate() {
-        let Some(v) = PATHS.iter().position(|p| *p == f.path()).map(|i| &model[i]) else {
+        let Some(v) = model_of(path_of(f)) else {
             continue;
         };
-        let (old, new) = (old(v), new(v));
+        let from = match source_of(f) {
+            Some(source) => {
+                prop_assert!(old(v).is_none(), "{} {} was there", name, f.path());
+                let from = model_of(source).expect("known path");
+                if f.status == FileStatus::Renamed {
+                    prop_assert!(new(from).is_none(), "{} {} is still there", name, source);
+                }
+                from
+            }
+            None => v,
+        };
+        let (old, new) = (old(from), new(v));
         prop_assert_eq!(f.is_new(), old.is_none(), "{} {} is new", name, f.path());
         prop_assert_eq!(
             f.is_deleted(),
@@ -687,6 +720,11 @@ fn check_list(
             name,
             f.path()
         );
+        // A file renamed without changes has no lines to highlight, and
+        // git doesn't give the blob ids that tergi reads the texts by.
+        if f.hunks.is_empty() && source_of(f).is_some() {
+            continue;
+        }
         prop_assert_eq!(texts[i].old.as_deref(), old, "old text of {}", f.path());
         prop_assert_eq!(texts[i].new.as_deref(), new, "new text of {}", f.path());
     }
@@ -786,9 +824,9 @@ fn run_step(
         Pick::Section => candidates
             .iter()
             .filter(|(s, _)| *s == sec)
-            .map(|(_, f)| path_of(f))
+            .flat_map(|(_, f)| paths_of(f))
             .collect(),
-        Pick::File => vec![path_of(diff)],
+        Pick::File => paths_of(diff),
         Pick::Hunk(_) | Pick::Lines(_) => Vec::new(),
     };
     if !paths.is_empty() {
@@ -850,7 +888,8 @@ fn run_step(
 
     // Staging and unstaging change the index, and discarding changes the
     // working tree. Either way, the patch applies to the side of the diff
-    // that the target has now.
+    // that the target has now. A renamed or copied file changes where it
+    // is now.
     let v = &mut model[index_of(path_of(diff))];
     let target = match mode {
         ApplyMode::Stage | ApplyMode::Unstage => &mut v.index,

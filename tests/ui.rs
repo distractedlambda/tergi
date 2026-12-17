@@ -88,6 +88,37 @@ fn staging_from_the_menu_stages_the_file() {
     assert_eq!(s.sh(&["diff", "--name-only"]).trim(), "");
 }
 
+/// A staged rename shows as one file. Unstaging it puts back the file it
+/// deleted, as well as unstaging the new one.
+#[test]
+fn unstaging_a_staged_rename_unstages_both_paths() {
+    let s = Scratch::new();
+    s.write("old.txt", "one\ntwo\nthree\nfour\n");
+    s.commit_all("Add old.txt");
+    s.sh(&["mv", "old.txt", "new.txt"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.wait("the rename", |u| u.screen().contains("Staged changes (1)"));
+    assert!(ui.screen().contains("old.txt → new.txt"), "{}", ui.screen());
+    menu_on_row(
+        &mut ui,
+        |_, r| {
+            matches!(
+                r,
+                Row::File {
+                    sec: Section::Staged,
+                    ..
+                }
+            )
+        },
+        ' ',
+    );
+    ui.wait("the rename to be unstaged", |u| {
+        u.app.section_files(Section::Staged).is_empty()
+    });
+    assert_eq!(s.sh(&["status", "--porcelain"]), " D old.txt\n?? new.txt\n");
+}
+
 /// Files whose names aren't UTF-8, in a repository whose path isn't
 /// either. Two of the names look the same on screen, so the app has to
 /// tell them apart by their bytes.
