@@ -617,98 +617,137 @@ pub async fn stash_drop(git: &Git, stash: ObjectId) -> Result<()> {
 /// untracked file goes in a third commit on its own, like
 /// `--include-untracked` does.
 ///
-/// An empty `message` names the stash after the file.
-pub async fn stash_file(git: &Git, path: &[u8], message: &str) -> Result<()> {
-    let o = OsStr::new::<str>;
-    let spec = pathspec(path);
+/// `paths` are the file's paths. A staged rename has two, the new one and
+/// the one it deleted, and the stash holds both, so that applying it
+/// renames the file again. An empty `message` names the stash after the
+/// first path.
+pub async fn stash_file(git: &Git, paths: &[impl AsRef<[u8]>], message: &str) -> Result<()> {
+    let Some(first) = paths.first() else {
+        bail!("There is no file to stash.");
+    };
     let Ok(head) = git.read(&["rev-parse", "--verify", "-q", "HEAD"]).await else {
         bail!("There is nothing to stash before the first commit.");
     };
     let head = head.text().trim().to_string();
-    let entry = git
-        .read(&[o("ls-files"), o("-s"), o("-z"), o("--"), spec.as_os_str()])
-        .await?
-        .stdout;
-    // An entry is "<mode> <id> <stage>\t<path>\0". A conflicted file has
-    // one for each side, and git can't stash those either.
-    let entry = match entry
-        .split(|&b| b == 0)
-        .filter(|e| !e.is_empty())
-        .collect::<Vec<_>>()[..]
-    {
-        [] => None,
-        [e] => {
-            let meta = e.split(|&b| b == b'\t').next().unwrap_or_default();
-            let mut fields = meta.split(|&b| b == b' ');
-            let (Some(mode), Some(id), Some(b"0")) = (fields.next(), fields.next(), fields.next())
-            else {
-                bail!("Resolve the conflict in this file before stashing it.");
-            };
-            if mode == b"160000" {
-                bail!("Submodules can't be stashed one at a time.");
-            }
-            Some((mode.to_vec(), id.to_vec()))
-        }
-        _ => bail!("Resolve the conflict in this file before stashing it."),
-    };
-    let untracked = !git
-        .read(&[
-            o("ls-files"),
-            o("--others"),
-            o("--exclude-standard"),
-            o("-z"),
-            o("--"),
-            spec.as_os_str(),
-        ])
-        .await?
-        .stdout
-        .is_empty();
-    let in_head = git
-        .read(&[
-            o("cat-file"),
-            o("-e"),
-            os_concat(b"HEAD:", path).as_os_str(),
-        ])
-        .await
-        .is_ok();
+    let mut sides = Vec::new();
+    for path in paths {
+        sides.push(StashPath::read(git, path.as_ref()).await?);
+    }
 
     let index = super::rebase::scratch_dir(git)
         .await?
         .join(format!("stash-index-{}", std::process::id()));
-    let made = stash_commits(git, &index, &head, path, entry.as_ref(), untracked, message).await;
+    let made = stash_commits(git, &index, &head, &sides, first.as_ref(), message).await;
     let _ = tokio::fs::remove_file(&index).await;
     let (Some(stash), subject) = made? else {
         bail!("This file has no changes to stash.");
     };
+    let o = OsStr::new::<str>;
     git.run(&[o("stash"), o("store"), o("-m"), os_str(&subject), o(&stash)])
         .await?;
 
     // The stash is saved, so from here on a failure only leaves the file
     // as it was.
-    if untracked {
-        delete_untracked(git, &[path]).await?;
-    }
-    if entry.is_some() || in_head {
-        run_on_paths(
-            git,
-            &["restore", "--source=HEAD", "--staged", "--worktree"],
-            &[path],
-        )
-        .await?;
-    }
+    let untracked: Vec<&[u8]> = sides
+        .iter()
+        .filter(|p| p.untracked)
+        .map(|p| p.path)
+        .collect();
+    delete_untracked(git, &untracked).await?;
+    let reset: Vec<&[u8]> = sides
+        .iter()
+        .filter(|p| p.entry.is_some() || p.in_head)
+        .map(|p| p.path)
+        .collect();
+    run_on_paths(
+        git,
+        &["restore", "--source=HEAD", "--staged", "--worktree"],
+        &reset,
+    )
+    .await?;
     Ok(())
 }
 
-/// Write the commits of a stash of one file, using `index` as a scratch
-/// index. Returns the stash commit, or `None` if the file has no changes,
-/// and the subject that names the stash.
+/// What `stash_file` needs to know about one path.
+struct StashPath<'a> {
+    path: &'a [u8],
+    /// The mode and id of its index entry, if it has one.
+    entry: Option<(Vec<u8>, Vec<u8>)>,
+    /// It isn't in the index, but it is on disk, and git doesn't ignore it.
+    untracked: bool,
+    in_head: bool,
+}
+
+impl<'a> StashPath<'a> {
+    async fn read(git: &Git, path: &'a [u8]) -> Result<StashPath<'a>> {
+        let o = OsStr::new::<str>;
+        let spec = pathspec(path);
+        let entry = git
+            .read(&[o("ls-files"), o("-s"), o("-z"), o("--"), spec.as_os_str()])
+            .await?
+            .stdout;
+        // An entry is "<mode> <id> <stage>\t<path>\0". A conflicted file has
+        // one for each side, and git can't stash those either.
+        let entry = match entry
+            .split(|&b| b == 0)
+            .filter(|e| !e.is_empty())
+            .collect::<Vec<_>>()[..]
+        {
+            [] => None,
+            [e] => {
+                let meta = e.split(|&b| b == b'\t').next().unwrap_or_default();
+                let mut fields = meta.split(|&b| b == b' ');
+                let (Some(mode), Some(id), Some(b"0")) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    bail!("Resolve the conflict in this file before stashing it.");
+                };
+                if mode == b"160000" {
+                    bail!("Submodules can't be stashed one at a time.");
+                }
+                Some((mode.to_vec(), id.to_vec()))
+            }
+            _ => bail!("Resolve the conflict in this file before stashing it."),
+        };
+        let untracked = !git
+            .read(&[
+                o("ls-files"),
+                o("--others"),
+                o("--exclude-standard"),
+                o("-z"),
+                o("--"),
+                spec.as_os_str(),
+            ])
+            .await?
+            .stdout
+            .is_empty();
+        let in_head = git
+            .read(&[
+                o("cat-file"),
+                o("-e"),
+                os_concat(b"HEAD:", path).as_os_str(),
+            ])
+            .await
+            .is_ok();
+        Ok(StashPath {
+            path,
+            entry,
+            untracked,
+            in_head,
+        })
+    }
+}
+
+/// Write the commits of a stash of one file's `paths`, using `index` as
+/// a scratch index. Returns the stash commit, or `None` if the file has
+/// no changes, and the subject that names the stash. `name` names the
+/// stash when `message` is empty.
 async fn stash_commits(
     git: &Git,
     index: &Path,
     head: &str,
-    path: &[u8],
-    entry: Option<&(Vec<u8>, Vec<u8>)>,
-    untracked: bool,
+    paths: &[StashPath<'_>],
+    name: &[u8],
     message: &str,
 ) -> Result<(Option<String>, Vec<u8>)> {
     let o = OsStr::new::<str>;
@@ -719,8 +758,6 @@ async fn stash_commits(
     let read = async |args: &[&OsStr]| -> Result<String> {
         Ok(git.read_opts(args, &opts).await?.text().trim().to_string())
     };
-    let raw = path;
-    let path = os_str(raw);
 
     // These are the subjects git gives a stash's commits.
     let branch = match git.read(&["symbolic-ref", "-q", "--short", "HEAD"]).await {
@@ -746,7 +783,7 @@ async fn stash_commits(
     // The reflog that lists stashes turns each run of whitespace into one
     // space, and we do too, so a name with a newline stays on one line.
     let name = match message.trim() {
-        "" => String::from_utf8_lossy(raw),
+        "" => String::from_utf8_lossy(name),
         m => m.into(),
     };
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -764,34 +801,45 @@ async fn stash_commits(
     };
 
     read(&[o("read-tree"), o(head)]).await?;
-    match entry {
-        Some((mode, id)) => {
-            let info = [mode.as_slice(), b",", id, b",", raw].concat();
-            read(&[
-                o("update-index"),
-                o("--add"),
-                o("--cacheinfo"),
-                os_str(&info),
-            ])
-            .await?;
-        }
-        None => {
-            read(&[o("update-index"), o("--force-remove"), o("--"), path]).await?;
+    for p in paths {
+        let path = os_str(p.path);
+        match &p.entry {
+            Some((mode, id)) => {
+                let info = [mode.as_slice(), b",", id, b",", p.path].concat();
+                read(&[
+                    o("update-index"),
+                    o("--add"),
+                    o("--cacheinfo"),
+                    os_str(&info),
+                ])
+                .await?;
+            }
+            None => {
+                read(&[o("update-index"), o("--force-remove"), o("--"), path]).await?;
+            }
         }
     }
     let index_tree = read(&[o("write-tree")]).await?;
-    if entry.is_some() {
+    for p in paths.iter().filter(|p| p.entry.is_some()) {
         // This reads the file from disk, through the user's filters, and
         // removes the entry if the file is gone.
+        let path = os_str(p.path);
         read(&[o("update-index"), o("--add"), o("--remove"), o("--"), path]).await?;
     }
     let work_tree = read(&[o("write-tree")]).await?;
-    let untracked_tree = if untracked {
-        read(&[o("read-tree"), o("--empty")]).await?;
-        read(&[o("update-index"), o("--add"), o("--"), path]).await?;
-        Some(read(&[o("write-tree")]).await?)
-    } else {
+    let untracked: Vec<&OsStr> = paths
+        .iter()
+        .filter(|p| p.untracked)
+        .map(|p| os_str(p.path))
+        .collect();
+    let untracked_tree = if untracked.is_empty() {
         None
+    } else {
+        read(&[o("read-tree"), o("--empty")]).await?;
+        let mut args = vec![o("update-index"), o("--add"), o("--")];
+        args.extend(untracked);
+        read(&args).await?;
+        Some(read(&[o("write-tree")]).await?)
     };
     let head_tree = read(&[o("rev-parse"), o(&format!("{head}^{{tree}}"))]).await?;
     if work_tree == head_tree && index_tree == head_tree && untracked_tree.is_none() {

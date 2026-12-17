@@ -157,7 +157,7 @@ async fn take_side_when_one_side_deleted() {
 async fn stash_file_refuses_conflicts_and_empty_repositories() {
     let s = Scratch::new();
     s.write("new.txt", "new\n");
-    let err = ops::stash_file(&s.git, b"new.txt", "").await;
+    let err = ops::stash_file(&s.git, &["new.txt"], "").await;
     assert!(err.is_err(), "stashed before the first commit");
     assert!(s.file("new.txt").exists());
 
@@ -170,7 +170,7 @@ async fn stash_file_refuses_conflicts_and_empty_repositories() {
     s.write("f.txt", "ours\n");
     s.commit_all("ours");
     assert!(s.git.run(&["merge", "other"]).await.is_err());
-    let err = ops::stash_file(&s.git, b"f.txt", "").await;
+    let err = ops::stash_file(&s.git, &["f.txt"], "").await;
     assert!(err.is_err(), "stashed a conflicted file");
     assert_eq!(s.sh(&["stash", "list"]), "");
     assert_eq!(s.sh(&["status", "--porcelain"]).trim(), "UU f.txt");

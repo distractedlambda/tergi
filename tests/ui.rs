@@ -119,6 +119,39 @@ fn unstaging_a_staged_rename_unstages_both_paths() {
     assert_eq!(s.sh(&["status", "--porcelain"]), " D old.txt\n?? new.txt\n");
 }
 
+/// Stashing a staged rename stashes the deletion of the old path with it,
+/// so that applying the stash renames the file again.
+#[test]
+fn stashing_a_staged_rename_stashes_both_paths() {
+    let s = Scratch::new();
+    s.write("old.txt", "one\ntwo\nthree\nfour\n");
+    s.commit_all("Add old.txt");
+    s.sh(&["mv", "old.txt", "new.txt"]);
+    s.write("new.txt", "one\ntwo\nthree\nfour\nfive\n");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.wait("the rename", |u| u.screen().contains("Staged changes (1)"));
+    ui.run_cmd(Cmd::StashFile("new.txt".into()));
+    ui.draw();
+    assert!(
+        ui.screen().contains("Stash old.txt → new.txt"),
+        "{}",
+        ui.screen()
+    );
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    ui.wait("the stash", |u| {
+        u.app.workdir.as_ref().is_some_and(|w| w.status.is_clean())
+    });
+    assert_eq!(s.sh(&["status", "--porcelain"]), "");
+    assert_eq!(
+        s.sh(&["diff", "--name-status", "-M", "HEAD", "stash@{0}^2"]),
+        "R100\told.txt\tnew.txt\n"
+    );
+    s.sh(&["stash", "pop", "-q", "--index"]);
+    assert_eq!(s.sh(&["status", "--porcelain"]), "RM old.txt -> new.txt\n");
+}
+
 /// Files whose names aren't UTF-8, in a repository whose path isn't
 /// either. Two of the names look the same on screen, so the app has to
 /// tell them apart by their bytes.

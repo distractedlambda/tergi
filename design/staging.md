@@ -346,7 +346,15 @@ file, with `git restore --source=HEAD --staged --worktree`, or
 `git clean` for an untracked file. If resetting fails, the file is left
 as it was, and nothing is lost.
 
-The stash is named after the message, or after the file. Whitespace in
+A staged rename has two paths, and `stash_file` takes both. Each of
+them goes through the steps above, so the index commit holds the
+deletion of the old path as well as the new one, and applying the stash
+renames the file again. Stashing only the new path would leave the old
+one deleted in the index. As for unstaging, the app looks the old path
+up when the command runs (see "Staged renames").
+
+The stash is named after the message, or after the file's path, the
+new one of a rename. Whitespace in
 the name is squeezed into single spaces, the way the reflog that lists
 stashes does it anyway. A name that isn't UTF-8 gets replacement
 characters, because git would read it as Latin-1.
@@ -406,16 +414,17 @@ puts the cursor back on the same file and hunk by path (see
   side, or no file if the side has none, and that `Workdir::load` lists
   no conflicts.
 - `tests/stash_file_props.rs` makes the files of `path_props.rs` and
-  stashes one of them. It checks that the other files are left alone,
-  that the stash commits hold only that file, and that popping the
-  stash puts it back on disk.
+  stashes one of them, or two at once, as for a rename. It checks that
+  the other files are left alone, that the stash commits hold only those
+  paths, and that popping the stash puts them back on disk.
 - `tests/revert.rs` reverts hunks and lines of commits that later
   commits and unstaged changes built on, of a renamed file, and of
   added and deleted files, and checks that git refuses lines that
   changed since. `reverts_a_hunk_and_lines_of_a_commit` in
   `tests/ui.rs` does it with the keys.
 - `tests/ui.rs` checks that unstaging a staged rename puts back the old
-  file, that a file or hunk waiting in the discard dialog
+  file, and that stashing one stashes both paths. It checks that a file
+  or hunk waiting in the discard dialog
   stays the same one after a reload, and that discarding a section
   spares files that show up later.
   `stages_and_discards_files_whose_names_are_not_utf8` stages one of two

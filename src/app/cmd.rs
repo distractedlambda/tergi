@@ -2740,13 +2740,19 @@ impl App {
                 "",
                 Purpose::StashPush,
             ),
-            Cmd::StashFile(p) => self.open_input(
-                &format!("Stash {p}"),
-                "Optional message. Staged and unstaged changes are both stashed.",
-                false,
-                "",
-                Purpose::StashFile(p),
-            ),
+            Cmd::StashFile(p) => {
+                let what = match self.renamed_from(Section::Staged, std::slice::from_ref(&p))[..] {
+                    [ref from] => format!("{from} → {p}"),
+                    _ => p.to_string(),
+                };
+                self.open_input(
+                    &format!("Stash {what}"),
+                    "Optional message. Staged and unstaged changes are both stashed.",
+                    false,
+                    "",
+                    Purpose::StashFile(p),
+                );
+            }
             Cmd::ToggleFold => self.toggle_fold(),
             Cmd::FoldAll => self.fold_all(),
             Cmd::LoadFull => self.load_full(),
@@ -3387,8 +3393,11 @@ impl App {
                     .map(|()| "Stashed changes".into())
             }),
             Purpose::StashFile(p) => {
+                // A staged rename takes the file it deleted along.
+                let mut paths = vec![p.clone()];
+                paths.extend(self.renamed_from(Section::Staged, &paths));
                 self.spawn_op("Stash file", After::Nothing, move |r, _| async move {
-                    ops::stash_file(&r.git, &p, &name)
+                    ops::stash_file(&r.git, &paths, &name)
                         .await
                         .map(|()| format!("Stashed {p}"))
                 });
@@ -3493,13 +3502,7 @@ impl App {
         // Unstaging a rename also puts back the file that it deleted.
         let mut paths = paths;
         if mode == ApplyMode::Unstage {
-            let from: Vec<BString> = self
-                .section_files(unit.section())
-                .iter()
-                .filter(|f| paths.iter().any(|p| p.as_bstr() == f.path()))
-                .filter_map(|f| f.renamed_from().map(ToOwned::to_owned))
-                .collect();
-            paths.extend(from);
+            paths.extend(self.renamed_from(unit.section(), &paths));
         }
         self.detail.anchor = None;
         self.spawn_op(label, after, move |r, _| async move {
@@ -3533,6 +3536,18 @@ impl App {
             }
             Ok(done)
         });
+    }
+
+    /// The paths that the files at `paths` in `sec` were renamed from. A
+    /// command on a whole renamed file names that path too, because the
+    /// rename deleted it. The files are looked up when the command runs,
+    /// so it takes the file as the user sees it then.
+    fn renamed_from(&self, sec: Section, paths: &[BString]) -> Vec<BString> {
+        self.section_files(sec)
+            .iter()
+            .filter(|f| paths.iter().any(|p| p.as_bstr() == f.path()))
+            .filter_map(|f| f.renamed_from().map(ToOwned::to_owned))
+            .collect()
     }
 
     /// The section and path of each file in these sections of the working

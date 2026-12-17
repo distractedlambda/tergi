@@ -173,9 +173,10 @@ In the working directory:
 | `.o` | Open the file in your editor |
 
 When git finds that a staged file was renamed, it shows up once, with
-both names. Unstaging the file undoes the rename, and unstaging some of
-its lines leaves it renamed. Like `git diff --cached`, this follows
-your `diff.renames` setting.
+both names. Unstaging the file undoes the rename, and stashing it
+stashes the rename, while unstaging some of its lines leaves it
+renamed. Like `git diff --cached`, this follows your `diff.renames`
+setting.
 
 In a commit, a stash or a comparison of two commits:
 
