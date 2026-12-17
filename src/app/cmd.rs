@@ -1998,10 +1998,18 @@ impl App {
                 }));
             }
             Cmd::Palette => {
-                let items = self.all_actions().into_iter().filter(|a| a.enabled).collect();
+                let items = self
+                    .all_actions()
+                    .into_iter()
+                    .filter(|a| a.enabled)
+                    .collect();
                 let mut input = TextArea::new(false);
                 input.placeholder = "Type to search commands".into();
-                self.overlays.push(Overlay::Palette { input, items, selected: 0 });
+                self.overlays.push(Overlay::Palette {
+                    input,
+                    items,
+                    selected: 0,
+                });
             }
             Cmd::CommandLog => self.overlays.push(Overlay::Log { scroll: usize::MAX }),
             Cmd::ContextMenu => self.open_context_menu(None),
@@ -2011,7 +2019,8 @@ impl App {
             Cmd::Submenu { title, items } => self.open_menu(&title, items, None),
             Cmd::RepoMenu => {
                 let items = self.repo_actions();
-                self.overlays.push(Overlay::Menu(Menu::new(Some("Git".into()), items)));
+                self.overlays
+                    .push(Overlay::Menu(Menu::new(Some("Git".into()), items)));
             }
             Cmd::ToggleSidebar => {
                 self.sidebar_visible = Some(!self.sidebar_shown());
@@ -2025,8 +2034,13 @@ impl App {
             }
             Cmd::ChooseTheme => {
                 let current = self.theme.id;
-                let items: Vec<ActionDef> = crate::theme::Theme::list().map(|(id, name)| act(None, name, Cmd::SetTheme(id))).collect();
-                let selected = items.iter().position(|a| a.cmd == Cmd::SetTheme(current)).unwrap_or(0);
+                let items: Vec<ActionDef> = crate::theme::Theme::list()
+                    .map(|(id, name)| act(None, name, Cmd::SetTheme(id)))
+                    .collect();
+                let selected = items
+                    .iter()
+                    .position(|a| a.cmd == Cmd::SetTheme(current))
+                    .unwrap_or(0);
                 self.overlays.push(Overlay::Menu(Menu {
                     selected,
                     preview: Some(Cmd::RevertTheme),
@@ -2040,9 +2054,18 @@ impl App {
                 self.set_theme(&id);
             }
             Cmd::ChooseContextLines => {
-                let hint = format!("Lines to show around each change, from 0 to {}", config::MAX_CONTEXT_LINES);
+                let hint = format!(
+                    "Lines to show around each change, from 0 to {}",
+                    config::MAX_CONTEXT_LINES
+                );
                 let current = self.cfg.context_lines.to_string();
-                self.open_input("Context lines", hint, false, &current, Purpose::ContextLines);
+                self.open_input(
+                    "Context lines",
+                    hint,
+                    false,
+                    &current,
+                    Purpose::ContextLines,
+                );
             }
             Cmd::ChooseTabWidth => {
                 let hint = format!("Columns per tab, from 1 to {}", config::MAX_TAB_WIDTH);
@@ -2050,11 +2073,22 @@ impl App {
                 self.open_input("Tab width", hint, false, &current, Purpose::TabWidth);
             }
             Cmd::ChooseTextWidth => {
-                let hint = format!("Columns that commit messages wrap at, from 0 to {}. 0 hides the guide.", config::MAX_TEXT_WIDTH);
+                let hint = format!(
+                    "Columns that commit messages wrap at, from 0 to {}. 0 hides the guide.",
+                    config::MAX_TEXT_WIDTH
+                );
                 let current = self.cfg.text_width.to_string();
-                self.open_input("Commit message width", hint, false, &current, Purpose::TextWidth);
+                self.open_input(
+                    "Commit message width",
+                    hint,
+                    false,
+                    &current,
+                    Purpose::TextWidth,
+                );
             }
-            Cmd::ToggleRelativeDates => self.change_config(|c| c.relative_dates = !c.relative_dates),
+            Cmd::ToggleRelativeDates => {
+                self.change_config(|c| c.relative_dates = !c.relative_dates);
+            }
             Cmd::ToggleRainbowIdentifiers => {
                 self.change_config(|c| c.rainbow_identifiers = !c.rainbow_identifiers);
             }
@@ -2074,7 +2108,11 @@ impl App {
                 }
                 let i = order.iter().position(|f| *f == self.focus).unwrap_or(0);
                 let n = order.len();
-                let j = if cmd == Cmd::FocusNext { (i + 1) % n } else { (i + n - 1) % n };
+                let j = if cmd == Cmd::FocusNext {
+                    (i + 1) % n
+                } else {
+                    (i + n - 1) % n
+                };
                 self.set_focus(order[j]);
             }
             Cmd::Focus(f) => {
@@ -2102,7 +2140,8 @@ impl App {
             Cmd::Confirmed(_) | Cmd::CloseOverlay | Cmd::SubmitInput => {}
 
             Cmd::Fetch => {
-                let remotes: Vec<(BString, bool)> = self.refs.remotes[..self.refs.configured_remotes]
+                let remotes: Vec<(BString, bool)> = self.refs.remotes
+                    [..self.refs.configured_remotes]
                     .iter()
                     .map(|r| (r.clone(), !self.fetch.skip.contains(r)))
                     .collect();
@@ -2110,18 +2149,40 @@ impl App {
                     self.set_status("There are no remotes to fetch from", Level::Info);
                     return;
                 }
-                self.overlays.push(Overlay::Fetch(FetchDialog { remotes, single: None, prune: self.fetch.prune, selected: 0, scroll: 0 }));
+                self.overlays.push(Overlay::Fetch(FetchDialog {
+                    remotes,
+                    single: None,
+                    prune: self.fetch.prune,
+                    selected: 0,
+                    scroll: 0,
+                }));
             }
             Cmd::FetchRemote(remote) => {
-                self.overlays.push(Overlay::Fetch(FetchDialog { remotes: Vec::new(), single: Some(remote), prune: self.fetch.prune, selected: 0, scroll: 0 }));
+                self.overlays.push(Overlay::Fetch(FetchDialog {
+                    remotes: Vec::new(),
+                    single: Some(remote),
+                    prune: self.fetch.prune,
+                    selected: 0,
+                    scroll: 0,
+                }));
             }
             Cmd::FetchRemotes { remotes, prune } => {
                 self.spawn_op("Fetch", After::Nothing, move |r, progress| async move {
                     let prune = if prune { "--prune" } else { "--no-prune" };
-                    let mut args: Vec<&OsStr> = ["fetch", "--multiple", "--progress", prune, "--end-of-options"].map(OsStr::new).into();
+                    let mut args: Vec<&OsStr> = [
+                        "fetch",
+                        "--multiple",
+                        "--progress",
+                        prune,
+                        "--end-of-options",
+                    ]
+                    .map(OsStr::new)
+                    .into();
                     args.extend(remotes.iter().map(|r| os_str(r)));
                     r.git
-                        .run_streaming(&args, &crate::git::cli::RunOpts::default(), |l| progress(l.to_string()))
+                        .run_streaming(&args, &crate::git::cli::RunOpts::default(), |l| {
+                            progress(l.to_string());
+                        })
                         .await
                         .map(|_| match remotes.as_slice() {
                             [one] => format!("Fetched {one}"),
@@ -2131,10 +2192,26 @@ impl App {
             }
             Cmd::PullMenu => {
                 let items = vec![
-                    act(Some(Key::ch('p')), "Pull (use git config)", Cmd::Pull(PullMode::Default)),
-                    act(Some(Key::ch('f')), "Pull, fast-forward only", Cmd::Pull(PullMode::FfOnly)),
-                    act(Some(Key::ch('r')), "Pull with rebase", Cmd::Pull(PullMode::Rebase)),
-                    act(Some(Key::ch('m')), "Pull with merge", Cmd::Pull(PullMode::Merge)),
+                    act(
+                        Some(Key::ch('p')),
+                        "Pull (use git config)",
+                        Cmd::Pull(PullMode::Default),
+                    ),
+                    act(
+                        Some(Key::ch('f')),
+                        "Pull, fast-forward only",
+                        Cmd::Pull(PullMode::FfOnly),
+                    ),
+                    act(
+                        Some(Key::ch('r')),
+                        "Pull with rebase",
+                        Cmd::Pull(PullMode::Rebase),
+                    ),
+                    act(
+                        Some(Key::ch('m')),
+                        "Pull with merge",
+                        Cmd::Pull(PullMode::Merge),
+                    ),
                 ];
                 self.open_menu("Pull", items, Some(&Cmd::PullMenu));
             }
@@ -2150,7 +2227,8 @@ impl App {
                     r.git
                         .run_streaming(&args, &crate::git::cli::RunOpts::default(), |l| {
                             progress(l.to_string());
-                        }).await
+                        })
+                        .await
                         .map(|_| "Pulled".to_string())
                 });
             }
@@ -2160,15 +2238,36 @@ impl App {
                     return;
                 };
                 let items = vec![
-                    act(Some(Key::ch('P')), "Push", Cmd::Push { branch: branch.clone(), force: false }),
-                    act(Some(Key::ch('f')), "Push --force-with-lease", Cmd::Push { branch: branch.clone(), force: true }),
-                    act(Some(Key::ch('t')), "Push to…", Cmd::PushToDialog(branch.clone())),
+                    act(
+                        Some(Key::ch('P')),
+                        "Push",
+                        Cmd::Push {
+                            branch: branch.clone(),
+                            force: false,
+                        },
+                    ),
+                    act(
+                        Some(Key::ch('f')),
+                        "Push --force-with-lease",
+                        Cmd::Push {
+                            branch: branch.clone(),
+                            force: true,
+                        },
+                    ),
+                    act(
+                        Some(Key::ch('t')),
+                        "Push to…",
+                        Cmd::PushToDialog(branch.clone()),
+                    ),
                 ];
                 self.open_menu(&format!("Push {branch}"), items, Some(&Cmd::PushMenu));
             }
             Cmd::Push { branch, force } => {
                 let Some(branch) = self.refs.branch(branch.as_ref()).cloned() else {
-                    self.set_status(format!("Can't push: {branch} doesn't exist any more"), Level::Error);
+                    self.set_status(
+                        format!("Can't push: {branch} doesn't exist any more"),
+                        Level::Error,
+                    );
                     return;
                 };
                 // Without an upstream, git would have nowhere to push to,
@@ -2182,7 +2281,11 @@ impl App {
                     // when it runs. We leave the refspec out so that settings
                     // like pushRemote work, so check the branch instead.
                     if ops::head_branch(&r.git).await.as_ref() != Some(&branch.name) {
-                        return Err(prose![Name(&branch.name), " isn't checked out any more, so nothing was pushed."].into());
+                        return Err(prose![
+                            Name(&branch.name),
+                            " isn't checked out any more, so nothing was pushed."
+                        ]
+                        .into());
                     }
                     let mut args = vec!["push", "--progress"];
                     if force {
@@ -2191,13 +2294,17 @@ impl App {
                     r.git
                         .run_streaming(&args, &crate::git::cli::RunOpts::default(), |l| {
                             progress(l.to_string());
-                        }).await
+                        })
+                        .await
                         .map(|_| "Pushed".to_string())
                 });
             }
             Cmd::PushToDialog(branch) => {
                 let Some(b) = self.refs.branch(branch.as_ref()) else {
-                    self.set_status(format!("Can't push: {branch} doesn't exist any more"), Level::Error);
+                    self.set_status(
+                        format!("Can't push: {branch} doesn't exist any more"),
+                        Level::Error,
+                    );
                     return;
                 };
                 let set_upstream = b.upstream.is_none() || b.upstream_gone;
@@ -2216,16 +2323,33 @@ impl App {
                         if !app.overlays.is_empty() {
                             return;
                         }
-                        let target = guess.and_then(|g| remotes.iter().position(|r| *r == g)).unwrap_or(0);
-                        app.overlays.push(Overlay::Push(PushDialog { branch, remotes, target, set_upstream, force: false, selected: target, scroll: 0 }));
+                        let target = guess
+                            .and_then(|g| remotes.iter().position(|r| *r == g))
+                            .unwrap_or(0);
+                        app.overlays.push(Overlay::Push(PushDialog {
+                            branch,
+                            remotes,
+                            target,
+                            set_upstream,
+                            force: false,
+                            selected: target,
+                            scroll: 0,
+                        }));
                     },
                 );
             }
-            Cmd::PushTo { branch, remotes, opts } => {
+            Cmd::PushTo {
+                branch,
+                remotes,
+                opts,
+            } => {
                 self.spawn_op("Push", After::Nothing, move |r, progress| async move {
                     let mut done: Vec<&BString> = Vec::new();
                     for remote in &remotes {
-                        let pushed = ops::push_branch(&r.git, &branch, remote, &opts, |l| progress(l.to_string())).await;
+                        let pushed = ops::push_branch(&r.git, &branch, remote, &opts, |l| {
+                            progress(l.to_string());
+                        })
+                        .await;
                         if let Err(e) = pushed {
                             return Err(match done.as_slice() {
                                 [] => e,
@@ -2248,7 +2372,11 @@ impl App {
                     Ok(match &opts.dest {
                         Some(d) => format!("Pushed {branch} to {to} as {d}"),
                         None => format!("Pushed {branch} to {to}"),
-                    } + if opts.set_upstream { " and set its upstream" } else { "" })
+                    } + if opts.set_upstream {
+                        " and set its upstream"
+                    } else {
+                        ""
+                    })
                 });
             }
 
@@ -2256,8 +2384,14 @@ impl App {
             // detail pane shows another commit by then, or a dialog opened,
             // the user has moved on, so we don't.
             Cmd::Reword(id) => self.reword(id, true),
-            Cmd::EditMessage { commit: Some(id), at_end } => self.reword(id, at_end),
-            Cmd::EditMessage { commit: None, at_end } => {
+            Cmd::EditMessage {
+                commit: Some(id),
+                at_end,
+            } => self.reword(id, at_end),
+            Cmd::EditMessage {
+                commit: None,
+                at_end,
+            } => {
                 if self.detail.source != Source::Workdir {
                     self.select_workdir();
                 }
@@ -2273,18 +2407,34 @@ impl App {
                 let shown = self.detail.source;
                 self.spawn_read(
                     move |r| async move {
-                        let this = ops::commit_message(&r.git, &id.to_string()).await.unwrap_or_default();
-                        let parent = ops::commit_message(&r.git, &format!("{id}^")).await.unwrap_or_default();
+                        let this = ops::commit_message(&r.git, &id.to_string())
+                            .await
+                            .unwrap_or_default();
+                        let parent = ops::commit_message(&r.git, &format!("{id}^"))
+                            .await
+                            .unwrap_or_default();
                         format!("{parent}\n\n{this}")
                     },
                     move |app, msg| {
-                        app.open_edit(shown, "Squash into parent", "Message for the combined commit", &msg, Purpose::Squash(id));
+                        app.open_edit(
+                            shown,
+                            "Squash into parent",
+                            "Message for the combined commit",
+                            &msg,
+                            Purpose::Squash(id),
+                        );
                     },
                 );
             }
-            Cmd::Fixup(id) => self.rebase_op("Fixup", move |r| async move { rebase::single(&r.git, &exe, id, Action::Fixup).await }),
-            Cmd::Drop(id) => self.rebase_op("Drop commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Drop).await }),
-            Cmd::Edit(id) => self.rebase_op("Edit commit", move |r| async move { rebase::single(&r.git, &exe, id, Action::Edit).await }),
+            Cmd::Fixup(id) => self.rebase_op("Fixup", move |r| async move {
+                rebase::single(&r.git, &exe, id, Action::Fixup).await
+            }),
+            Cmd::Drop(id) => self.rebase_op("Drop commit", move |r| async move {
+                rebase::single(&r.git, &exe, id, Action::Drop).await
+            }),
+            Cmd::Edit(id) => self.rebase_op("Edit commit", move |r| async move {
+                rebase::single(&r.git, &exe, id, Action::Edit).await
+            }),
             Cmd::EditContents(id) => self.edit_contents(id),
             Cmd::SplitCommit(id) => self.spawn_read(
                 move |r| async move { crate::git::split::check(&r.git, id).await },
@@ -2294,7 +2444,9 @@ impl App {
                 },
             ),
             Cmd::TogglePick | Cmd::SplitOut(_) | Cmd::StopSplit => self.run_split_cmd(&cmd),
-            Cmd::Move(id, newer) => self.rebase_op("Move commit", move |r| async move { rebase::move_commit(&r.git, &exe, id, newer).await }),
+            Cmd::Move(id, newer) => self.rebase_op("Move commit", move |r| async move {
+                rebase::move_commit(&r.git, &exe, id, newer).await
+            }),
             Cmd::Planner(id) => self.spawn_read(
                 move |r| async move { rebase::plan_from(&r.git, id).await },
                 |app, plan| match plan {
@@ -2309,43 +2461,85 @@ impl App {
             Cmd::CheckoutCommit(id) => {
                 let s = id.to_string();
                 self.spawn_op("Checkout", After::Nothing, move |r, _| async move {
-                    ops::checkout(&r.git, &s).await.map(|()| "Checked out (detached HEAD)".into())
+                    ops::checkout(&r.git, &s)
+                        .await
+                        .map(|()| "Checked out (detached HEAD)".into())
                 });
             }
             Cmd::NewBranch(at) => {
-                self.open_input("New branch", prose!["Created at ", Name(short_name(at.as_ref())), " and checked out"], false, "", Purpose::NewBranch { at });
+                self.open_input(
+                    "New branch",
+                    prose![
+                        "Created at ",
+                        Name(short_name(at.as_ref())),
+                        " and checked out"
+                    ],
+                    false,
+                    "",
+                    Purpose::NewBranch { at },
+                );
             }
-            Cmd::NewTag(id) => self.open_input("New tag", prose!["At ", Name(short(&id))], false, "", Purpose::NewTag(id)),
+            Cmd::NewTag(id) => self.open_input(
+                "New tag",
+                prose!["At ", Name(short(&id))],
+                false,
+                "",
+                Purpose::NewTag(id),
+            ),
             Cmd::CherryPick(id) => {
                 let s = id.to_string();
                 self.spawn_op("Cherry-pick", After::Nothing, move |r, _| async move {
-                    ops::cherry_pick(&r.git, &[s]).await.map(|()| "Cherry-picked".into())
+                    ops::cherry_pick(&r.git, &[s])
+                        .await
+                        .map(|()| "Cherry-picked".into())
                 });
             }
             Cmd::Revert(id) => {
                 let s = id.to_string();
-                self.spawn_op("Revert", After::Nothing, move |r, _| async move { ops::revert(&r.git, &[s]).await.map(|()| "Reverted".into()) });
+                self.spawn_op("Revert", After::Nothing, move |r, _| async move {
+                    ops::revert(&r.git, &[s]).await.map(|()| "Reverted".into())
+                });
             }
             Cmd::FastForward { branch, to } => {
                 self.spawn_op("Fast-forward", After::Nothing, move |r, _| async move {
                     // git fast-forwards whatever is checked out when it runs.
                     if ops::head_branch(&r.git).await.as_ref() != Some(&branch) {
-                        return Err(prose![Name(&branch), " isn't checked out any more, so nothing was fast-forwarded."].into());
+                        return Err(prose![
+                            Name(&branch),
+                            " isn't checked out any more, so nothing was fast-forwarded."
+                        ]
+                        .into());
                     }
-                    ops::fast_forward(&r.git, &to.to_string()).await.map(|()| format!("Fast-forwarded {branch} to {}", short(&to)))
+                    ops::fast_forward(&r.git, &to.to_string())
+                        .await
+                        .map(|()| format!("Fast-forwarded {branch} to {}", short(&to)))
                 });
             }
             Cmd::ResetMenu(id) => {
                 let items = vec![
-                    act(Some(Key::ch('s')), "Soft: keep changes staged", Cmd::Reset(id, ResetMode::Soft)),
-                    act(Some(Key::ch('m')), "Mixed: keep changes unstaged", Cmd::Reset(id, ResetMode::Mixed)),
-                    act(Some(Key::ch('h')), "Hard: discard all changes", Cmd::Reset(id, ResetMode::Hard)),
+                    act(
+                        Some(Key::ch('s')),
+                        "Soft: keep changes staged",
+                        Cmd::Reset(id, ResetMode::Soft),
+                    ),
+                    act(
+                        Some(Key::ch('m')),
+                        "Mixed: keep changes unstaged",
+                        Cmd::Reset(id, ResetMode::Mixed),
+                    ),
+                    act(
+                        Some(Key::ch('h')),
+                        "Hard: discard all changes",
+                        Cmd::Reset(id, ResetMode::Hard),
+                    ),
                 ];
                 self.open_menu(&format!("Reset to {}", short(&id)), items, None);
             }
             Cmd::Reset(id, mode) => {
                 let s = id.to_string();
-                self.spawn_op("Reset", After::Nothing, move |r, _| async move { ops::reset(&r.git, &s, mode).await.map(|()| "Reset".into()) });
+                self.spawn_op("Reset", After::Nothing, move |r, _| async move {
+                    ops::reset(&r.git, &s, mode).await.map(|()| "Reset".into())
+                });
             }
             Cmd::CopyHash(id) => self.copy_to_clipboard(&id.to_string()),
             Cmd::CopyText { text, what } => {
@@ -2374,45 +2568,65 @@ impl App {
                         move |r| async move {
                             let mut msgs = Vec::new();
                             for id in ids.iter().rev() {
-                                msgs.push(ops::commit_message(&r.git, &id.to_string()).await.unwrap_or_default());
+                                msgs.push(
+                                    ops::commit_message(&r.git, &id.to_string())
+                                        .await
+                                        .unwrap_or_default(),
+                                );
                             }
                             msgs.join("\n\n")
                         }
                     },
                     move |app, msg| {
                         let title = format!("Squash {}", commits_noun(ids.len()));
-                        app.open_edit(shown, &title, "Message for the combined commit", &msg, Purpose::SquashCommits(ids));
+                        app.open_edit(
+                            shown,
+                            &title,
+                            "Message for the combined commit",
+                            &msg,
+                            Purpose::SquashCommits(ids),
+                        );
                     },
                 );
             }
             Cmd::FixupCommits(ids) => {
                 self.stop_marking();
-                self.rebase_op("Fixup", move |r| async move { rebase::several(&r.git, &exe, &ids, Action::Fixup).await });
+                self.rebase_op("Fixup", move |r| async move {
+                    rebase::several(&r.git, &exe, &ids, Action::Fixup).await
+                });
             }
             Cmd::DropCommits(ids) => {
                 self.stop_marking();
-                self.rebase_op("Drop commits", move |r| async move { rebase::several(&r.git, &exe, &ids, Action::Drop).await });
+                self.rebase_op("Drop commits", move |r| async move {
+                    rebase::several(&r.git, &exe, &ids, Action::Drop).await
+                });
             }
             Cmd::CherryPickCommits(ids) => {
                 self.stop_marking();
                 // Git applies them in the order given, so the oldest goes first.
                 let revs: Vec<String> = ids.iter().rev().map(ObjectId::to_string).collect();
                 self.spawn_op("Cherry-pick", After::Nothing, move |r, _| async move {
-                    ops::cherry_pick(&r.git, &revs).await.map(|()| "Cherry-picked".into())
+                    ops::cherry_pick(&r.git, &revs)
+                        .await
+                        .map(|()| "Cherry-picked".into())
                 });
             }
             Cmd::RevertCommits(ids) => {
                 self.stop_marking();
                 // Undo the newest first, as undoing them one by one would.
                 let revs: Vec<String> = ids.iter().map(ObjectId::to_string).collect();
-                self.spawn_op("Revert", After::Nothing, move |r, _| async move { ops::revert(&r.git, &revs).await.map(|()| "Reverted".into()) });
+                self.spawn_op("Revert", After::Nothing, move |r, _| async move {
+                    ops::revert(&r.git, &revs).await.map(|()| "Reverted".into())
+                });
             }
             Cmd::CopyHashes(ids) => {
                 self.stop_marking();
                 let text: Vec<String> = ids.iter().map(ObjectId::to_string).collect();
                 self.copy_to_clipboard(&text.join("\n"));
             }
-            Cmd::AmendInto(id) => self.rebase_op("Amend into commit", move |r| async move { rebase::fixup_staged_into(&r.git, id).await }),
+            Cmd::AmendInto(id) => self.rebase_op("Amend into commit", move |r| async move {
+                rebase::fixup_staged_into(&r.git, id).await
+            }),
             Cmd::SetHidden(name, hide) => self.set_hidden(name, hide),
             Cmd::SetStashHidden(id, hide) => self.set_stash_hidden(id, hide),
             Cmd::ShowAllHidden => self.show_all_hidden(),
@@ -2444,7 +2658,9 @@ impl App {
                     to: vec![Section::Staged],
                 };
                 self.spawn_op("Stage all", after, move |r, _| async move {
-                    ops::stage_all(&r.git).await.map(|()| "Staged everything".into())
+                    ops::stage_all(&r.git)
+                        .await
+                        .map(|()| "Staged everything".into())
                 });
             }
             Cmd::UnstageAll => {
@@ -2453,7 +2669,9 @@ impl App {
                     to: vec![Section::Unstaged, Section::Untracked],
                 };
                 self.spawn_op("Unstage all", after, move |r, _| async move {
-                    ops::unstage_all(&r.git, has_head).await.map(|()| "Unstaged everything".into())
+                    ops::unstage_all(&r.git, has_head)
+                        .await
+                        .map(|()| "Unstaged everything".into())
                 });
             }
             Cmd::Commit | Cmd::CommitAll => {
@@ -2494,18 +2712,40 @@ impl App {
                 );
             }
             Cmd::ToggleAmend => self.toggle_amend(),
-            Cmd::StashPush => self.open_input("Stash changes", "Optional message. Untracked files are included.", false, "", Purpose::StashPush),
-            Cmd::StashFile(p) => self.open_input(&format!("Stash {p}"), "Optional message. Staged and unstaged changes are both stashed.", false, "", Purpose::StashFile(p)),
+            Cmd::StashPush => self.open_input(
+                "Stash changes",
+                "Optional message. Untracked files are included.",
+                false,
+                "",
+                Purpose::StashPush,
+            ),
+            Cmd::StashFile(p) => self.open_input(
+                &format!("Stash {p}"),
+                "Optional message. Staged and unstaged changes are both stashed.",
+                false,
+                "",
+                Purpose::StashFile(p),
+            ),
             Cmd::ToggleFold => self.toggle_fold(),
             Cmd::FoldAll => self.fold_all(),
             Cmd::LoadFull => self.load_full(),
-            Cmd::OpenInEditor(p) => self.suspend = Some(Suspend::Edit(self.repo.workdir.join(fs_path(&p)))),
-            Cmd::TakeSide(p, ours) => self.spawn_op("Resolve", After::Nothing, move |r, _| async move {
-                ops::take_side(&r.git, &p, ours).await.map(|()| format!("Resolved {p}"))
-            }),
-            Cmd::MarkResolved(p) => self.spawn_op("Mark resolved", After::Nothing, move |r, _| async move {
-                ops::stage_paths(&r.git, &[&p]).await.map(|()| format!("Marked {p} as resolved"))
-            }),
+            Cmd::OpenInEditor(p) => {
+                self.suspend = Some(Suspend::Edit(self.repo.workdir.join(fs_path(&p))));
+            }
+            Cmd::TakeSide(p, ours) => {
+                self.spawn_op("Resolve", After::Nothing, move |r, _| async move {
+                    ops::take_side(&r.git, &p, ours)
+                        .await
+                        .map(|()| format!("Resolved {p}"))
+                });
+            }
+            Cmd::MarkResolved(p) => {
+                self.spawn_op("Mark resolved", After::Nothing, move |r, _| async move {
+                    ops::stage_paths(&r.git, &[&p])
+                        .await
+                        .map(|()| format!("Marked {p} as resolved"))
+                });
+            }
             Cmd::StartSelect => {
                 if self.detail.depth() == Depth::Hunks {
                     self.descend(false);
@@ -2532,64 +2772,142 @@ impl App {
             Cmd::ResetHunkEdges => self.reset_hunk_edges(),
 
             Cmd::Checkout(b) => self.spawn_op("Checkout", After::Nothing, move |r, _| async move {
-                ops::checkout(&r.git, &b).await.map(|()| format!("Switched to {b}"))
+                ops::checkout(&r.git, &b)
+                    .await
+                    .map(|()| format!("Switched to {b}"))
             }),
             Cmd::CheckoutRemote(remote, name) => {
                 let exists = self.refs.branch(name.as_ref()).is_some();
                 self.spawn_op("Checkout", After::Nothing, move |r, _| async move {
-                    ops::checkout_remote(&r.git, &remote, &name, exists).await.map(|()| format!("Switched to {name}"))
+                    ops::checkout_remote(&r.git, &remote, &name, exists)
+                        .await
+                        .map(|()| format!("Switched to {name}"))
                 });
             }
             Cmd::RenameBranch(b) => {
                 let initial = b.to_str_lossy().into_owned();
-                self.open_input("Rename branch", prose!["New name for ", Name(&b)], false, &initial, Purpose::RenameBranch(b));
+                self.open_input(
+                    "Rename branch",
+                    prose!["New name for ", Name(&b)],
+                    false,
+                    &initial,
+                    Purpose::RenameBranch(b),
+                );
             }
-            Cmd::DeleteBranch(b, force) => self.spawn_op("Delete branch", After::Nothing, move |r, _| async move {
-                match ops::delete_branch(&r.git, &b, force).await {
-                    Ok(()) => Ok(format!("Deleted {b}")),
-                    Err(e) if !force && format!("{e:#}").contains("not fully merged") => Err(anyhow::anyhow!(
-                        "{b} isn't fully merged. Merge it first, or use Force delete (D) if you're sure.\n\n{e:#}"
-                    )),
-                    Err(e) => Err(e),
-                }
-            }),
-            Cmd::DeleteRemoteBranch(remote, name) => {
-                self.spawn_op("Delete remote branch", After::Nothing, move |r, _| async move {
-                    r.git
-                        .run(&[os_str(b"push"), os_str(b"--delete"), os_str(b"--end-of-options"), os_str(&remote), os_str(&name)]).await
-                        .map(|_| format!("Deleted {name} on {remote}"))
+            Cmd::DeleteBranch(b, force) => {
+                self.spawn_op("Delete branch", After::Nothing, move |r, _| async move {
+                    match ops::delete_branch(&r.git, &b, force).await {
+                        Ok(()) => Ok(format!("Deleted {b}")),
+                        Err(e) if !force && format!("{e:#}").contains("not fully merged") => {
+                            Err(anyhow::anyhow!(
+                                "{b} isn't fully merged. Merge it first, \
+                         or use Force delete (D) if you're sure.\n\n{e:#}"
+                            ))
+                        }
+                        Err(e) => Err(e),
+                    }
                 });
+            }
+            Cmd::DeleteRemoteBranch(remote, name) => {
+                self.spawn_op(
+                    "Delete remote branch",
+                    After::Nothing,
+                    move |r, _| async move {
+                        r.git
+                            .run(&[
+                                os_str(b"push"),
+                                os_str(b"--delete"),
+                                os_str(b"--end-of-options"),
+                                os_str(&remote),
+                                os_str(&name),
+                            ])
+                            .await
+                            .map(|_| format!("Deleted {name} on {remote}"))
+                    },
+                );
             }
             Cmd::SetUpstream(b) => {
                 let configured = &self.refs.remotes[..self.refs.configured_remotes];
-                let remote = configured.iter().find(|r| *r == "origin").or(configured.first());
-                let guess = match self.refs.branch(b.as_ref()).and_then(|b| b.upstream.as_ref()) {
+                let remote = configured
+                    .iter()
+                    .find(|r| *r == "origin")
+                    .or(configured.first());
+                let guess = match self
+                    .refs
+                    .branch(b.as_ref())
+                    .and_then(|b| b.upstream.as_ref())
+                {
                     Some(up) => up.to_string(),
-                    None => format!("{}/{b}", remote.map_or("origin".into(), |r| r.to_str_lossy())),
+                    None => format!(
+                        "{}/{b}",
+                        remote.map_or("origin".into(), |r| r.to_str_lossy())
+                    ),
                 };
-                self.open_input("Set upstream", prose!["Remote branch for ", Name(&b), " to track"], false, &guess, Purpose::SetUpstream(b));
+                self.open_input(
+                    "Set upstream",
+                    prose!["Remote branch for ", Name(&b), " to track"],
+                    false,
+                    &guess,
+                    Purpose::SetUpstream(b),
+                );
             }
-            Cmd::Merge(b) => self.spawn_op("Merge", After::Nothing, move |r, _| async move { ops::merge(&r.git, &b).await.map(|()| format!("Merged {b}")) }),
-            Cmd::RebaseOnto(b) => self.rebase_op("Rebase", move |r| async move { rebase::rebase_onto(&r.git, &b).await }),
-            Cmd::DeleteTag(t) => self.spawn_op("Delete tag", After::Nothing, move |r, _| async move { ops::delete_tag(&r.git, &t).await.map(|()| format!("Deleted tag {t}")) }),
+            Cmd::Merge(b) => self.spawn_op("Merge", After::Nothing, move |r, _| async move {
+                ops::merge(&r.git, &b).await.map(|()| format!("Merged {b}"))
+            }),
+            Cmd::RebaseOnto(b) => self.rebase_op("Rebase", move |r| async move {
+                rebase::rebase_onto(&r.git, &b).await
+            }),
+            Cmd::DeleteTag(t) => {
+                self.spawn_op("Delete tag", After::Nothing, move |r, _| async move {
+                    ops::delete_tag(&r.git, &t)
+                        .await
+                        .map(|()| format!("Deleted tag {t}"))
+                });
+            }
             Cmd::PushTag(t) => {
                 let remotes = self.refs.remotes[..self.refs.configured_remotes].to_vec();
                 self.spawn_op("Push tag", After::Nothing, move |r, p| async move {
                     let Some(remote) = ops::push_remote(&r.git, &remotes).await else {
-                        return Err(prose!["This repository has no remotes, so ", Name(&t), " wasn't pushed."].into());
+                        return Err(prose![
+                            "This repository has no remotes, so ",
+                            Name(&t),
+                            " wasn't pushed."
+                        ]
+                        .into());
                     };
                     let refspec = [b"refs/tags/", t.as_bytes()].concat();
                     r.git
-                        .run_streaming(&[os_str(b"push"), os_str(b"--progress"), os_str(b"--end-of-options"), os_str(&remote), os_str(&refspec)], &crate::git::cli::RunOpts::default(), |l| p(l.to_string())).await
+                        .run_streaming(
+                            &[
+                                os_str(b"push"),
+                                os_str(b"--progress"),
+                                os_str(b"--end-of-options"),
+                                os_str(&remote),
+                                os_str(&refspec),
+                            ],
+                            &crate::git::cli::RunOpts::default(),
+                            |l| p(l.to_string()),
+                        )
+                        .await
                         .map(|_| format!("Pushed {t} to {remote}"))
                 });
             }
-            Cmd::StashApply(id, pop) => self.spawn_op(if pop { "Pop stash" } else { "Apply stash" }, After::Nothing, move |r, _| async move {
-                ops::stash_apply(&r.git, id, pop).await.map(|()| if pop { "Popped stash" } else { "Applied stash" }.into())
-            }),
-            Cmd::StashDrop(id) => self.spawn_op("Drop stash", After::Nothing, move |r, _| async move {
-                ops::stash_drop(&r.git, id).await.map(|()| "Dropped stash".into())
-            }),
+            Cmd::StashApply(id, pop) => self.spawn_op(
+                if pop { "Pop stash" } else { "Apply stash" },
+                After::Nothing,
+                move |r, _| async move {
+                    ops::stash_apply(&r.git, id, pop)
+                        .await
+                        .map(|()| if pop { "Popped stash" } else { "Applied stash" }.into())
+                },
+            ),
+            Cmd::StashDrop(id) => {
+                self.spawn_op("Drop stash", After::Nothing, move |r, _| async move {
+                    ops::stash_drop(&r.git, id)
+                        .await
+                        .map(|()| "Dropped stash".into())
+                });
+            }
             Cmd::ToggleSideSection(key) => {
                 if !self.sidebar.collapsed.remove(&key) {
                     self.sidebar.collapsed.insert(key);
@@ -2600,17 +2918,25 @@ impl App {
             Cmd::ContinueOp => {
                 self.editing = None;
                 let st = self.repo_state.clone();
-                self.rebase_op("Continue", move |r| async move { rebase::continue_op(&r.git, &st).await });
+                self.rebase_op("Continue", move |r| async move {
+                    rebase::continue_op(&r.git, &st).await
+                });
             }
             Cmd::AbortOp => {
                 self.editing = None;
                 let st = self.repo_state.clone();
-                self.spawn_op("Abort", After::Nothing, move |r, _| async move { rebase::abort_op(&r.git, &st).await.map(|()| "Aborted".into()) });
+                self.spawn_op("Abort", After::Nothing, move |r, _| async move {
+                    rebase::abort_op(&r.git, &st)
+                        .await
+                        .map(|()| "Aborted".into())
+                });
             }
             Cmd::SkipOp => {
                 self.editing = None;
                 let st = self.repo_state.clone();
-                self.rebase_op("Skip", move |r| async move { rebase::skip_op(&r.git, &st).await });
+                self.rebase_op("Skip", move |r| async move {
+                    rebase::skip_op(&r.git, &st).await
+                });
             }
 
             Cmd::PlanSet(a) => self.planner_set(a),
