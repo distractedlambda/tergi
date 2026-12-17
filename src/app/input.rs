@@ -44,6 +44,18 @@ pub const SCROLL_LOCK: Duration = Duration::from_millis(100);
 impl App {
     pub fn handle_input(&mut self, ev: Event) {
         self.by_mouse = matches!(ev, Event::Mouse(_));
+        // Once the user does something here, they know how the last
+        // operation ended, and the terminal's tab can stop saying so.
+        if !matches!(
+            ev,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                ..
+            }) | Event::Resize(..)
+                | Event::FocusLost
+        ) {
+            self.finished = None;
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.handle_key(k),
             Event::Mouse(m) => self.handle_mouse(m),

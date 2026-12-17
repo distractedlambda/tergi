@@ -550,40 +550,7 @@ fn draw_banner(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
     let bg = t.badge_tag;
     fill(buf, r, bg);
     let style = Style::default().bg(bg).fg(t.badge_fg);
-    let conflicts = app
-        .workdir
-        .as_ref()
-        .map_or(0, |w| w.status.conflicted().count());
-    let mut text = match &app.repo_state {
-        RepoState::Rebase {
-            head_name,
-            step,
-            total,
-            stopped,
-        } => {
-            let mut s = "Rebase in progress".to_string();
-            if let Some(h) = head_name {
-                s.push_str(&format!(" on {h}"));
-            }
-            if let (Some(a), Some(b)) = (step, total) {
-                s.push_str(&format!(" (step {a} of {b})"));
-            }
-            if let Some(st) = stopped {
-                s.push_str(&format!(", stopped at {}", &st[..st.len().min(7)]));
-            }
-            s
-        }
-        RepoState::Merge => "Merge in progress".into(),
-        RepoState::CherryPick => "Cherry-pick in progress".into(),
-        RepoState::Revert => "Revert in progress".into(),
-        RepoState::Clean => String::new(),
-    };
-    if conflicts > 0 {
-        text.push_str(&format!(
-            ". {conflicts} file{} with conflicts.",
-            if conflicts == 1 { "" } else { "s" }
-        ));
-    }
+    let text = app.repo_state_text();
     let mut items = vec![("Continue", Cmd::ContinueOp, Some(t.badge_local))];
     if !matches!(app.repo_state, RepoState::Merge) {
         items.push(("Skip", Cmd::SkipOp, None));

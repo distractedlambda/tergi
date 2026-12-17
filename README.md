@@ -469,6 +469,29 @@ A rule with `detect = true` doesn't help, because Rex prefers the
 command tergi reports. If you start tergi by its path rather than from
 your `PATH`, the command has that path, and the rule has to name it.
 
+## The terminal's tab
+
+tergi sets the terminal's title, which most terminals show on the tab,
+to the repository, its branch and what's going on in it:
+
+```
+tergi: project (main) · rebasing 2/5 · 1 conflict · Pull…
+```
+
+An operation shows up there once it has run for half a second. When
+tergi quits, or runs your editor, or stops for Ctrl+Z, it gives the
+terminal its old title back. Terminals without xterm's title stack, such
+as Rex and Ghostty, go back to their default title instead. Set
+`terminal_title = false` to leave the title alone.
+
+tergi also tells the terminal what it's doing, with the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status):
+working on an operation, done with one that took a few seconds, failed,
+or waiting for you to finish a rebase, merge, cherry-pick or revert.
+In Rex, a tab that isn't focused shows a spinner or a mark for it.
+Done and failed last until you next press a key or click in tergi.
+Terminals that don't know the protocol ignore it.
+
 ## Configuration
 
 tergi reads `~/.config/tergi/config.toml` on Linux. On macOS it uses
@@ -482,14 +505,16 @@ relative_dates = true   # "3 days ago" instead of a date in the history
 rainbow_identifiers = true  # give each name in code a color of its own
 vim_keys = false        # vim's keys in commit messages, see above
 text_width = 72         # where commit messages wrap and their guide goes, 0 for none
+terminal_title = true   # name the repository and branch in the terminal's title
 ```
 
 You can also change each setting from the command palette (Ctrl+P).
 The commands are "Choose theme…", "Set context lines…", "Set tab
 width…", "Set commit message width…", "Show full dates in history" (or "Show relative dates in
 history"), "Color identifiers by name" (or "Stop coloring
-identifiers by name"), and "Use vim keys in text boxes" (or "Stop
-using vim keys in text boxes"). tergi saves the change to the config file. It only rewrites the line for that setting,
+identifiers by name"), "Use vim keys in text boxes" (or "Stop
+using vim keys in text boxes"), and "Stop setting the terminal's title"
+(or "Set the terminal's title"). tergi saves the change to the config file. It only rewrites the line for that setting,
 so your comments and the rest of the file stay as they are.
 
 tergi watches the config file while it runs, so edits you make by hand

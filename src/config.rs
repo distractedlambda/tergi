@@ -8,6 +8,7 @@
 //! rainbow_identifiers = true  # a color for each name in code
 //! vim_keys = false        # vim's modes and keys in commit messages
 //! text_width = 72         # where commit messages wrap, 0 for the pane's width
+//! terminal_title = true   # name the repository and branch in the terminal's title
 //! ```
 //!
 //! Settings changed from inside tergi are written back to the file. We
@@ -48,6 +49,9 @@ pub struct Config {
     /// to it when the pane is wider. 0 means no guide, `gq` then wraps at
     /// 79, as in Vim, and drawn messages wrap to the pane.
     pub text_width: usize,
+    /// Whether to set the terminal's title, which most terminals show on
+    /// the tab, to the repository, its branch and what's going on in it.
+    pub terminal_title: bool,
 }
 
 impl Default for Config {
@@ -60,6 +64,7 @@ impl Default for Config {
             rainbow_identifiers: true,
             vim_keys: false,
             text_width: 72,
+            terminal_title: true,
         }
     }
 }
@@ -174,6 +179,9 @@ impl Config {
                 "text_width",
                 i64::try_from(new.text_width).unwrap_or(72),
             );
+        }
+        if old.terminal_title != new.terminal_title {
+            set(&mut doc, "terminal_title", new.terminal_title);
         }
         write_replacing(&target, doc.to_string().as_bytes())
     }

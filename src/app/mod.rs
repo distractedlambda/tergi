@@ -6,6 +6,7 @@ mod hunk_edges;
 pub mod input;
 pub mod planner;
 pub mod split;
+pub mod tab;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -536,6 +537,10 @@ pub struct App {
     pub history_frac: f32,
 
     pub busy: Option<Busy>,
+    /// How the last operation ended, while the terminal's tab should still
+    /// say so: until the user next does something in tergi. Only failures
+    /// and operations that took a while are kept (see `tab.rs`).
+    pub finished: Option<tab::Finished>,
     pub status: Option<(String, Level, Instant)>,
     pub animating: Arc<AtomicBool>,
 
@@ -694,6 +699,7 @@ impl App {
             sidebar_width: 28,
             history_frac: 0.45,
             busy: None,
+            finished: None,
             status: None,
             animating: Arc::new(AtomicBool::new(false)),
             areas: Areas::default(),
@@ -1703,6 +1709,7 @@ impl App {
             progress: String::new(),
             since: Instant::now(),
         });
+        self.finished = None;
         self.update_animating();
         let repo = self.repo.clone();
         let tx = self.tx.clone();
@@ -1744,8 +1751,9 @@ impl App {
     }
 
     fn on_op_done(&mut self, r: OpResult) {
-        self.busy = None;
+        let took = self.busy.take().map(|b| b.since.elapsed());
         self.ops_done += 1;
+        self.finished = tab::Finished::after(&r.label, &r.result, took);
         match r.result {
             Ok(msg) => {
                 let msg = if msg.trim().is_empty() {

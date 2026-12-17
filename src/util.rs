@@ -189,6 +189,32 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+/// `s` as one line of plain text, for a terminal's title or a status
+/// report: each run of whitespace and control characters becomes one
+/// space, and the text is cut to at most `max` bytes, at a character.
+/// Control characters would end the escape sequence that carries the
+/// text, or start another one.
+pub fn one_line(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in s.chars() {
+        if c.is_whitespace() || c.is_control() {
+            space = !out.is_empty();
+            continue;
+        }
+        let gap = usize::from(space);
+        if out.len() + gap + c.len_utf8() > max {
+            break;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Fuzzy match: every character of `needle` appears in order in `hay`.
 /// Returns a score where lower is better, or `None` when it doesn't match.
 pub fn fuzzy_score(needle: &str, hay: &str) -> Option<usize> {
@@ -262,6 +288,29 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn one_lines() {
+        assert_eq!(one_line("  a\n\tb \x1b]0;c\x07 ", 100), "a b ]0;c");
+        assert_eq!(one_line("a\u{9b}b\u{7f}c", 100), "a b c");
+        assert_eq!(one_line("", 100), "");
+        assert_eq!(one_line("abc def", 4), "abc");
+        assert_eq!(one_line("abc def", 5), "abc d");
+        assert_eq!(one_line("café", 4), "caf");
+        assert_eq!(one_line("café", 5), "café");
+    }
+
+    proptest! {
+        #[test]
+        fn one_line_is_one_short_line(s in any::<String>(), max in 0usize..40) {
+            let line = one_line(&s, max);
+            prop_assert!(line.len() <= max);
+            prop_assert!(!line.chars().any(char::is_control));
+            prop_assert!(!line.starts_with(' ') && !line.ends_with(' '));
+            prop_assert!(!line.contains("  "));
+            prop_assert!(!line.chars().any(|c| c.is_whitespace() && c != ' '));
+        }
     }
 
     #[test]

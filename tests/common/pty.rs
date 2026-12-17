@@ -82,6 +82,9 @@ impl Terminal {
             // The terminal running the tests may have given us its token.
             None => cmd.env_remove(resume::TOKEN),
         };
+        // tergi treats some terminals differently, and it shouldn't take
+        // the one that runs the tests for one of those.
+        cmd.env_remove("TERM_PROGRAM");
         setup(&mut cmd, &home.path().join("config"));
         let child = cmd.spawn().expect("start tergi");
         // Let go of our copies of the pseudo-terminal, so that reading the

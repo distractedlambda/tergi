@@ -130,6 +130,14 @@ crate can't remove it from its own environment without unsafe code, so
 every place that starts a program calls `env_remove(resume::TOKEN)`, as
 `Git::base_command` does.
 
+### The terminal's tab
+
+tergi sets the terminal's title and reports what it's doing with the
+Program Status Protocol (OSC 7501). `App::title` and
+`App::program_status` in `app/tab.rs` decide what to show, and the main
+loop sends each when it changes. `terminal::restore` gives the title
+back (`design/tabs.md`).
+
 ### Commands and actions
 
 `app/cmd.rs` defines `Cmd`, every action the user can take. Each pane

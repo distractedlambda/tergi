@@ -26,4 +26,6 @@ with the known gaps.
 - [watching.md](watching.md): refreshing when files change.
 - [resuming.md](resuming.md): telling the terminal how to bring tergi
   back after it restarts.
+- [tabs.md](tabs.md): the terminal's title, and telling the terminal
+  whether tergi is working, done, failed or waiting for the user.
 - [text-width.md](text-width.md): measuring and drawing text.

@@ -106,6 +106,7 @@ pub enum Cmd {
     ToggleRelativeDates,
     ToggleRainbowIdentifiers,
     ToggleVimKeys,
+    ToggleTerminalTitle,
     FocusNext,
     FocusPrev,
     Focus(Focus),
@@ -901,6 +902,16 @@ impl App {
                     "Use vim keys in text boxes"
                 },
                 Cmd::ToggleVimKeys,
+            )
+            .direct(),
+            act(
+                None,
+                if self.cfg.terminal_title {
+                    "Stop setting the terminal's title"
+                } else {
+                    "Set the terminal's title"
+                },
+                Cmd::ToggleTerminalTitle,
             )
             .direct(),
             act(
@@ -2028,6 +2039,9 @@ impl App {
                 self.change_config(|c| c.rainbow_identifiers = !c.rainbow_identifiers);
             }
             Cmd::ToggleVimKeys => self.change_config(|c| c.vim_keys = !c.vim_keys),
+            Cmd::ToggleTerminalTitle => {
+                self.change_config(|c| c.terminal_title = !c.terminal_title);
+            }
             Cmd::FocusNext | Cmd::FocusPrev => {
                 let mut order = Vec::new();
                 if self.sidebar_shown() {

@@ -23,6 +23,7 @@ relative_dates = true
 rainbow_identifiers = true
 vim_keys = false
 text_width = 72
+terminal_title = true
 ```
 
 Every setting is optional. A missing setting takes its default, and so
@@ -99,8 +100,8 @@ at startup, the app tries again after the first save creates it.
 `apply_config` only redoes what depends on the settings that changed. A
 new theme swaps the colors. New context
 lines reload the working directory and the commit on screen. The tab
-width, the date style and rainbow identifiers are read every frame, so
-they need nothing else. A new text width goes to the commit message
+width, the date style, rainbow identifiers and the terminal's title are
+read every frame, so they need nothing else. A new text width goes to the commit message
 boxes that are open, since each `TextArea` keeps its own for `gq`.
 Drawing reads it too, and rewraps the message in the detail pane when
 it changes, as it does when the pane's width changes.

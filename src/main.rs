@@ -11,6 +11,7 @@ use tokio_stream::StreamExt as _;
 
 use tergi::app::{App, AppEvent, REFRESH_ALL, Repo, Suspend};
 use tergi::config::Config;
+use tergi::program_status::Status;
 use tergi::resume::Reporter;
 use tergi::state::Store;
 use tergi::terminal;
@@ -79,6 +80,11 @@ async fn run(path: &Path) -> Result<()> {
     let result = async {
         let mut pointer = "default";
         let mut cursor_mode = None;
+        // The title we set, and the status the terminal last heard. Before
+        // the first report, the terminal has none from us, which is as
+        // good as idle.
+        let mut title = None;
+        let mut status = Status::default();
         let mut input = EventStream::new();
         loop {
             crossterm::execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
@@ -93,6 +99,16 @@ async fn run(path: &Path) -> Result<()> {
             if mode != cursor_mode {
                 terminal::set_cursor_shape(mode);
                 cursor_mode = mode;
+            }
+            let t = app.title();
+            if t != title {
+                terminal::set_title(t.as_deref());
+                title = t;
+            }
+            let s = app.program_status();
+            if s != status {
+                terminal::write_raw(&s.report());
+                status = s;
             }
 
             let ev = tokio::select! {
@@ -137,6 +153,11 @@ async fn run(path: &Path) -> Result<()> {
                 input = EventStream::new();
                 pointer = "default";
                 cursor_mode = None;
+                // Restoring the terminal gave back its title. The terminal
+                // dropped a working or blocked status when another program
+                // took the foreground, so that goes out again too.
+                title = None;
+                status = Status::default();
                 if let Err(e) = r {
                     app.show_error("Couldn't run the editor", &e);
                 }

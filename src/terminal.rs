@@ -23,6 +23,10 @@ pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
+/// Whether we saved the terminal's title before setting our own, so
+/// `restore` has to put it back.
+static TITLE_SAVED: AtomicBool = AtomicBool::new(false);
+
 pub fn setup() -> Result<Term> {
     enable_raw_mode()?;
     enter()?;
@@ -56,6 +60,7 @@ fn enter() -> Result<()> {
 pub fn restore() {
     let mut out = stdout();
     set_pointer("default");
+    set_title(None);
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
@@ -93,6 +98,41 @@ pub fn install_panic_hook() {
 /// Terminals that don't know the sequence ignore it.
 pub fn set_pointer(shape: &str) {
     write_raw(&format!("\x1b]22;{shape}\x1b\\"));
+}
+
+/// Set the terminal's title, or with `None` give back the one it had.
+///
+/// The title goes out as OSC 0, which sets both the window title and the
+/// icon name, because some terminals take the tab's title from one and
+/// some from the other. Before the first title, xterm's `CSI 22;0 t`
+/// saves the terminal's own title on its title stack, and `CSI 23;0 t`
+/// brings it back. Many terminals, Rex among them, have no title stack.
+/// So before that, an empty title tells them to go back to their default
+/// one, which is usually better than leaving ours in place. WezTerm
+/// shows an empty title as an empty tab instead, so it doesn't get one.
+/// `design/tabs.md` explains this.
+pub fn set_title(title: Option<&str>) {
+    match title {
+        Some(title) => {
+            let mut s = String::new();
+            if !TITLE_SAVED.swap(true, Ordering::Relaxed) {
+                s.push_str("\x1b[22;0t");
+            }
+            // The title comes from the repository's name and its branch,
+            // and anything that ends the sequence early must go.
+            let title: String = title.chars().filter(|c| !c.is_control()).collect();
+            s.push_str(&format!("\x1b]0;{title}\x1b\\"));
+            write_raw(&s);
+        }
+        None => {
+            if !TITLE_SAVED.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            let wezterm = std::env::var_os("TERM_PROGRAM").is_some_and(|p| p == "WezTerm");
+            let empty = if wezterm { "" } else { "\x1b]0;\x1b\\" };
+            write_raw(&format!("{empty}\x1b[23;0t"));
+        }
+    }
 }
 
 /// Set the shape of the text cursor for a text box's vim mode: a block

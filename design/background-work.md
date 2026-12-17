@@ -16,7 +16,8 @@ The loop is `run` in `src/main.rs`. Everything else is in
 1. Draw a frame. The frame is wrapped in the terminal's synchronized
    update sequences, so the terminal shows it all at once and never a
    half-drawn screen.
-2. Set the mouse pointer shape, if it changed.
+2. Set the mouse pointer shape, the terminal's title and the program
+   status, each if it changed (see `tabs.md`).
 3. Wait for a terminal event or an `AppEvent` from `App::next`.
 4. Handle it with `App::handle`.
 5. Handle everything else that is already queued, up to 1000 events,
@@ -45,7 +46,9 @@ does the rest. It drops the terminal event stream, so crossterm stops
 reading keys meant for the editor. Then it restores the terminal, runs
 the editor or stops the process, sets up the terminal again and
 refreshes everything. A terminal that can resume programs hears again
-how to bring tergi back (see `resuming.md`).
+how to bring tergi back (see `resuming.md`). Restoring the terminal
+gives back its title, so the next frame sets tergi's again (see
+`tabs.md`).
 
 ## Background tasks
 
