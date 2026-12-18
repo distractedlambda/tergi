@@ -21,7 +21,7 @@ use tergi::app::input::{SCROLL_LOCK, Target};
 use tergi::app::planner::PlanAction;
 use tergi::app::{After, AppEvent, DETAIL_GRACE, Focus, HISTORY_ROW_HEIGHT};
 use tergi::highlight::Kind;
-use tergi::theme::Theme;
+use tergi::theme::{TerminalColors, Theme};
 use tergi::ui::draw::draw;
 use tergi::ui::textarea::Mode;
 use tergi::util::fs_path;
@@ -3713,6 +3713,73 @@ fn the_theme_menu_previews_themes() {
     assert!(ui.app.overlays.is_empty());
     assert_eq!(ui.app.theme.id, second);
     assert_eq!(std::fs::read_to_string(&config).expect("config"), saved);
+}
+
+#[test]
+fn the_terminal_theme_follows_the_terminals_colors() {
+    let s = Scratch::new();
+    s.write("main.rs", "fn main() {}\n");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "theme = \"terminal\"\n").expect("write config");
+    let mut ui = Ui::open_with_config(&s, Some(&config));
+    ui.wait_loaded(0);
+    let rgb = |c: u32| Color::Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    let drawn_on = |u: &Ui, bg: u32| {
+        let bg = rgb(bg);
+        u.term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .any(|c| c.bg == bg)
+    };
+
+    // Until the terminal reports its colors, the theme has the default's.
+    assert_eq!(ui.app.theme.id, Theme::TERMINAL);
+    assert_eq!(ui.app.theme.bg, Theme::default().bg);
+
+    let ansi = [
+        0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
+        0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
+    ];
+    let dark = TerminalColors {
+        fg: 0xc5c8c6,
+        bg: 0x1d1f21,
+        ansi,
+    };
+    let light = TerminalColors {
+        fg: 0x383a42,
+        bg: 0xfafafa,
+        ansi,
+    };
+    ui.app.set_terminal_colors(Some(dark));
+    assert_eq!(ui.app.theme.id, Theme::TERMINAL);
+    assert_eq!(ui.app.theme.fg, rgb(dark.fg));
+    ui.wait("the terminal's background", |u| drawn_on(u, dark.bg));
+    ui.app.set_terminal_colors(Some(light));
+    ui.wait("the new background", |u| {
+        drawn_on(u, light.bg) && !drawn_on(u, dark.bg)
+    });
+
+    // Other themes don't change with the terminal, and the menu shows the
+    // terminal's colors, as they are now.
+    ui.palette("choose theme");
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Enter);
+    let chosen = ui.app.theme.id;
+    assert_ne!(chosen, Theme::TERMINAL);
+    ui.app.set_terminal_colors(Some(dark));
+    assert_eq!(ui.app.theme.id, chosen);
+    ui.palette("choose theme");
+    ui.key(KeyCode::Up);
+    assert_eq!(ui.app.theme.id, Theme::TERMINAL);
+    assert_eq!(ui.app.theme.bg, rgb(dark.bg));
+
+    // Without colors, it goes back to the default's.
+    ui.key(KeyCode::Enter);
+    ui.app.set_terminal_colors(None);
+    assert_eq!(ui.app.theme.bg, Theme::default().bg);
 }
 
 #[test]

@@ -21,6 +21,8 @@ notify = "8"
 pulldown-cmark = { version = "0.13", default-features = false }
 redb = "5"
 ratatui = "0.30"
+# For reading the colors the terminal reports (`terminal::query_colors`).
+rustix = { version = "1", features = ["termios"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 shlex = "2"

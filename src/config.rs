@@ -1,7 +1,7 @@
 //! User configuration, read from `~/.config/tergi/config.toml`.
 //!
 //! ```toml
-//! theme = "one-half-dark" # see `Theme::list` for the others
+//! theme = "one-half-dark" # "terminal" in Rex; see `Theme::list` for the others
 //! context_lines = 3       # lines of context around changes
 //! tab_width = 4
 //! relative_dates = true   # "3 days ago" instead of "2026-11-08"
@@ -57,7 +57,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            theme: Theme::DEFAULT.to_string(),
+            theme: Theme::default_id().to_string(),
             context_lines: 3,
             tab_width: 4,
             relative_dates: true,
@@ -96,7 +96,7 @@ impl Config {
                 Ok(mut c) => match c.check() {
                     Ok(()) => (c, None),
                     Err(e) => {
-                        c.theme = Theme::DEFAULT.to_string();
+                        c.theme = Theme::default_id().to_string();
                         (c, Some(format!("{}: {e}", path.display())))
                     }
                 },
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(c.message_width(), Some(MAX_TEXT_WIDTH));
         let c = Config::parse("text_width = 0").expect("parse");
         assert_eq!(c.message_width(), None);
-        assert_eq!(c.theme, Theme::DEFAULT);
+        assert_eq!(c.theme, Theme::default_id());
         assert!(Config::parse("tab_width = \"wide\"").is_err());
         assert!(Config::parse("theme = ").is_err());
     }
@@ -326,7 +326,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "theme = \"plaid\"\ntab_width = 8\n").expect("write");
         let (c, err) = Config::load(&path);
-        assert_eq!(c.theme, Theme::DEFAULT);
+        assert_eq!(c.theme, Theme::default_id());
         assert_eq!(c.tab_width, 8);
         assert!(err.is_some());
         let (c, err) = Config::load(&dir.path().join("missing.toml"));

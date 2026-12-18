@@ -515,7 +515,7 @@ tergi reads `~/.config/tergi/config.toml` on Linux. On macOS it uses
 the same path under `~/.config`. Every setting is optional.
 
 ```toml
-theme = "one-half-dark" # see the list below
+theme = "one-half-dark" # "terminal" in Rex; see the list below
 context_lines = 3       # lines of context around each change
 tab_width = 4
 relative_dates = true   # "3 days ago" instead of a date in the history
@@ -573,6 +573,21 @@ text color instead, set `rainbow_identifiers = false`.
 
 `dark` and `light` also work. They mean `one-half-dark` and
 `one-half-light`.
+
+### The terminal's colors
+
+The `terminal` theme ("Terminal" in the menu) takes its colors from the
+terminal: its text and background colors, and its 16 ANSI colors.
+tergi asks the terminal for them when it starts and again when you come
+back from an editor or from Ctrl+Z, so a theme you change in the
+meantime shows up then. It doesn't notice a change while it runs. A
+terminal that doesn't report all of these colors gets One Half Dark's.
+
+In [Rex](https://www.superlogical.com/rex/docs), `terminal` is the
+default, so tergi matches the theme you chose in the app unless your
+config names another one. tergi knows it's in Rex from
+`TERM_PROGRAM=rex`. Other terminals report colors too, but often only
+their built-in ones, so there you have to choose `terminal` yourself.
 
 ## Limitations
 

@@ -34,7 +34,7 @@ use crate::git::refs::{Hidden, Label, Refs};
 use crate::git::workdir::Workdir;
 use crate::highlight::{self, FileHighlight, Highlighter};
 use crate::state::{self, Store};
-use crate::theme::Theme;
+use crate::theme::{TerminalColors, Theme};
 use crate::ui::prose::Prose;
 use crate::ui::textarea::{Register, TextArea};
 use crate::util::Generation;
@@ -489,6 +489,8 @@ pub struct App {
     pub config_path: Option<PathBuf>,
     config_watcher: Option<notify::RecommendedWatcher>,
     pub theme: Theme,
+    /// The colors the terminal reported, for the terminal theme.
+    pub terminal_colors: Option<TerminalColors>,
     pub quit: bool,
 
     pub refs: Refs,
@@ -682,6 +684,7 @@ impl App {
             config_path: None,
             config_watcher: None,
             theme,
+            terminal_colors: None,
             quit: false,
             refs: Refs::default(),
             labels: HashMap::new(),
@@ -1669,12 +1672,25 @@ impl App {
         if self.theme.id == id {
             return;
         }
-        let Some(theme) = Theme::named(id) else {
+        let Some(theme) = Theme::resolve(id, self.terminal_colors.as_ref()) else {
             return;
         };
         self.theme = theme;
         // The commit details have colors in them.
         self.rebuild_doc();
+    }
+
+    /// Use the colors the terminal reported, or none if it didn't. The
+    /// terminal theme changes with them.
+    pub fn set_terminal_colors(&mut self, colors: Option<TerminalColors>) {
+        if self.terminal_colors == colors {
+            return;
+        }
+        self.terminal_colors = colors;
+        if self.theme.id == Theme::TERMINAL {
+            self.theme = Theme::resolve(Theme::TERMINAL, colors.as_ref()).unwrap_or_default();
+            self.rebuild_doc();
+        }
     }
 
     /// Rebuild the sidebar's rows, with new refs if there are any. The

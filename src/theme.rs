@@ -5,6 +5,9 @@
 //! of the palette's colors, much as an editor draws a color at partial
 //! opacity.
 //!
+//! The `terminal` theme takes its colors from the terminal instead, from
+//! the text and background colors and the 16 ANSI colors that it reports.
+//!
 //! Everything is 24-bit, since ghostty and most modern terminals support it.
 
 use ratatui::style::Color;
@@ -16,7 +19,7 @@ pub struct Theme {
     /// The name to use in the config file.
     pub id: &'static str,
     pub name: &'static str,
-    pub syntax: &'static Syntax,
+    pub syntax: Syntax,
     pub bg: Color,
     pub panel: Color,
     pub bar: Color,
@@ -62,7 +65,7 @@ pub struct Theme {
     pub lanes: [Color; 8],
     /// The colors that identifiers get when the user turns that on. Each
     /// name always gets the same one (see `SyntaxColors`).
-    pub identifiers: &'static [Color],
+    pub identifiers: Vec<Color>,
 }
 
 /// How many hues identifiers can get. Those too close to another
@@ -82,7 +85,7 @@ const IDENTIFIER_GAP: f32 = 0.04;
 /// Sublime Text use, or its VS Code theme, which uses the same scopes.
 /// Each kind gets the color of the scope that comes closest, such as
 /// `constant.character.escape` for escapes.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Syntax {
     pub comment: u32,
     pub string: u32,
@@ -631,36 +634,91 @@ fn tint(bg: u32, fg: u32, color: u32, most: u32, least: u32) -> u32 {
     mix(bg, color, pct)
 }
 
+/// The colors a terminal reports for itself, in answer to OSC 10, OSC 11
+/// and OSC 4: its text and background colors, and its 16 ANSI colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalColors {
+    pub fg: u32,
+    pub bg: u32,
+    pub ansi: [u32; 16],
+}
+
 impl Theme {
-    /// The theme to use when the config doesn't name one.
+    /// The theme to use when the config doesn't name one, outside Rex.
     pub const DEFAULT: &str = ONE_HALF_DARK.id;
+
+    /// The theme that takes its colors from the terminal.
+    pub const TERMINAL: &str = "terminal";
+
+    /// The theme to use when the config doesn't name one. In Rex, that's
+    /// the terminal's colors. Rex gives each terminal the colors of the
+    /// theme chosen in the app, so tergi looks like the rest of it. Other
+    /// terminals report colors too, but often only their built-in ones,
+    /// which nobody chose to look at all day.
+    pub fn default_id() -> &'static str {
+        if std::env::var_os("TERM_PROGRAM").is_some_and(|p| p == "rex") {
+            Theme::TERMINAL
+        } else {
+            Theme::DEFAULT
+        }
+    }
 
     /// The id and name of every theme, in the order the menu shows them.
     pub fn list() -> impl Iterator<Item = (&'static str, &'static str)> {
-        PALETTES.iter().map(|p| (p.id, p.name))
+        std::iter::once((Theme::TERMINAL, TERMINAL_NAME))
+            .chain(PALETTES.iter().map(|p| (p.id, p.name)))
     }
 
     /// Find a theme by its id. "dark" and "light" pick the default dark and
-    /// light themes.
+    /// light themes. Without the terminal's colors, the terminal theme has
+    /// the default theme's colors.
     pub fn named(id: &str) -> Option<Theme> {
+        Theme::resolve(id, None)
+    }
+
+    /// Find a theme by its id, as `named` does, with the colors that the
+    /// terminal reported, if it did.
+    pub fn resolve(id: &str, terminal: Option<&TerminalColors>) -> Option<Theme> {
         let id = match id {
             "dark" => ONE_HALF_DARK.id,
             "light" => ONE_HALF_LIGHT.id,
             other => other,
         };
-        PALETTES.iter().position(|p| p.id == id).map(Theme::build)
+        if id == Theme::TERMINAL {
+            let theme = match terminal {
+                Some(c) => {
+                    let p = terminal_palette(c);
+                    let (hex, count) = identifier_colors(&p);
+                    Theme::build(&p, hex[..count].iter().map(|&c| rgb(c)).collect())
+                }
+                None => Theme::default(),
+            };
+            return Some(Theme {
+                id: Theme::TERMINAL,
+                name: TERMINAL_NAME,
+                ..theme
+            });
+        }
+        PALETTES
+            .iter()
+            .position(|p| p.id == id)
+            .map(Theme::published)
     }
 
     /// The theme for `PALETTES[i]`.
-    fn build(i: usize) -> Theme {
-        let p = &PALETTES[i];
+    fn published(i: usize) -> Theme {
         let (identifiers, count) = &IDENTIFIERS[i];
+        Theme::build(&PALETTES[i], identifiers[..*count].to_vec())
+    }
+
+    /// The theme for a palette, with the colors for its identifiers.
+    fn build(p: &Palette, identifiers: Vec<Color>) -> Theme {
         let tint = |c, most, least| rgb(tint(p.bg, p.fg, c, most, least));
         let badge = |c| tint(c, 70, 20);
         Theme {
             id: p.id,
             name: p.name,
-            syntax: &p.syntax,
+            syntax: p.syntax,
             bg: rgb(p.bg),
             panel: rgb(p.panel),
             bar: rgb(p.bar),
@@ -700,7 +758,7 @@ impl Theme {
             tag_fg: rgb(p.yellow),
             rename_fg: rgb(p.magenta),
             lanes: p.lanes.map(rgb),
-            identifiers: &identifiers[..*count],
+            identifiers,
         }
     }
 
@@ -708,8 +766,8 @@ impl Theme {
     /// `identifiers` is true.
     pub fn syntax_colors(&self, identifiers: bool) -> SyntaxColors<'_> {
         SyntaxColors {
-            syntax: self.syntax,
-            identifiers: identifiers.then_some(self.identifiers),
+            syntax: &self.syntax,
+            identifiers: identifiers.then_some(&self.identifiers[..]),
         }
     }
 
@@ -727,7 +785,90 @@ impl Theme {
 impl Default for Theme {
     fn default() -> Self {
         let i = PALETTES.iter().position(|p| p.id == Theme::DEFAULT);
-        Theme::build(i.unwrap_or(0))
+        Theme::published(i.unwrap_or(0))
+    }
+}
+
+const TERMINAL_NAME: &str = "Terminal";
+
+/// Whether two colors have about the same hue, within 30°, and enough
+/// color for a hue to show.
+fn same_hue(x: u32, y: u32) -> bool {
+    let ([_, xa, xb], [_, ya, yb]) = (oklab(x), oklab(y));
+    let (xc, yc) = (xa.hypot(xb), ya.hypot(yb));
+    xc > 0.04 && yc > 0.04 && (xa * ya + xb * yb) / (xc * yc) > 0.866
+}
+
+/// A palette from the terminal's colors. The ANSI colors give the
+/// accents, and the shades in between come from mixing the text color
+/// into the background, in about the shares that the published palettes
+/// use. Code gets the colors that One Half gives it, since all of One
+/// Half's syntax colors are ANSI colors in its terminal palettes.
+fn terminal_palette(c: &TerminalColors) -> Palette {
+    let (bg, fg) = (c.bg, c.fg);
+    let dark = luminance(bg) < luminance(fg);
+    let shade = |pct| mix(bg, fg, pct);
+    // Most palettes make the normal colors the ones to read on the
+    // background. When one is too faint, its bright twin may do better,
+    // if it is a brighter version of the same color. In Solarized, the
+    // bright colors are mostly grays.
+    let ansi = |i: usize| {
+        let (normal, bright) = (c.ansi[i], c.ansi[i + 8]);
+        if contrast(normal, bg) < 3.0
+            && contrast(bright, bg) > contrast(normal, bg)
+            && same_hue(normal, bright)
+        {
+            bright
+        } else {
+            normal
+        }
+    };
+    let (red, green, yellow, blue, magenta, cyan) =
+        (ansi(1), ansi(2), ansi(3), ansi(4), ansi(5), ansi(6));
+    let dim = shade(75);
+    let faint = shade(if dark { 45 } else { 55 });
+    // Bright black is the comment color in most palettes. But comments
+    // should be fainter than the text and still readable, and in some
+    // palettes it is nearly the background, as in Solarized, or nearly
+    // the text.
+    let fainter = contrast(c.ansi[8], bg);
+    let comment = if (2.0..=contrast(fg, bg) * 0.6).contains(&fainter) {
+        c.ansi[8]
+    } else {
+        faint
+    };
+    Palette {
+        id: Theme::TERMINAL,
+        name: TERMINAL_NAME,
+        syntax: Syntax {
+            comment,
+            string: green,
+            escape: cyan,
+            number: yellow,
+            constant: yellow,
+            keyword: magenta,
+            ty: yellow,
+            function: blue,
+            attribute: yellow,
+            lifetime: yellow,
+            operator: Some(magenta),
+            punctuation: None,
+        },
+        bg,
+        panel: shade(5),
+        bar: shade(5),
+        surface: shade(10),
+        overlay: shade(20),
+        raised: shade(33),
+        fg,
+        dim,
+        faint,
+        accent: blue,
+        red,
+        yellow,
+        green,
+        magenta,
+        lanes: [blue, yellow, green, magenta, red, cyan, dim, fg],
     }
 }
 
@@ -1819,13 +1960,130 @@ mod tests {
         assert!(Theme::named("sublime").is_none());
     }
 
+    /// The colors that some terminals report: Rex's built-in ones, a
+    /// theme from the Rex app, xterm's in black on white and the other
+    /// way round, and Solarized.
+    fn terminals() -> [(&'static str, TerminalColors); 6] {
+        let xterm = TerminalColors {
+            fg: 0x000000,
+            bg: 0xffffff,
+            ansi: [
+                0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5,
+                0x7f7f7f, 0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+            ],
+        };
+        let solarized = [
+            0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+        ];
+        [
+            (
+                "rex",
+                TerminalColors {
+                    fg: 0xc5c8c6,
+                    bg: 0x1d1f21,
+                    ansi: [
+                        0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7,
+                        0xc5c8c6, 0x666666, 0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8,
+                        0x70c0b1, 0xeaeaea,
+                    ],
+                },
+            ),
+            (
+                "rex-app",
+                TerminalColors {
+                    fg: 0xe7edf3,
+                    bg: 0x0e1117,
+                    ansi: [
+                        0x494f57, 0xff7368, 0x46bd3f, 0xce9923, 0x66a4ff, 0xb68bff, 0x3fc7d6,
+                        0xb3bac3, 0x6f7680, 0xff9d91, 0x5fd756, 0xe0b443, 0x84beff, 0xcda7ff,
+                        0x5dd6e3, 0xffffff,
+                    ],
+                },
+            ),
+            ("xterm", xterm),
+            (
+                "xterm-reverse",
+                TerminalColors {
+                    fg: 0xe5e5e5,
+                    bg: 0x000000,
+                    ..xterm
+                },
+            ),
+            (
+                "solarized-dark",
+                TerminalColors {
+                    fg: 0x839496,
+                    bg: 0x002b36,
+                    ansi: solarized,
+                },
+            ),
+            (
+                "solarized-light",
+                TerminalColors {
+                    fg: 0x657b83,
+                    bg: 0xfdf6e3,
+                    ansi: solarized,
+                },
+            ),
+        ]
+    }
+
+    /// Every published theme, and the terminal theme for each terminal in
+    /// `terminals`.
+    fn every_theme() -> Vec<(String, Theme)> {
+        let published =
+            Theme::list().filter_map(|(id, _)| Some((id.to_string(), Theme::named(id)?)));
+        let terminal = terminals().into_iter().filter_map(|(name, c)| {
+            Some((
+                format!("terminal ({name})"),
+                Theme::resolve(Theme::TERMINAL, Some(&c))?,
+            ))
+        });
+        published.chain(terminal).collect()
+    }
+
+    #[test]
+    fn the_terminal_theme_takes_the_terminals_colors() {
+        for (name, c) in terminals() {
+            let t = Theme::resolve(Theme::TERMINAL, Some(&c)).expect("the terminal theme");
+            assert_eq!((t.id, t.name), (Theme::TERMINAL, "Terminal"), "{name}");
+            assert_eq!((hex(t.fg), hex(t.bg)), (c.fg, c.bg), "{name}");
+            assert_eq!(
+                hex(t.syntax.color(Kind::String).expect("a string color")),
+                c.ansi[2],
+                "{name}"
+            );
+        }
+        let [rex, app, xterm, reverse, dark, light] = terminals().map(|(_, c)| c);
+        let theme = |c: &TerminalColors| Theme::resolve(Theme::TERMINAL, Some(c)).expect("a theme");
+        assert_eq!(hex(theme(&rex).accent), 0x81a2be);
+        assert_eq!(hex(theme(&app).accent), 0x66a4ff);
+        assert_eq!(hex(theme(&xterm).accent), 0x0000ee);
+        // A normal color that is hard to read gives way to its bright twin,
+        // but not to a gray, which Solarized's bright colors mostly are.
+        assert_eq!(hex(theme(&reverse).accent), 0x5c5cff);
+        assert_eq!(hex(theme(&light).ok), 0x859900);
+        // Solarized's bright black is its dark background, or darker than
+        // the text on the light one, so comments get the faint text color.
+        for c in [dark, light] {
+            let t = theme(&c);
+            assert_eq!(t.syntax.color(Kind::Comment), Some(t.faint));
+        }
+        let t = Theme::resolve(Theme::TERMINAL, Some(&rex)).expect("a theme");
+        assert_eq!(t.syntax.color(Kind::Comment), Some(rgb(0x666666)));
+        // Without colors from the terminal, it looks like the default theme.
+        let t = Theme::named(Theme::TERMINAL).expect("a theme");
+        assert_eq!(t.id, Theme::TERMINAL);
+        assert_eq!(t.bg, Theme::default().bg);
+    }
+
     /// Published palettes don't all meet the usual contrast guidelines, and
     /// we keep their colors anyway. This only checks that the backgrounds we
     /// mix keep most of the contrast the text has on the plain background.
     #[test]
     fn text_stays_readable_on_mixed_backgrounds() {
-        for (id, _) in Theme::list() {
-            let Some(t) = Theme::named(id) else { continue };
+        for (id, t) in every_theme() {
             let fg = hex(t.fg);
             let base = contrast(fg, hex(t.bg));
             for (what, bg) in [
@@ -1869,8 +2127,7 @@ mod tests {
     /// the text, and they differ only in hue.
     #[test]
     fn identifier_colors_are_distinct_and_readable() {
-        for (id, _) in Theme::list() {
-            let Some(t) = Theme::named(id) else { continue };
+        for (id, t) in every_theme() {
             let (fg, bg) = (hex(t.fg), hex(t.bg));
             let want = (contrast(fg, bg) * 0.8).min(4.5);
             let (drawn, count) = t.syntax.drawn();

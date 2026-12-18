@@ -70,8 +70,9 @@ async fn run(path: &Path) -> Result<()> {
     let config_path = Config::path();
     let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     terminal::install_panic_hook();
-    let mut term = terminal::setup().context("could not set up the terminal")?;
+    let (mut term, colors) = terminal::setup().context("could not set up the terminal")?;
     let mut app = App::new(repo, cfg, config_error);
+    app.set_terminal_colors(colors);
     app.config_path = config_path;
     app.store = Store::default_path().map(|p| Store::new(p, &app.repo.common_dir));
     app.start();
@@ -146,7 +147,8 @@ async fn run(path: &Path) -> Result<()> {
                     }
                     Suspend::Edit(file) => edit(&app.repo, &file).await,
                 };
-                terminal::resume(&mut term)?;
+                let colors = terminal::resume(&mut term)?;
+                app.set_terminal_colors(colors);
                 // While we were away, another program may have told the
                 // terminal how to bring it back in our place.
                 report();

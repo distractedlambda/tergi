@@ -6,6 +6,7 @@ saved and watched, and how a theme is built from a published color
 palette.
 
 The settings are in `src/config.rs` and the themes in `src/theme.rs`.
+Asking the terminal for its colors is in `src/terminal.rs`.
 The app's side is `apply_config` and `change_config` in
 `src/app/mod.rs`.
 
@@ -27,7 +28,9 @@ terminal_title = true
 ```
 
 Every setting is optional. A missing setting takes its default, and so
-does one the user removes from the file while tergi runs.
+does one the user removes from the file while tergi runs. The default
+theme is `terminal` in Rex and `one-half-dark` elsewhere
+(`Theme::default_id`, and see "The terminal's colors" below).
 
 ### Reading
 
@@ -155,6 +158,65 @@ Each theme also has up to 16 colors for rainbow identifiers, which
 
 Everything is 24-bit color.
 
+### The terminal's colors
+
+The `terminal` theme is built from the colors the terminal reports
+instead of a published palette. `terminal::query_colors` asks for the
+text color (OSC 10), the background (OSC 11) and the 16 ANSI colors
+(OSC 4, one query each), and `parse_colors` reads the answers into a
+`TerminalColors`. It gives none unless all 18 are there. Rex, for
+example, answers OSC 10 and 11 only once the app has given the terminal
+a theme. Otherwise it would report its built-in colors, which aren't
+any theme the user chose.
+
+Crossterm can't read these answers. Its parser takes `ESC ]` for Alt
+plus the key `]`, and the rest of the answer for more keys. So the
+query runs before crossterm reads anything: in `terminal::setup`, before
+`enter` asks whether the terminal supports the kitty keyboard protocol,
+and in `terminal::resume`, after the editor or a Ctrl+Z, while the
+`EventStream` is dropped. It reads the terminal itself, one byte at a
+time so that it takes nothing after the answers, until the answer to
+a DA1 query sent last. Every terminal answers DA1, and in order, so
+that ends the wait at once. A terminal that doesn't is given a second.
+Keys typed during the wait are lost. To time out, it sets `VMIN` to 0
+and `VTIME` to a tenth of a second for the duration, which works on
+both Linux and macOS, whose `poll` doesn't support terminals.
+
+The app keeps the colors in `App::terminal_colors`, and
+`set_terminal_colors` rebuilds the theme when it is the terminal one.
+Without colors, the terminal theme has the default theme's colors but
+keeps its id, so the menu and the config still say `terminal`.
+
+`terminal_palette` turns the colors into a `Palette`:
+
+- The background, the text color and the accents are the terminal's.
+  The accent is blue, and the graph lanes are blue, yellow, green,
+  magenta, red, cyan, dim text and text, as in One Half.
+- Each accent is the normal ANSI color, unless that has less than 3:1
+  contrast with the background and its bright twin has more and the same
+  hue. Dark palettes often have a dark normal blue. Solarized's bright
+  colors are mostly grays, which is why the hue has to match.
+- The panel, bar and surface shades, borders, buttons, dim and faint
+  text mix the text color into the background, in about the shares the
+  published palettes use: 5% for the panel and bar, 10% for the surface,
+  20% for borders, 33% for buttons under the mouse, 75% for dim text
+  and 45% (55% on light backgrounds) for faint text.
+- Code gets the colors One Half gives it, since all of One Half's
+  syntax colors are ANSI colors in its terminal palettes: green
+  strings, cyan escapes, magenta keywords and operators, blue
+  functions, and yellow for the rest. Comments are bright black when
+  that is readable (2:1) but fainter than the text (at most 60% of its
+  contrast), and faint text otherwise.
+- The identifier colors are worked out from these with
+  `identifier_colors`, at run time instead of while compiling.
+
+Rex can also tell a program when its theme switches between light and
+dark (mode 2031, `CSI ? 997 ; n n`), but tergi can't use that with
+crossterm. Its parser waits for more of a `CSI ?` sequence until a `u`
+or `c` arrives, so after the report it would swallow every key until
+the user typed one of those. So the colors only change at startup and
+when tergi comes back to the foreground.
+
 ### Previewing
 
 The theme menu (`Choose theme…` in the palette) switches themes as you
@@ -171,10 +233,15 @@ any other setting. `commands-and-input.md` explains how menus preview.
   file and its folder, leaving a broken file alone, writing through a
   symlink, and the watcher.
 - `src/theme.rs` checks that every theme can be found by its id, and
-  that text on every mixed background keeps enough contrast.
+  that text on every mixed background keeps enough contrast. Those
+  checks also cover the terminal theme for the colors of a few
+  terminals, and `the_terminal_theme_takes_the_terminals_colors` checks
+  how it picks them.
+- `src/terminal.rs` checks reading the terminal's answers.
 - `tests/ui.rs` has `settings_follow_the_config_file`,
-  `palette_commands_change_and_save_settings` and
-  `the_theme_menu_previews_themes`.
+  `palette_commands_change_and_save_settings`,
+  `the_theme_menu_previews_themes` and
+  `the_terminal_theme_follows_the_terminals_colors`.
 
 ## Known gaps
 
@@ -184,3 +251,6 @@ any other setting. `commands-and-input.md` explains how menus preview.
   keep their colors anyway, and only make sure the backgrounds we mix
   don't make things worse.
 - There is no fallback for terminals without 24-bit color.
+- The terminal theme doesn't follow the terminal while tergi runs, only
+  when it starts or comes back from an editor or Ctrl+Z. Following it
+  would take reading the terminal's input without crossterm's parser.
