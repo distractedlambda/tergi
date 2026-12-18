@@ -88,7 +88,10 @@ a file that the `binary` or `-diff` attribute marks counts as binary
 too, and the flag agrees with the files whose contents changed. That's
 one more git command, but it only runs when there are such files, and
 git skips the line diff of contents that didn't change. If it fails,
-those files just aren't marked binary.
+those files just aren't marked binary. The flag decides whether the file
+list shows counts and whether texts are read; the notice in place of the
+diff still says "Renamed without changes" or "Mode changed", as it does
+for a text file.
 
 ### Modes of new files
 

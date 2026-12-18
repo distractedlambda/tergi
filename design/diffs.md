@@ -310,7 +310,10 @@ The kinds of row are:
   jump to a parent.
 - `Section`: a heading such as "Staged changes".
 - `File`: a file header.
-- `Notice`: a line in place of a diff, such as "Binary file".
+- `Notice`: a line in place of a diff, such as "Binary file". A file
+  whose contents didn't change (`FileDiff::same_contents`) says how it
+  changed instead, such as "Renamed without changes", even when it's
+  binary.
 - `Hunk` and `Line`: a hunk header and one diff line.
 - `HunkEnd`: a thin bar under each hunk, which the user drags to move
   the hunk's bottom edge. It isn't a stop for j and k, but a click puts

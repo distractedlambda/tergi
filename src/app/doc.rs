@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::git::ObjectId;
 use crate::git::commit::{CommitDetail, FileTexts};
 use crate::git::context::{self, Choices, Shown, View};
-use crate::git::diff::{FileDiff, Hunk, LineKind};
+use crate::git::diff::{FileDiff, FileStatus, Hunk, LineKind};
 use crate::git::refs::{Label, LabelKind};
 use crate::git::words::{Marks, hunk_marks, inline_text};
 use crate::git::workdir::Workdir;
@@ -821,25 +821,7 @@ impl Detail {
             if self.collapsed.contains(&key) {
                 continue;
             }
-            let notice = if f.binary {
-                Some("Binary file".to_string())
-            } else if f.too_large {
-                Some("This diff is large. Press Enter here to show it anyway.".to_string())
-            } else if f.hunks.is_empty() {
-                match (f.old_mode.as_deref(), f.new_mode.as_deref()) {
-                    (Some(a), Some(b)) if a != b => Some(format!("Mode changed from {a} to {b}")),
-                    _ if f.status == crate::git::diff::FileStatus::Renamed => {
-                        Some("Renamed without changes".to_string())
-                    }
-                    _ if f.status == crate::git::diff::FileStatus::Copied => {
-                        Some("Copied without changes".to_string())
-                    }
-                    _ => Some("No content changes".to_string()),
-                }
-            } else {
-                None
-            };
-            if let Some(text) = notice {
+            if let Some(text) = notice(f) {
                 self.rows.push(Row::Notice {
                     sec,
                     file: fi,
@@ -1480,13 +1462,34 @@ fn push_rows(
     }
 }
 
+/// The line shown in place of a file's diff, if it has none to show. A
+/// binary file whose contents didn't change says how it changed instead,
+/// as a text file does.
+fn notice(f: &FileDiff) -> Option<String> {
+    if f.binary && !f.same_contents() {
+        return Some("Binary file".into());
+    }
+    if f.too_large {
+        return Some("This diff is large. Press Enter here to show it anyway.".into());
+    }
+    if !f.hunks.is_empty() {
+        return None;
+    }
+    Some(match (f.old_mode.as_deref(), f.new_mode.as_deref()) {
+        (Some(a), Some(b)) if a != b => format!("Mode changed from {a} to {b}"),
+        _ if f.status == FileStatus::Renamed => "Renamed without changes".into(),
+        _ if f.status == FileStatus::Copied => "Copied without changes".into(),
+        _ => "No content changes".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
     use proptest::sample::Index;
 
     use super::*;
-    use crate::git::diff::{DiffLine, FileStatus, Hunk};
+    use crate::git::diff::{DiffLine, Hunk};
 
     const SECTIONS: [Section; 4] = Section::WORKDIR;
 
@@ -1521,6 +1524,40 @@ mod tests {
     impl Data {
         fn files(&self, sec: Section) -> &[Arc<FileDiff>] {
             section_files(self.workdir.as_ref(), self.commit.as_deref(), sec)
+        }
+    }
+
+    #[test]
+    fn notices_say_how_contents_that_didnt_change_changed() {
+        use FileStatus::{Added, Copied, Modified, Renamed};
+        let x = ObjectId::from_hex(&[b'1'; 40]).ok();
+        let y = ObjectId::from_hex(&[b'2'; 40]).ok();
+        // A diff from git gives a file whose contents didn't change no ids,
+        // and no modes unless they changed. A commit's diff gives both.
+        let (no_ids, kept, changed) = ((None, None), (x, x), (x, y));
+        let no_modes = (None, None);
+        let plain = (Some("100644"), Some("100644"));
+        let chmod = (Some("100644"), Some("100755"));
+        let (added, new) = ((None, y), (None, Some("100644")));
+        let mode_changed = "Mode changed from 100644 to 100755";
+        let cases = [
+            (Renamed, no_ids, no_modes, true, "Renamed without changes"),
+            (Renamed, kept, plain, true, "Renamed without changes"),
+            (Renamed, no_ids, no_modes, false, "Renamed without changes"),
+            (Copied, no_ids, no_modes, true, "Copied without changes"),
+            (Copied, kept, plain, true, "Copied without changes"),
+            (Modified, no_ids, chmod, true, mode_changed),
+            (Modified, kept, chmod, true, mode_changed),
+            (Renamed, changed, plain, true, "Binary file"),
+            (Modified, changed, chmod, true, "Binary file"),
+            (Added, added, new, true, "Binary file"),
+        ];
+        for (status, (old_id, new_id), (old_mode, new_mode), binary, want) in cases {
+            let mut f = FileDiff::new(status, Some("a".into()), Some("b".into()));
+            (f.old_id, f.new_id) = (old_id, new_id);
+            (f.old_mode, f.new_mode) = (old_mode.map(Into::into), new_mode.map(Into::into));
+            f.binary = binary;
+            assert_eq!(notice(&f).as_deref(), Some(want), "{f:?}");
         }
     }
 

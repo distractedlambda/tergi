@@ -192,23 +192,14 @@ impl Workdir {
     }
 }
 
-/// Whether git's diff left out the contents of `f`, because they didn't
-/// change. That's a rename or copy without changes, or a file whose mode
-/// alone changed. Git prints an `index` line, and says whether the file
-/// is binary, only for contents that changed.
-fn unchanged_contents(f: &FileDiff) -> bool {
-    matches!(
-        f.status,
-        FileStatus::Modified | FileStatus::Renamed | FileStatus::Copied
-    ) && f.old_id.is_none()
-}
-
-/// Mark the files whose contents didn't change as binary if git would
-/// call them binary. `git diff --numstat` says, with `-` for the counts,
-/// and it decides the way the diff does: by the `diff` attribute, which
-/// the `binary` attribute unsets, and otherwise by a NUL byte in the
-/// first 8000 bytes of either side. `side` picks out the same changes as
-/// the diff that listed `files`. If git fails, the files stay as they
+/// Mark the files whose contents didn't change (`FileDiff::same_contents`)
+/// as binary if git would call them binary. Git's diff prints an `index`
+/// line, and says whether the file is binary, only for contents that
+/// changed. `git diff --numstat` says for every file, with `-` for the
+/// counts, and it decides the way the diff does: by the `diff` attribute,
+/// which the `binary` attribute unsets, and otherwise by a NUL byte in
+/// the first 8000 bytes of either side. `side` picks out the same changes
+/// as the diff that listed `files`. If git fails, the files stay as they
 /// are.
 ///
 /// Git pairs a renamed or copied file with its source only when both
@@ -216,7 +207,7 @@ fn unchanged_contents(f: &FileDiff) -> bool {
 async fn mark_unchanged_binaries(git: &Git, side: &[&str], files: &mut [Arc<FileDiff>]) {
     let mut paths: Vec<&BString> = files
         .iter()
-        .filter(|f| unchanged_contents(f))
+        .filter(|f| f.same_contents())
         .flat_map(|f| f.old_path.iter().chain(&f.new_path))
         .collect();
     if paths.is_empty() {
@@ -235,7 +226,7 @@ async fn mark_unchanged_binaries(git: &Git, side: &[&str], files: &mut [Arc<File
     };
     let binary = binary_paths(&out.stdout);
     for f in files {
-        if unchanged_contents(f) && binary.contains(f.path()) {
+        if f.same_contents() && binary.contains(f.path()) {
             Arc::make_mut(f).binary = true;
         }
     }

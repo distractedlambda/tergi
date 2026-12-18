@@ -175,6 +175,20 @@ impl FileDiff {
         }
     }
 
+    /// Whether the file's contents stayed as they were: it was renamed or
+    /// copied without changes, or only its mode changed. Git's diff gives
+    /// such a file no `index` line, so in a diff from git both its ids are
+    /// `None`. A commit's diff has both, and they're the same. A submodule
+    /// with changes inside it has the same id on both sides too, but it
+    /// has lines.
+    pub fn same_contents(&self) -> bool {
+        matches!(
+            self.status,
+            FileStatus::Modified | FileStatus::Renamed | FileStatus::Copied
+        ) && self.old_id == self.new_id
+            && self.hunks.is_empty()
+    }
+
     pub fn line_count(&self) -> usize {
         self.hunks.iter().map(|h| h.lines.len()).sum()
     }
