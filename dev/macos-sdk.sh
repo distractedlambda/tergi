@@ -19,11 +19,10 @@
 # the linker a library's install name and the symbols it exports:
 #
 # - libSystem's comes from Zig, which generates it from Apple's SDK. The
-#   script downloads it from Zig's repository on GitHub and checks its
-#   hash. That repository stops at Zig 0.15.2, when Zig moved to
-#   Codeberg. Its stub comes from the macOS 15.5 SDK, which is new
-#   enough: tergi runs on macOS 11 and later, so it can't need newer
-#   symbols.
+#   script downloads the source of a Zig release from one of Zig's
+#   community mirrors, checks its hash, and takes the stub out of it.
+#   The stub's targets name arm64e, not arm64, which lld accepts as the
+#   same CPU.
 # - The others are written here. The libc crate links libiconv but uses
 #   none of its symbols. notify's FSEvents watcher calls CoreFoundation
 #   and CoreServices, so their stubs list the symbols that it uses. If
@@ -39,15 +38,57 @@ if [ $# -ne 1 ]; then
 fi
 out=$1
 
-# The commit of Zig 0.15.2.
-zig_commit=e4cbd752c8c05f131051f8c873cff7823177d7d3
-libsystem_sha256=4f96f1402e1950b1764ac6accd0d2b9c1ca197b7783caae5e838fd0a4b474028
+# The source of the Zig release, and its SHA-256 from
+# https://ziglang.org/download/index.json.
+zig="zig-0.17.1"
+zig_sha256=1e89bf06610b769a8c77676c6c8d54b093a0db60f4891f2f91014829012f0e24
+
+# Zig asks automated downloads to use its community mirrors instead of
+# ziglang.org. These are the ones that
+# https://ziglang.org/download/community-mirrors.txt listed and that
+# answered in December 2026. We try them in random order, so that no
+# mirror gets all of our downloads, until one gives us the right file.
+mirrors=$(shuf <<'EOF'
+https://pkg.hexops.org/zig
+https://zig.linus.dev/zig
+https://zig.squirl.dev
+https://zig.mirror.mschae23.de/zig
+https://ziglang.freetls.fastly.net
+https://zig.tilok.dev
+https://zig-mirror.tsimnet.eu/zig
+https://pkg.earth/zig
+https://fs.liujiacai.net/zigbuilds
+https://zigmirror.com
+https://zig.chainsafe.dev
+https://zig.savalione.com
+https://zig.bcr.ist
+https://zig.vortan.dev/zig
+https://pkg.alexrp.com/zig
+EOF
+)
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tarball=$work/$zig.tar.xz
+for mirror in $mirrors; do
+    # Give up on a mirror that doesn't answer or sends too slowly.
+    if curl -fsSL --connect-timeout 10 --speed-limit 100000 --speed-time 15 \
+        -o "$tarball" "$mirror/$zig.tar.xz" &&
+        echo "$zig_sha256  $tarball" | sha256sum -c --status; then
+        echo "got $zig.tar.xz from $mirror" >&2
+        break
+    fi
+    echo "$0: couldn't get $zig.tar.xz from $mirror" >&2
+    rm -f "$tarball"
+done
+if [ ! -f "$tarball" ]; then
+    echo "$0: no mirror had $zig.tar.xz" >&2
+    exit 1
+fi
 
 rm -rf "$out"
 mkdir -p "$out/usr/lib" "$out/System/Library/Frameworks"
-curl -fsSL --retry 5 -o "$out/usr/lib/libSystem.tbd" \
-    "https://raw.githubusercontent.com/ziglang/zig/$zig_commit/lib/libc/darwin/libSystem.tbd"
-echo "$libsystem_sha256  $out/usr/lib/libSystem.tbd" | sha256sum -c --quiet
+tar -xJOf "$tarball" "$zig/lib/libc/darwin/libSystem.tbd" > "$out/usr/lib/libSystem.tbd"
 # rustc links libc and libm too, which are other names of libSystem.
 for name in c m; do
     ln -s libSystem.tbd "$out/usr/lib/lib$name.tbd"

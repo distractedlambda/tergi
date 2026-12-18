@@ -87,12 +87,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # rust-lld links against a stub of the macOS SDK. rustc runs
-      # dsymutil to make tergi.dSYM, and the llvm package has it.
+      # rust-lld links against a stub of the macOS SDK. The cache keeps
+      # it, so that we don't download Zig's source for it every time.
+      # rustc runs dsymutil to make tergi.dSYM, and the llvm package has
+      # it.
+      - name: Restore the macOS SDK
+        id: macos-sdk
+        if: endsWith(matrix.target, '-apple-darwin')
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/macos-sdk
+          key: macos-sdk-${{ hashFiles('dev/macos-sdk.sh') }}
       - name: Set up linking for macOS
         if: endsWith(matrix.target, '-apple-darwin')
+        env:
+          CACHED: ${{ steps.macos-sdk.outputs.cache-hit }}
         run: |
-          dev/macos-sdk.sh "$RUNNER_TEMP/macos-sdk"
+          if [ "$CACHED" != true ]; then
+            dev/macos-sdk.sh "$RUNNER_TEMP/macos-sdk"
+          fi
           echo "SDKROOT=$RUNNER_TEMP/macos-sdk" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=rust-lld" >> "$GITHUB_ENV"
           sudo apt-get update
