@@ -29,6 +29,25 @@ either. `parse.rs` is a copy of crossterm 0.29's parser, with its MIT
 license, changed to fix both problems. Keys and mouse events come out as
 crossterm's `Event`s, as before, so the rest of tergi didn't change.
 
+No other parser we found would have done instead (as of December 2026):
+
+- Crossterm's main branch, unreleased since 0.29, no longer waits after
+  a `CSI ?` report it doesn't know, but drops the color scheme report
+  as an error and still reads `ESC ]` as Alt+]. A pull request that
+  added color queries was closed without being merged.
+- termina, Helix's terminal library, reports OSC answers, color scheme
+  reports and DA1. But it only reads OSC 10 to 19, not the palette's
+  OSC 4. It takes `ESC ]` for an OSC string at any time, so after Alt+]
+  it holds back every key until a BEL or an ST comes. A `CSI ?` report
+  with a final byte it doesn't know still swallows the keys after it.
+  And its events are its own types, so all of tergi's key handling
+  would have to change, or go through a translation.
+- termwiz, WezTerm's library, reports keys, the mouse and pastes, and
+  nothing else.
+- Generic parsers of escape sequences, such as `vte`, split the input
+  into sequences but don't know what keys they mean, which is most of
+  what crossterm's parser does.
+
 ## The thread
 
 `Reader::start` starts a thread that waits with mio until the terminal
@@ -47,6 +66,15 @@ afterwards. Dropping crossterm's `EventStream` only asked its thread to
 stop, without waiting for it. The parser goes
 back and forth between threads, so a sequence that was cut off when the
 thread stopped is finished when it starts again.
+
+A thread is the way to do this without unsafe code, which tergi
+forbids. Tokio's `AsyncFd` would let the main loop wait on the terminal
+itself, with nothing to stop, but since Tokio 1.54 its constructors are
+`unsafe`. Tokio's pipe type takes a file safely, but it wants the file in
+non-blocking mode, and standard input shares that mode with the shell
+and every program tergi starts. Tokio's own files read on a pool of
+threads whose reads can't be called off, so one would take a key meant
+for the editor.
 
 `FIONREAD` also tells the parser whether more input is waiting after
 what it read. A lone Esc at the end of the input is the Esc key only if
