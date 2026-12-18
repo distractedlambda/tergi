@@ -2,6 +2,19 @@
 
 Known problems that nobody has fixed yet.
 
+## A binary file renamed without changes isn't marked binary
+
+When the staged changes add a binary file and delete another with the
+same contents, git shows them as one rename with 100% similarity and
+no `Binary files ... differ` line. `parse` in `src/git/diff.rs` only
+sets `FileDiff::binary` from that line (or `GIT binary patch`), so the
+rename comes out as a text file with no hunks. `tests/path_props.rs`
+(`odd_file_names`) found it: stage a new file `a` holding a NUL byte
+and delete a committed file `b` with the same byte. The case is saved
+in `proptest-regressions/path_props.txt`, so the test fails until this
+is fixed. It started with "Show staged renames as renames", which made
+the staged diff detect renames.
+
 ## Working tree texts skip git's clean filters
 
 `read_text` in `src/git/workdir.rs` says it reads a file "as git would
