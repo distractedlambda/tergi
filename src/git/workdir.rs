@@ -1,6 +1,7 @@
 //! Loading the working directory state: status plus the unstaged, staged
 //! and untracked diffs shown in the staging view.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::sync::Arc;
 
@@ -56,21 +57,25 @@ impl Workdir {
     pub async fn load(git: &Git, context: u32, line_limit: usize) -> Result<Workdir> {
         let status = Status::load(git).await?;
         let u = format!("-U{context}");
+        // What each diff adds to `DIFF` to pick out its changes.
+        let unstaged_side: &[&str] = &[UNSTAGED];
+        let staged_side: &[&str] = if status.head_oid.is_none() {
+            // There is no HEAD to compare against yet.
+            &["--cached", "--root"]
+        } else {
+            &["--cached"]
+        };
         let unstaged_diff = if status.unstaged().next().is_some() {
-            let mut args = DIFF.to_vec();
-            args.extend([UNSTAGED, "--full-index", &u]);
+            let mut args = [DIFF, unstaged_side].concat();
+            args.extend(["--full-index", &u]);
             let out = git.read(&args).await?;
             Some(out.stdout)
         } else {
             None
         };
         let staged_diff = if status.has_staged() {
-            let mut args = DIFF.to_vec();
-            args.extend(["--cached", "--full-index", &u]);
-            if status.head_oid.is_none() {
-                // There is no HEAD to compare against yet.
-                args.push("--root");
-            }
+            let mut args = [DIFF, staged_side].concat();
+            args.extend(["--full-index", &u]);
             Some(git.read(&args).await?.stdout)
         } else {
             None
@@ -147,6 +152,9 @@ impl Workdir {
         })
         .await;
 
+        mark_unchanged_binaries(git, staged_side, &mut wd.staged).await;
+        mark_unchanged_binaries(git, unstaged_side, &mut wd.unstaged).await;
+
         // The old side of a staged file is in HEAD, and its new side is in
         // the index. The index also has the old side of an unstaged file.
         // `--full-index` gives us their ids, so we never have to name a
@@ -182,6 +190,81 @@ impl Workdir {
         paths.dedup();
         paths.len()
     }
+}
+
+/// Whether git's diff left out the contents of `f`, because they didn't
+/// change. That's a rename or copy without changes, or a file whose mode
+/// alone changed. Git prints an `index` line, and says whether the file
+/// is binary, only for contents that changed.
+fn unchanged_contents(f: &FileDiff) -> bool {
+    matches!(
+        f.status,
+        FileStatus::Modified | FileStatus::Renamed | FileStatus::Copied
+    ) && f.old_id.is_none()
+}
+
+/// Mark the files whose contents didn't change as binary if git would
+/// call them binary. `git diff --numstat` says, with `-` for the counts,
+/// and it decides the way the diff does: by the `diff` attribute, which
+/// the `binary` attribute unsets, and otherwise by a NUL byte in the
+/// first 8000 bytes of either side. `side` picks out the same changes as
+/// the diff that listed `files`. If git fails, the files stay as they
+/// are.
+///
+/// Git pairs a renamed or copied file with its source only when both
+/// paths are in the pathspec, so we name both.
+async fn mark_unchanged_binaries(git: &Git, side: &[&str], files: &mut [Arc<FileDiff>]) {
+    let mut paths: Vec<&BString> = files
+        .iter()
+        .filter(|f| unchanged_contents(f))
+        .flat_map(|f| f.old_path.iter().chain(&f.new_path))
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    let mut args: Vec<OsString> = [DIFF, side, &["--numstat", "-z", "--"]]
+        .concat()
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(paths.into_iter().map(|p| super::ops::pathspec(p)));
+    let Ok(out) = git.read_opts(&args, &RunOpts::default()).await else {
+        return;
+    };
+    let binary = binary_paths(&out.stdout);
+    for f in files {
+        if unchanged_contents(f) && binary.contains(f.path()) {
+            Arc::make_mut(f).binary = true;
+        }
+    }
+}
+
+/// The paths that `git diff --numstat -z` calls binary, by the counts of
+/// `-` it gives them. A renamed or copied file goes by its new path.
+fn binary_paths(numstat: &[u8]) -> HashSet<BString> {
+    let mut binary = HashSet::new();
+    let mut fields = numstat.split(|&b| b == 0);
+    while let Some(field) = fields.next() {
+        // "<added>\t<removed>\t<path>". For a rename or copy, the path is
+        // empty, and the old and new paths follow in fields of their own.
+        let mut parts = field.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(_), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            fields.nth(1)
+        } else {
+            Some(path)
+        };
+        if let Some(path) = path
+            && added == b"-"
+        {
+            binary.insert(path.into());
+        }
+    }
+    binary
 }
 
 /// What a file in the working tree holds, as far as we read it.
@@ -406,4 +489,21 @@ pub async fn load_full_diff(
             .find(|d| d.old_path == old_path && d.new_path == new_path && d.status == status)
     })
     .await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_paths_from_numstat() {
+        let numstat = b"-\t-\ta\tb\0\
+0\t0\ttext\0\
+-\t-\t\0old\0new\0\
+0\t0\t\0-\0x\0\
+-\t-\tlast\0";
+        let mut got: Vec<BString> = binary_paths(numstat).into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["a\tb", "last", "new"]);
+    }
 }

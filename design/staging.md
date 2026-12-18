@@ -27,11 +27,14 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
    `--root`.
 4. It reads each untracked and conflicted file itself and diffs it
    against nothing with imara-diff, so every line shows up as added.
-5. It reads the full text of both sides of each staged and unstaged
+5. `git diff --numstat` for the staged or unstaged files whose contents
+   didn't change, if there are any, to find out which are binary (see
+   "Limits").
+6. It reads the full text of both sides of each staged and unstaged
    file, for syntax highlighting (see `diffs.md`).
 
 Both diffs use `--no-ext-diff`, `--no-color` and `--full-index`. The
-full blob ids are for reading the texts in step 5. `Git` also sets
+full blob ids are for reading the texts in step 6. `Git` also sets
 `color.ui=false` and `core.quotepath=false` on every command. They also
 pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
 `diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that
@@ -74,6 +77,18 @@ git uses. Git hasn't looked at an untracked or conflicted file, so
 there's no NUL byte in them. That way a huge binary file isn't read in
 full. For the other files, git's diff already says which are binary,
 and we don't read those at all.
+
+Git's diff only says so for contents that changed, though. A file
+renamed or copied without changes, or one whose mode alone changed, gets
+no `index` line and no `Binary files ... differ`, whatever it holds.
+For those files, `mark_unchanged_binaries` asks `git diff --numstat`,
+which gives a binary file `-` for its counts, with the same arguments
+as the diff and their paths. Numstat decides the way the diff does, so
+a file that the `binary` or `-diff` attribute marks counts as binary
+too, and the flag agrees with the files whose contents changed. That's
+one more git command, but it only runs when there are such files, and
+git skips the line diff of contents that didn't change. If it fails,
+those files just aren't marked binary.
 
 ### Modes of new files
 
@@ -157,7 +172,8 @@ rather than the wrong kind of change.
 
 A file renamed or copied without changes has no `index` line in the
 diff, so it has no modes and no blob ids, and no texts are read for
-it. It has no lines to highlight anyway.
+it. It has no lines to highlight anyway. The diff doesn't say whether
+it's binary either, so we ask (see "Limits").
 
 ## Building a partial patch
 
@@ -376,6 +392,8 @@ puts the cursor back on the same file and hunk by path (see
   newlines, CRLF, unusual paths and files that aren't UTF-8, and staged
   renames and copies. `every_selection_with_every_context_size` tries
   every selection of a few small diffs with context sizes from 0 up.
+  `binary_files_without_changes` checks the binary flag of renames,
+  copies and mode changes, by NUL bytes and by attributes.
 - `tests/patch_props.rs` makes random files and random edits, picks
   random lines, applies them with `apply_lines`, and checks the index or
   working tree against a small model. The model works out the rows of

@@ -773,3 +773,69 @@ async fn a_large_staged_rename_in_full() {
     assert!(!full.too_large);
     assert_eq!(full.added_removed(), (1, 1));
 }
+
+/// Git's diff says nothing about the contents of a file that didn't
+/// change, not even whether they are binary. That's a rename or copy
+/// without changes, or a change of mode alone. Such a file is still
+/// marked binary when git would call it binary, by a NUL byte or by
+/// the `binary` attribute, and its texts aren't read.
+#[tokio::test]
+async fn binary_files_without_changes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let s = Scratch::new();
+    s.sh(&["config", "diff.renames", "copies"]);
+    s.write(".gitattributes", "*.dat binary\n");
+    s.write("a.bin", "a\0\n");
+    s.write("b.txt", "b\n");
+    s.write("c.dat", "c\n");
+    s.write("d.bin", "d\0\n");
+    s.write("e.bin", "e\0\n");
+    s.write("f.txt", "f\n");
+    s.write("g.bin", "g\0\n");
+    s.commit_all("init");
+    s.sh(&["mv", "a.bin", "renamed.bin"]);
+    s.sh(&["mv", "b.txt", "renamed.txt"]);
+    s.sh(&["mv", "c.dat", "renamed.dat"]);
+    // Git only looks for copies of files that changed too.
+    std::fs::copy(s.file("d.bin"), s.file("copied.bin")).expect("copy");
+    s.write("d.bin", "d\0changed\n");
+    let exec = || std::fs::Permissions::from_mode(0o755);
+    for path in ["e.bin", "f.txt", "g.bin"] {
+        std::fs::set_permissions(s.file(path), exec()).expect("chmod");
+    }
+    s.sh(&["add", "d.bin", "copied.bin", "e.bin", "f.txt"]);
+
+    let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
+    let mut staged: Vec<(String, FileStatus, bool)> = wd
+        .staged
+        .iter()
+        .map(|f| (f.display_path(), f.status, f.binary))
+        .collect();
+    staged.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        staged,
+        [
+            ("a.bin → renamed.bin".into(), FileStatus::Renamed, true),
+            ("b.txt → renamed.txt".into(), FileStatus::Renamed, false),
+            ("c.dat → renamed.dat".into(), FileStatus::Renamed, true),
+            ("d.bin".into(), FileStatus::Modified, true),
+            ("d.bin → copied.bin".into(), FileStatus::Copied, true),
+            ("e.bin".into(), FileStatus::Modified, true),
+            ("f.txt".into(), FileStatus::Modified, false),
+        ]
+    );
+    let unstaged: Vec<(String, bool)> = wd
+        .unstaged
+        .iter()
+        .map(|f| (f.path().to_string(), f.binary))
+        .collect();
+    assert_eq!(unstaged, [("g.bin".into(), true)]);
+    for (f, t) in wd.staged.iter().zip(&wd.staged_texts) {
+        if f.binary {
+            assert_eq!((&t.old, &t.new), (&None, &None), "{}", f.path());
+        }
+    }
+    assert_eq!(wd.unstaged_texts[0].old, None);
+    assert_eq!(wd.unstaged_texts[0].new, None);
+}
