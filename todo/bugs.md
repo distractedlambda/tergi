@@ -146,17 +146,3 @@ it in the untracked section. About ten runs since then passed, so it
 looks like a race. One guess is a working directory load that started
 before the unstage finished, which dropped the fold that `MoveFolds`
 moved (see "Folding" in `design/diffs.md`). The cause is unknown.
-
-## The pseudo-terminal tests fail on macOS
-
-Every test that runs tergi on a pseudo-terminal, in `tests/resume.rs`,
-`tests/tab.rs` and `tests/terminal.rs`, fails on macOS with "set the
-window size: ... Inappropriate ioctl for device" (`ENOTTY`).
-`Terminal::start_answering` in `tests/common/pty.rs` calls
-`tcsetwinsize` on the pseudo-terminal's manager side before it opens
-the subsidiary side (POSIX's names for its two ends), which works on
-Linux but not on macOS. CI's macOS tests have failed this way since
-"Report how to resume with the Program Resume Protocol (OSC 7577)",
-which added the harness. Setting the size after opening the subsidiary
-side, or on that side, would probably fix it, but nobody has tried that
-on a Mac.

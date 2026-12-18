@@ -70,19 +70,23 @@ impl Terminal {
         let manager = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt"));
         grantpt(&manager).expect("grantpt");
         unlockpt(&manager).expect("unlockpt");
-        let size = Winsize {
-            ws_row: 30,
-            ws_col: 100,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        tcsetwinsize(&manager, size).expect("set the window size");
         let name = ptsname(&manager, Vec::new()).expect("ptsname");
         let subsidiary = File::options()
             .read(true)
             .write(true)
             .open(name.to_str().expect("UTF-8 name"))
             .expect("open the pseudo-terminal");
+        // Set the size on the subsidiary once it is open, as `openpty(3)`
+        // does. macOS doesn't let the manager set it before the
+        // subsidiary is open (`ENOTTY`), and opening the subsidiary the
+        // first time clears it.
+        let size = Winsize {
+            ws_row: 30,
+            ws_col: 100,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&subsidiary, size).expect("set the window size");
 
         let home = tempfile::tempdir().expect("tempdir");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tergi"));
@@ -104,7 +108,8 @@ impl Terminal {
         setup(&mut cmd, &home.path().join("config"));
         let child = cmd.spawn().expect("start tergi");
         // Let go of our copies of the pseudo-terminal, so that reading the
-        // other end fails once tergi exits.
+        // other end stops once tergi exits. On Linux the read fails with
+        // `EIO`, and on macOS it reads nothing, as at the end of a file.
         drop(cmd);
 
         let output = Arc::new(Mutex::new(Vec::new()));
