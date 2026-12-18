@@ -37,6 +37,24 @@ one of its lines. `git diff` shows each line with a number in front.
 Commit diffs come from `git diff-tree` and imara-diff, which don't run
 textconv, so they aren't affected.
 
+## Commit diffs and untracked files ignore the `diff` attribute
+
+A file that `.gitattributes` marks `binary` or `-diff`, such as a lock
+file, shows up as binary in the staged and unstaged lists, because
+those come from `git diff`. A commit's diff and an untracked file show
+its lines anyway. `files_of` in `src/git/commit.rs` and `read_worktree`
+in `src/git/workdir.rs` decide by a NUL byte alone, and never look at
+attributes. So the same file is a "Binary file" while it's staged,
+but shows every line once it's committed, where `git show` says
+`Binary files ... differ`. The other way round, a file with a NUL byte
+that the `diff` attribute marks as text has lines in `git diff`, and
+in tergi's staged and unstaged lists, but is binary in a commit's
+diff.
+
+To see it, commit `*.lock -diff` in `.gitattributes`, commit a change
+to `a.lock`, and look at that commit. Its lines show, while the same
+change, unstaged, shows "Binary file".
+
 ## An empty root commit after resolving the first pick of a `--root` rebase
 
 A rebase with `--root` replays the commits onto an empty commit that git
