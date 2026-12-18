@@ -29,3 +29,5 @@ with the known gaps.
 - [tabs.md](tabs.md): the terminal's title, and telling the terminal
   whether tergi is working, done, failed or waiting for the user.
 - [text-width.md](text-width.md): measuring and drawing text.
+- [terminal-input.md](terminal-input.md): reading keys, mouse events,
+  and the terminal's answers and reports.

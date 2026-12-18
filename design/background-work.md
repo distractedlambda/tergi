@@ -18,7 +18,10 @@ The loop is `run` in `src/main.rs`. Everything else is in
    half-drawn screen.
 2. Set the mouse pointer shape, the terminal's title and the program
    status, each if it changed (see `tabs.md`).
-3. Wait for a terminal event or an `AppEvent` from `App::next`.
+3. Wait for input from the terminal, an `AppEvent` from `App::next`,
+   or a change of the window's size (`SIGWINCH`). The terminal's answers
+   and reports go to the terminal's code rather than `App::handle`
+   (`terminal-input.md`).
 4. Handle it with `App::handle`.
 5. Handle everything else that is already queued, up to 1000 events,
    before drawing again. A burst of mouse moves then costs one redraw,
@@ -42,10 +45,10 @@ directory when file watching failed.
 
 Opening a file in the editor and Ctrl+Z both need the real terminal. A
 handler can't do that itself, so it sets `App::suspend`, and the loop
-does the rest. It drops the terminal event stream, so crossterm stops
-reading keys meant for the editor. Then it restores the terminal, runs
-the editor or stops the process, sets up the terminal again and
-refreshes everything. A terminal that can resume programs hears again
+does the rest. It stops the thread that reads the terminal, so it doesn't
+take keys meant for the editor. Then it restores the terminal, runs
+the editor or stops the process, sets up the terminal again, asks for
+its colors again and refreshes everything. A terminal that can resume programs hears again
 how to bring tergi back (see `resuming.md`). Restoring the terminal
 gives back its title, so the next frame sets tergi's again (see
 `tabs.md`).

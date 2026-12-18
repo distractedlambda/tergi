@@ -88,6 +88,17 @@ selected ref again by name after a reload, planner rows are found by
 commit id, and a staging `Unit` names its file by path and keeps the
 diff that its hunks and lines came from.
 
+### Reading the terminal
+
+Crossterm and ratatui draw, but tergi reads the terminal's input
+itself, on a thread in `src/terminal/reader.rs`, with a parser copied
+from crossterm's in `src/terminal/parse.rs`. Crossterm's parser can't
+read the terminal's answers and reports, such as its colors for the
+`terminal` theme (`design/terminal-input.md`). Keys and mouse events
+still come out as crossterm's `Event`s. Don't use crossterm functions
+that read the terminal, such as `cursor::position` or ratatui's
+`Terminal::clear`, which calls it.
+
 ### Everything goes through the git CLI
 
 - Every read and write runs the `git` executable through `git/cli.rs`.

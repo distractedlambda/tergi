@@ -29,6 +29,7 @@ mod staging;
 mod stash_file_props;
 mod stash_props;
 mod tab;
+mod terminal;
 mod ui;
 mod ui_props;
 mod vim_props;

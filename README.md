@@ -578,10 +578,12 @@ text color instead, set `rainbow_identifiers = false`.
 
 The `terminal` theme ("Terminal" in the menu) takes its colors from the
 terminal: its text and background colors, and its 16 ANSI colors.
-tergi asks the terminal for them when it starts and again when you come
-back from an editor or from Ctrl+Z, so a theme you change in the
-meantime shows up then. It doesn't notice a change while it runs. A
-terminal that doesn't report all of these colors gets One Half Dark's.
+tergi asks the terminal for them when it starts, when you come back
+from an editor or from Ctrl+Z, when the terminal reports that it
+switched between a dark and a light theme, and when tergi gets the
+focus back. So the theme changes with the terminal's, at the latest
+when you come back to tergi. A terminal that doesn't report all of
+these colors gets One Half Dark's.
 
 In [Rex](https://www.superlogical.com/rex/docs), `terminal` is the
 default, so tergi matches the theme you chose in the app unless your

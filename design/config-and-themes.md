@@ -6,7 +6,7 @@ saved and watched, and how a theme is built from a published color
 palette.
 
 The settings are in `src/config.rs` and the themes in `src/theme.rs`.
-Asking the terminal for its colors is in `src/terminal.rs`.
+Asking the terminal for its colors is in `src/terminal/`.
 The app's side is `apply_config` and `change_config` in
 `src/app/mod.rs`.
 
@@ -161,26 +161,14 @@ Everything is 24-bit color.
 ### The terminal's colors
 
 The `terminal` theme is built from the colors the terminal reports
-instead of a published palette. `terminal::query_colors` asks for the
-text color (OSC 10), the background (OSC 11) and the 16 ANSI colors
-(OSC 4, one query each), and `parse_colors` reads the answers into a
-`TerminalColors`. It gives none unless all 18 are there. Rex, for
-example, answers OSC 10 and 11 only once the app has given the terminal
-a theme. Otherwise it would report its built-in colors, which aren't
-any theme the user chose.
-
-Crossterm can't read these answers. Its parser takes `ESC ]` for Alt
-plus the key `]`, and the rest of the answer for more keys. So the
-query runs before crossterm reads anything: in `terminal::setup`, before
-`enter` asks whether the terminal supports the kitty keyboard protocol,
-and in `terminal::resume`, after the editor or a Ctrl+Z, while the
-`EventStream` is dropped. It reads the terminal itself, one byte at a
-time so that it takes nothing after the answers, until the answer to
-a DA1 query sent last. Every terminal answers DA1, and in order, so
-that ends the wait at once. A terminal that doesn't is given a second.
-Keys typed during the wait are lost. To time out, it sets `VMIN` to 0
-and `VTIME` to a tenth of a second for the duration, which works on
-both Linux and macOS, whose `poll` doesn't support terminals.
+instead of a published palette: its text color, its background and its
+16 ANSI colors. `terminal-input.md` explains how tergi asks for them,
+and when: at startup, after an editor or Ctrl+Z, when the terminal
+reports that it switched between a dark and a light scheme, and when
+tergi gets the focus back. The answers are a `TerminalColors`, or none
+unless all 18 colors are there. Rex, for example, answers OSC 10 and 11
+only once the app has given the terminal a theme. Otherwise it would
+report its built-in colors, which aren't any theme the user chose.
 
 The app keeps the colors in `App::terminal_colors`, and
 `set_terminal_colors` rebuilds the theme when it is the terminal one.
@@ -210,13 +198,6 @@ keeps its id, so the menu and the config still say `terminal`.
 - The identifier colors are worked out from these with
   `identifier_colors`, at run time instead of while compiling.
 
-Rex can also tell a program when its theme switches between light and
-dark (mode 2031, `CSI ? 997 ; n n`), but tergi can't use that with
-crossterm. Its parser waits for more of a `CSI ?` sequence until a `u`
-or `c` arrives, so after the report it would swallow every key until
-the user typed one of those. So the colors only change at startup and
-when tergi comes back to the foreground.
-
 ### Previewing
 
 The theme menu (`Choose theme…` in the palette) switches themes as you
@@ -237,7 +218,9 @@ any other setting. `commands-and-input.md` explains how menus preview.
   checks also cover the terminal theme for the colors of a few
   terminals, and `the_terminal_theme_takes_the_terminals_colors` checks
   how it picks them.
-- `src/terminal.rs` checks reading the terminal's answers.
+- `src/terminal/parse.rs` checks reading the terminal's answers, and
+  `tests/terminal.rs` checks that the theme follows the terminal
+  (`terminal-input.md`).
 - `tests/ui.rs` has `settings_follow_the_config_file`,
   `palette_commands_change_and_save_settings`,
   `the_theme_menu_previews_themes` and
@@ -251,6 +234,6 @@ any other setting. `commands-and-input.md` explains how menus preview.
   keep their colors anyway, and only make sure the backgrounds we mix
   don't make things worse.
 - There is no fallback for terminals without 24-bit color.
-- The terminal theme doesn't follow the terminal while tergi runs, only
-  when it starts or comes back from an editor or Ctrl+Z. Following it
-  would take reading the terminal's input without crossterm's parser.
+- Rex doesn't report a change from one dark theme to another, or from
+  one light theme to another. tergi only sees it once it gets the focus
+  back.

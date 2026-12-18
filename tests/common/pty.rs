@@ -19,10 +19,10 @@ use super::Scratch;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What tergi asks the terminal while it sets it up, and what we answer.
-/// crossterm asks for the terminal's attributes to find out whether it has
-/// the kitty keyboard protocol, and ratatui asks where the cursor is.
-const ANSWERS: [(&[u8], &[u8]); 2] = [(b"\x1b[c", b"\x1b[?62c"), (b"\x1b[6n", b"\x1b[1;1R")];
+/// The last question in each query that tergi sends the terminal
+/// (`terminal::query`), for the terminal's attributes (DA1), and our
+/// answer to it.
+const LAST_QUESTION: (&[u8], &[u8]) = (b"\x1b[c", b"\x1b[?62c");
 
 /// tergi, running on a pseudo-terminal that we hold the other end of.
 pub struct Terminal {
@@ -32,6 +32,8 @@ pub struct Terminal {
     output: Arc<Mutex<Vec<u8>>>,
     /// Gets a message once tergi's output has ended.
     ended: mpsc::Receiver<()>,
+    /// What we answer to the other questions of a query.
+    answers: Arc<Mutex<Vec<u8>>>,
     /// Where tergi keeps its config and state, so that it doesn't use the
     /// user's.
     _home: tempfile::TempDir,
@@ -50,6 +52,20 @@ impl Terminal {
         repo: &Scratch,
         token: Option<&str>,
         setup: impl FnOnce(&mut Command, &Path),
+    ) -> Terminal {
+        Terminal::start_answering(repo, token, setup, Vec::new())
+    }
+
+    /// Start tergi as `start_with` does, with `answers` as the answers to
+    /// the questions of a query before the last one, such as OSC answers
+    /// with colors. Without any, we only answer the last question, as a
+    /// terminal does that has neither colors to report nor the kitty
+    /// keyboard protocol.
+    pub fn start_answering(
+        repo: &Scratch,
+        token: Option<&str>,
+        setup: impl FnOnce(&mut Command, &Path),
+        answers: Vec<u8>,
     ) -> Terminal {
         let master = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt"));
         grantpt(&master).expect("grantpt");
@@ -92,20 +108,23 @@ impl Terminal {
         drop(cmd);
 
         let output = Arc::new(Mutex::new(Vec::new()));
+        let answers = Arc::new(Mutex::new(answers));
         let (done, ended) = mpsc::channel();
         let mut reader = master.try_clone().expect("dup");
-        let mut answers = master.try_clone().expect("dup");
+        let mut writer = master.try_clone().expect("dup");
         let out = Arc::clone(&output);
+        let answer = Arc::clone(&answers);
         std::thread::spawn(move || {
             let mut buf = [0; 4096];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        for (question, answer) in ANSWERS {
-                            if buf[..n].find(question).is_some() {
-                                let _ = answers.write_all(answer);
-                            }
+                        let (question, last) = LAST_QUESTION;
+                        if buf[..n].find(question).is_some() {
+                            let mut all = answer.lock().expect("lock").clone();
+                            all.extend_from_slice(last);
+                            let _ = writer.write_all(&all);
                         }
                         out.lock().expect("lock").extend_from_slice(&buf[..n]);
                     }
@@ -120,8 +139,14 @@ impl Terminal {
             input: master,
             output,
             ended,
+            answers,
             _home: home,
         }
+    }
+
+    /// Answer the next queries with `answers`, as `start_answering` does.
+    pub fn answer_with(&self, answers: Vec<u8>) {
+        *self.answers.lock().expect("lock") = answers;
     }
 
     pub fn pid(&self) -> u32 {

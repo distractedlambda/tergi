@@ -146,9 +146,9 @@ folder and config from a scratch directory, by restarting it:
   `Git::base_command` takes the token away.
 - `tests/resume.rs` runs the tergi executable on a pseudo-terminal from
   rustix and plays the terminal, with the harness in
-  `tests/common/pty.rs`. It answers the two questions that
-  crossterm and ratatui ask while setting up, the terminal's attributes
-  and the cursor position. `reports_until_the_user_quits` checks the
+  `tests/common/pty.rs`. It answers the last question of each query
+  that tergi sends (`terminal-input.md`), for the terminal's
+  attributes. `reports_until_the_user_quits` checks the
   report at start, another after Ctrl+Z, sending SIGCONT until it comes,
   and the `clear` after `q`. `a_hangup_keeps_the_report` sends SIGHUP
   and checks that no `clear` follows. `no_reports_without_a_token`

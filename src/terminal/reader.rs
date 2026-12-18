@@ -1,0 +1,258 @@
+//! Reading the terminal, and asking it questions.
+//!
+//! A thread of its own waits with mio until the terminal has input, reads
+//! what is there, and sends what `Parser` makes of it to the main loop.
+//! It reads only what `FIONREAD` says is waiting, so it never blocks in
+//! `read`, and `Reader::stop` can stop it at once. That matters before an
+//! editor runs, since any key the thread read would be lost to the editor.
+//!
+//! Like crossterm, we read standard input when it is a terminal, and
+//! `/dev/tty` otherwise. On macOS, mio's kqueue can't wait on `/dev/tty`,
+//! so there tergi needs a terminal on standard input, as it always did.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, IsTerminal as _};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token, Waker};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use super::parse::{Answers, Expect, Input, Parser};
+
+const TTY: Token = Token(0);
+const WAKE: Token = Token(1);
+
+/// The terminal's input, standard input or `/dev/tty`.
+enum Tty {
+    Stdin(io::Stdin),
+    File(File),
+}
+
+impl Tty {
+    fn open() -> io::Result<Tty> {
+        let stdin = io::stdin();
+        if stdin.is_terminal() {
+            Ok(Tty::Stdin(stdin))
+        } else {
+            File::open("/dev/tty").map(Tty::File)
+        }
+    }
+
+    fn fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Tty::Stdin(s) => s.as_fd(),
+            Tty::File(f) => f.as_fd(),
+        }
+    }
+}
+
+/// What the terminal sends, and the questions we ask it.
+pub struct Reader {
+    rx: UnboundedReceiver<io::Result<Input>>,
+    tx: UnboundedSender<io::Result<Input>>,
+    /// The thread that reads the terminal, while one does.
+    thread: Option<Thread>,
+    /// The parser, while no thread has it.
+    parser: Option<Parser>,
+    expect: Arc<Expect>,
+    /// The query on its way, if one is, and whether it asks about the
+    /// keyboard.
+    asking: Option<bool>,
+    /// Whether to ask again once the query on its way is answered, since
+    /// the answers may be out of date by the time they come.
+    again: bool,
+    /// Input that came while we waited for answers.
+    held: VecDeque<Input>,
+}
+
+impl Reader {
+    /// Start reading the terminal.
+    pub fn start() -> io::Result<Reader> {
+        let (tx, rx) = unbounded_channel();
+        let expect = Arc::new(Expect::default());
+        let mut reader = Reader {
+            rx,
+            tx,
+            thread: None,
+            parser: Some(Parser::new(expect.clone())),
+            expect,
+            asking: None,
+            again: false,
+            held: VecDeque::new(),
+        };
+        reader.resume()?;
+        Ok(reader)
+    }
+
+    /// Stop reading the terminal, for example while an editor runs. This
+    /// waits for the thread to handle what it read already.
+    pub fn stop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.parser = Some(thread.stop());
+        }
+    }
+
+    /// Start reading the terminal again after `stop`. Answers to a query
+    /// sent before went to the program that ran in the meantime, so we
+    /// forget it.
+    pub fn resume(&mut self) -> io::Result<()> {
+        self.asking = None;
+        self.again = false;
+        self.expect.end();
+        if let Some(parser) = self.parser.take() {
+            self.thread = Some(Thread::start(parser, self.tx.clone())?);
+        }
+        Ok(())
+    }
+
+    /// Ask the terminal for its colors, and with `keyboard`, whether it has
+    /// the kitty keyboard protocol (see `terminal::query`). With a query
+    /// already on its way, ask again once it is answered.
+    pub fn ask(&mut self, keyboard: bool) {
+        match &mut self.asking {
+            Some(k) => {
+                *k |= keyboard;
+                self.again = true;
+            }
+            None => {
+                super::query(&self.expect, keyboard);
+                self.asking = Some(keyboard);
+            }
+        }
+    }
+
+    /// Note that the query on its way was answered, and give whether it
+    /// asked about the keyboard.
+    pub fn answered(&mut self) -> bool {
+        let keyboard = self.asking.take().unwrap_or(false);
+        if std::mem::take(&mut self.again) {
+            self.ask(false);
+        }
+        keyboard
+    }
+
+    /// Wait up to `timeout` for the answers to the query on its way, and
+    /// keep whatever else comes in the meantime for `next`.
+    pub async fn wait_for_answers(&mut self, timeout: Duration) -> io::Result<Option<Answers>> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let input = tokio::select! {
+                input = self.rx.recv() => input,
+                () = tokio::time::sleep_until(deadline) => return Ok(None),
+            };
+            match input {
+                Some(Ok(Input::Answers(a))) => return Ok(Some(a)),
+                Some(Ok(other)) => self.held.push_back(other),
+                Some(Err(e)) => return Err(e),
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// The next thing the terminal sends.
+    pub async fn next(&mut self) -> io::Result<Input> {
+        if let Some(input) = self.held.pop_front() {
+            return Ok(input);
+        }
+        match self.rx.recv().await {
+            Some(input) => input,
+            // We hold a sender, so the channel never closes.
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// The thread that reads the terminal.
+struct Thread {
+    waker: Arc<Waker>,
+    thread: JoinHandle<Parser>,
+}
+
+impl Thread {
+    /// Start reading the terminal, sending what comes to `tx`. A read that
+    /// fails is sent too, and ends the thread.
+    fn start(parser: Parser, tx: UnboundedSender<io::Result<Input>>) -> io::Result<Thread> {
+        let tty = Tty::open()?;
+        let poll = Poll::new()?;
+        poll.registry().register(
+            &mut SourceFd(&tty.fd().as_raw_fd()),
+            TTY,
+            Interest::READABLE,
+        )?;
+        let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
+        let thread = std::thread::Builder::new()
+            .name("terminal input".into())
+            .spawn(move || read(parser, &tty, poll, &tx))?;
+        Ok(Thread { waker, thread })
+    }
+
+    /// Stop reading, once the thread has handled what it read already, and
+    /// give back the parser, with the start of any sequence that hasn't
+    /// finished arriving.
+    fn stop(self) -> Parser {
+        let _ = self.waker.wake();
+        match self.thread.join() {
+            Ok(parser) => parser,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+/// How much to read at once.
+const BUFFER: usize = 4096;
+
+fn read(
+    mut parser: Parser,
+    tty: &Tty,
+    mut poll: Poll,
+    tx: &UnboundedSender<io::Result<Input>>,
+) -> Parser {
+    let mut events = Events::with_capacity(4);
+    let mut buf = [0; BUFFER];
+    let mut out = Vec::new();
+    loop {
+        if let Err(e) = poll.poll(&mut events, None) {
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            let _ = tx.send(Err(e));
+            return parser;
+        }
+        if events.iter().any(|e| e.token() == WAKE) {
+            return parser;
+        }
+        // mio only reports when input arrives, so read all that's there.
+        loop {
+            let waiting = match rustix::io::ioctl_fionread(tty.fd()) {
+                Ok(n) => usize::try_from(n).unwrap_or(usize::MAX),
+                Err(e) => {
+                    let _ = tx.send(Err(e.into()));
+                    return parser;
+                }
+            };
+            if waiting == 0 {
+                break;
+            }
+            let n = match rustix::io::read(tty.fd(), &mut buf[..waiting.min(BUFFER)]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => {
+                    let _ = tx.send(Err(e.into()));
+                    return parser;
+                }
+            };
+            parser.advance(&buf[..n], n < waiting, &mut out);
+            for input in out.drain(..) {
+                if tx.send(Ok(input)).is_err() {
+                    return parser;
+                }
+            }
+        }
+    }
+}

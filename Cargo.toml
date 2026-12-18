@@ -12,7 +12,7 @@ autotests = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-crossterm = { version = "0.29", features = ["event-stream"] }
+crossterm = "0.29"
 etcetera = "0.11"
 bstr = "1.13"
 imara-diff = "0.2"
@@ -21,15 +21,15 @@ notify = "8"
 pulldown-cmark = { version = "0.13", default-features = false }
 redb = "5"
 ratatui = "0.30"
-# For reading the colors the terminal reports (`terminal::query_colors`).
-rustix = { version = "1", features = ["termios"] }
+# For reading the terminal (`terminal::reader`).
+mio = { version = "1", features = ["os-poll", "os-ext"] }
+rustix = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 shlex = "2"
 signal-hook = "0.4"
 toml = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "io-util", "time", "sync", "fs"] }
-tokio-stream = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "io-util", "time", "sync", "fs", "signal"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
