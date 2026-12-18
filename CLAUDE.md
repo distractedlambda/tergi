@@ -38,9 +38,12 @@ and `unsafe_code` is forbidden. Both dev and release builds use
 `panic = "abort"`.
 
 `.github/workflows/ci.yml` runs the tests on Linux and macOS and builds
-release binaries with the `dist` profile. For each push to `main`, it also
-makes a prerelease with them. It names the Rust version
-itself, so change it there too when you update the one in
+release binaries with the `dist` profile, all on Linux. The macOS binary
+is cross-compiled against the stub SDK that `dev/macos-sdk.sh` makes,
+and its header says how to do the same by hand. For each push to `main`,
+CI also makes a prerelease with the binaries. That doesn't wait for the
+macOS job, because GitHub's macOS runners are unreliable. CI names the
+Rust version itself, so change it there too when you update the one in
 `dev/Containerfile`.
 
 Code is formatted with rustfmt's default settings. `rustfmt.toml` is empty

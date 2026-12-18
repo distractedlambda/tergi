@@ -12,28 +12,56 @@ env:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - &checkout
+        uses: actions/checkout@v7
+      - &toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - &cache
+        uses: Swatinem/rust-cache@v2
       # The tests make commits in scratch repositories. Tests that need
       # reftable skip themselves if git is older than 2.45, so print the
       # version to make that easy to spot.
-      - name: Set up git
+      - &git
+        name: Set up git
         run: |
           git config --global user.name "Test User"
           git config --global user.email "test@example.com"
           git config --global init.defaultBranch main
           git --version
-      - run: cargo test --locked
+      - &test
+        run: cargo test --locked
+
+  # Runs the tests on macOS, and checks that the macOS binary, which the
+  # build job cross-compiles on Linux, starts there. GitHub's macOS
+  # runners are unreliable, so the release doesn't wait for this job. The
+  # tests run even if a build fails.
+  macos:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - *git
+      - *test
+      - name: Download the binary
+        id: download
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8
+        with:
+          name: tergi-aarch64-apple-darwin
+      - name: Check the binary
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        run: |
+          tar xzf tergi-aarch64-apple-darwin.tar.gz
+          codesign --verify --verbose tergi
+          ./tergi --version
 
   build:
     strategy:
@@ -41,17 +69,15 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-latest
             debuginfo: tergi.dSYM
-          # The release build has no C code, and .cargo/config.toml links
-          # musl targets with rust-lld, so both cross-compile from x86_64.
           - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
             debuginfo: tergi.dwp
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
             debuginfo: tergi.dwp
-    runs-on: ${{ matrix.os }}
+    # The release build has no C code, so every target cross-compiles from
+    # x86_64 Linux. .cargo/config.toml links the musl targets with
+    # rust-lld, and the macOS step below sets up the macOS one.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -61,6 +87,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # rust-lld links against a stub of the macOS SDK. rustc runs
+      # dsymutil to make tergi.dSYM, and the llvm package has it.
+      - name: Set up linking for macOS
+        if: endsWith(matrix.target, '-apple-darwin')
+        run: |
+          dev/macos-sdk.sh "$RUNNER_TEMP/macos-sdk"
+          echo "SDKROOT=$RUNNER_TEMP/macos-sdk" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=rust-lld" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm
+          dsymutil --version
       - run: cargo build --locked --profile dist --target ${{ matrix.target }}
       # Artifacts lose the executable bit, so we pack the files in tarballs.
       # The debug info goes in its own artifact because it's ten times the
@@ -83,7 +120,8 @@ jobs:
           path: tergi-${{ matrix.target }}-debuginfo.tar.gz
           if-no-files-found: error
 
-  # Makes a prerelease for each push to main, tagged with its commit.
+  # Makes a prerelease for each push to main, tagged with its commit. It
+  # doesn't wait for the macos job.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, build]
