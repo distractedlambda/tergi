@@ -67,18 +67,18 @@ impl Terminal {
         setup: impl FnOnce(&mut Command, &Path),
         answers: Vec<u8>,
     ) -> Terminal {
-        let master = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt"));
-        grantpt(&master).expect("grantpt");
-        unlockpt(&master).expect("unlockpt");
+        let manager = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt"));
+        grantpt(&manager).expect("grantpt");
+        unlockpt(&manager).expect("unlockpt");
         let size = Winsize {
             ws_row: 30,
             ws_col: 100,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        tcsetwinsize(&master, size).expect("set the window size");
-        let name = ptsname(&master, Vec::new()).expect("ptsname");
-        let slave = File::options()
+        tcsetwinsize(&manager, size).expect("set the window size");
+        let name = ptsname(&manager, Vec::new()).expect("ptsname");
+        let subsidiary = File::options()
             .read(true)
             .write(true)
             .open(name.to_str().expect("UTF-8 name"))
@@ -90,9 +90,9 @@ impl Terminal {
             .env("TERM", "xterm-256color")
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_DATA_HOME", home.path().join("data"))
-            .stdin(slave.try_clone().expect("dup"))
-            .stdout(slave.try_clone().expect("dup"))
-            .stderr(slave);
+            .stdin(subsidiary.try_clone().expect("dup"))
+            .stdout(subsidiary.try_clone().expect("dup"))
+            .stderr(subsidiary);
         match token {
             Some(token) => cmd.env(resume::TOKEN, token),
             // The terminal running the tests may have given us its token.
@@ -110,8 +110,8 @@ impl Terminal {
         let output = Arc::new(Mutex::new(Vec::new()));
         let answers = Arc::new(Mutex::new(answers));
         let (done, ended) = mpsc::channel();
-        let mut reader = master.try_clone().expect("dup");
-        let mut writer = master.try_clone().expect("dup");
+        let mut reader = manager.try_clone().expect("dup");
+        let mut writer = manager.try_clone().expect("dup");
         let out = Arc::clone(&output);
         let answer = Arc::clone(&answers);
         std::thread::spawn(move || {
@@ -136,7 +136,7 @@ impl Terminal {
         });
         Terminal {
             child,
-            input: master,
+            input: manager,
             output,
             ended,
             answers,
