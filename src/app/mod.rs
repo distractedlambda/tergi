@@ -1876,8 +1876,11 @@ impl App {
         self.set_status(format!("Copied {text}"), Level::Info);
     }
 
-    /// Request highlighting for a file that just became visible.
-    pub fn request_highlight(&mut self, sec: doc::Section, file: usize) {
+    /// Get the colors of a file that just came on screen. While `budget`,
+    /// in bytes of text, lasts, this lexes the file right away, so that
+    /// the frame being drawn already has its colors. Otherwise the worker
+    /// lexes it, and its colors come a frame or more later.
+    pub fn request_highlight(&mut self, sec: doc::Section, file: usize, budget: &mut usize) {
         let key = (sec as u8, file);
         if self.detail.highlights.contains_key(&key) || !self.detail.requested.insert(key) {
             return;
@@ -1906,7 +1909,7 @@ impl App {
                 lines: v.extra.clone(),
             });
         }
-        self.highlighter.request(highlight::Job {
+        let job = highlight::Job {
             key: highlight::Key {
                 generation: self.detail.generation.current(),
                 section: sec as u8,
@@ -1916,7 +1919,14 @@ impl App {
             hunks,
             old: texts.old,
             new: texts.new,
-        });
+        };
+        let size = job.size();
+        if size > *budget {
+            self.highlighter.request(job);
+        } else if let Some(hl) = highlight::highlight(&job) {
+            *budget -= size;
+            self.detail.highlights.insert(key, Arc::new(hl));
+        }
     }
 }
 

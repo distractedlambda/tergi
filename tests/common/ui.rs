@@ -120,6 +120,18 @@ impl Ui {
         }
     }
 
+    /// Handle events until `done` returns true, without drawing, so that
+    /// the next `draw` is the first to show what they changed.
+    pub fn wait_undrawn(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done(&self.app) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            if let Some(ev) = self.next_event(Duration::from_millis(10)) {
+                self.handle(ev);
+            }
+        }
+    }
+
     /// Wait up to `timeout` for the next event, without handling it. This
     /// returns as soon as one arrives, so the tests don't sleep for longer
     /// than they have to.

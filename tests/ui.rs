@@ -3650,6 +3650,77 @@ fn force_push_only_pushes_the_branch_the_menu_named() {
     assert_eq!(on_remote("other"), other_before);
 }
 
+/// The color of the first cell of `text` where it appears on screen.
+fn drawn_color(ui: &Ui, text: &str) -> Option<Color> {
+    let buf = ui.term.backend().buffer();
+    let a = buf.area;
+    let n = text.len() as u16;
+    (a.top()..a.bottom())
+        .flat_map(|y| (a.left()..a.right().saturating_sub(n)).map(move |x| (x, y)))
+        .find(|&(x, y)| (0..n).all(|i| buf[(x + i, y)].symbol() == &text[i as usize..][..1]))
+        .map(|p| buf[p].fg)
+}
+
+/// Code has its colors in the first frame that shows it, whenever new
+/// contents come into the detail pane. It doesn't show plain for a frame
+/// or two while the highlighter catches up.
+#[test]
+fn code_has_its_colors_in_the_first_frame_that_shows_it() {
+    let s = Scratch::new();
+    s.write("main.rs", "fn first() {}\n");
+    s.commit_all("one");
+    s.write("main.rs", "fn second() {}\n");
+    let mut ui = Ui::open(&s);
+    let keyword = ui.app.theme.syntax.color(Kind::Keyword);
+    assert!(keyword.is_some());
+
+    ui.wait_undrawn("the working directory", |a| a.workdir.is_some());
+    ui.draw();
+    assert_eq!(drawn_color(&ui, "fn second"), keyword, "{}", ui.screen());
+
+    // A reload, because the file changed.
+    s.write("main.rs", "fn third() {}\n");
+    ui.app.refresh(tergi::app::REFRESH_ALL);
+    ui.wait_undrawn("the reload", |a| {
+        a.workdir.as_ref().is_some_and(|w| {
+            w.unstaged.iter().any(|f| {
+                f.hunks
+                    .iter()
+                    .any(|h| h.lines.iter().any(|l| l.text.contains("third")))
+            })
+        })
+    });
+    ui.draw();
+    assert_eq!(drawn_color(&ui, "fn third"), keyword, "{}", ui.screen());
+
+    // A commit.
+    ui.wait_undrawn("the history", |a| a.history.commits.len() == 1);
+    ui.app.select_history(1);
+    ui.wait_undrawn("the commit", |a| a.detail.commit.is_some());
+    ui.draw();
+    assert_eq!(drawn_color(&ui, "fn first"), keyword, "{}", ui.screen());
+}
+
+/// A file too big to lex while drawing gets its colors from the worker.
+#[test]
+fn a_big_file_gets_its_colors_later() {
+    let s = Scratch::new();
+    let comment = format!("// {}\n", "x".repeat(997));
+    let lines = tergi::highlight::DRAW_LEX_BYTES / comment.len() + 1;
+    s.write(
+        "big.rs",
+        &format!("fn big() {{}}\n{}", comment.repeat(lines)),
+    );
+    let mut ui = Ui::open(&s);
+    let keyword = ui.app.theme.syntax.color(Kind::Keyword);
+    ui.wait_undrawn("the working directory", |a| a.workdir.is_some());
+    ui.draw();
+    assert_eq!(drawn_color(&ui, "fn big"), Some(ui.app.theme.fg));
+    ui.wait("syntax highlighting", |u| {
+        drawn_color(u, "fn big") == keyword
+    });
+}
+
 #[test]
 fn the_theme_menu_previews_themes() {
     let s = Scratch::new();

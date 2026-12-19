@@ -681,8 +681,10 @@ side-by-side view, where they are on two sides of the row.
 
 ## Syntax highlighting
 
-Highlighting a large file takes too long to do while drawing. So it runs
-in the background, in a worker that `Highlighter::new` returns.
+Highlighting a large file takes too long to do while drawing. So large
+files go to a worker in the background, which `Highlighter::new`
+returns. Small files are lexed while drawing, so that their code never
+shows plain for a frame.
 
 Each language has its own lexer, written with Logos and kept in
 `src/highlight/`, one file per language: `c.rs` for C and C++,
@@ -701,10 +703,18 @@ name unless the user turns off rainbow identifiers (see below). The theme maps k
 colors when the line is drawn, so switching themes doesn't need to lex
 anything again.
 
-The worker only highlights files that appear on screen.
-`request_visible_highlights` runs while drawing and asks for every file
-with a row on screen that hasn't been asked for yet. Each job carries the
-file's hunks and the full text of each side that we have.
+Only files that appear on screen are highlighted.
+`request_visible_highlights` runs while drawing, after the layout and
+before anything is drawn. It asks for every file with a row on screen
+that hasn't been asked for yet. Each job carries the file's hunks and
+the full text of each side that we have. Drawing does the jobs itself
+until it has lexed `DRAW_LEX_BYTES` (1 MiB) of text in that frame,
+which takes about 4 ms, and sends the rest to the worker. A file's
+colors are dropped whenever the pane gets new contents (see "Dropping
+stale results" below). If every job went to the worker, the code would
+show plain for a frame or two after each reload, after each commit
+loads and when a file scrolls into view, until the worker answered.
+Each file whose colors come from the worker still does.
 
 The highlighter always lexes the whole text of a side, never a hunk on
 its own. Then `highlight_job` picks out the lines the diff shows by
@@ -3555,6 +3565,11 @@ as the cells go by, and `draw_code` uses it too.
   that text. Another one gives the highlighter texts that differ from
   the ones git diffed, and checks that a line only gets colors where the
   text reads the same.
+- `tests/ui.rs` has `code_has_its_colors_in_the_first_frame_that_shows_it`,
+  which draws once after the working directory loads, after it reloads
+  and after a commit loads, and checks the colors in that frame.
+  `a_big_file_gets_its_colors_later` checks that a file too big to lex
+  while drawing gets its colors from the worker.
 
 ## Known gaps
 
@@ -3563,6 +3578,10 @@ as the cells go by, and `draw_code` uses it too.
   folds of a repository that moves to another folder are lost, as its
   hidden branches are.
 - A merge commit is diffed against its first parent only.
+- A file whose texts are too big to lex while drawing, such as a large
+  lock file, shows plain for a frame or two each time the pane gets new
+  contents, until the worker gives its colors. So does a file that
+  doesn't fit in what the files above it left of the 1 MiB.
 - Only C, C++, CMake, Groovy, HTML, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
   fish scripts, Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
   VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, XML, XML DTDs, Markdown and `.gitignore`

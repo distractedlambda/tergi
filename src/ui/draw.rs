@@ -23,7 +23,7 @@ use crate::git::log::CommitInfo;
 use crate::git::rebase::RepoState;
 use crate::git::refs::LabelKind;
 use crate::git::words::{Piece, inline_text};
-use crate::highlight::LineSpans;
+use crate::highlight::{DRAW_LEX_BYTES, LineSpans};
 use crate::theme::{SyntaxColors, Theme};
 use crate::ui::markdown;
 use crate::ui::prose::{Name, Prose, prose};
@@ -39,6 +39,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     app.size = (area.width, area.height);
     app.update_detail_wait();
     layout(app, area);
+    // Before drawing, so that files that just came on screen can get their
+    // colors in this frame.
+    request_visible_highlights(app);
 
     let mut hits: Hits = Vec::new();
     let mut cursor: Option<Position> = None;
@@ -152,7 +155,6 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     if let Some(p) = cursor {
         f.set_cursor_position(p);
     }
-    request_visible_highlights(app);
 }
 
 /// The rows at the top of the detail pane that say which commit is being
@@ -2814,8 +2816,9 @@ fn request_visible_highlights(app: &mut App) {
             files.push(f);
         }
     }
+    let mut budget = DRAW_LEX_BYTES;
     for (sec, file) in files {
-        app.request_highlight(sec, file);
+        app.request_highlight(sec, file, &mut budget);
     }
 }
 

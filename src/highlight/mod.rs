@@ -499,6 +499,30 @@ pub struct Job {
     pub new: Option<Arc<str>>,
 }
 
+impl Job {
+    /// How many bytes of text lexing the job reads.
+    pub fn size(&self) -> usize {
+        [&self.old, &self.new]
+            .into_iter()
+            .flatten()
+            .map(|t| t.len())
+            .sum()
+    }
+}
+
+/// How many bytes of text drawing may lex in one frame, for files that
+/// came on screen without their colors. Lexers read about 250 MB a
+/// second, so this takes about 4 ms. Files that don't fit go to the
+/// worker, and get their colors a frame or more later.
+pub const DRAW_LEX_BYTES: usize = 1 << 20;
+
+/// Highlight a job right away, on this thread. `None` means that no line
+/// can get colors, because we have the text of neither side, or the file
+/// isn't in a language we know.
+pub fn highlight(job: &Job) -> Option<FileHighlight> {
+    Some(highlight_job(lexer(job)?, job))
+}
+
 pub struct Highlighter {
     tx: UnboundedSender<Job>,
 }
@@ -530,16 +554,22 @@ async fn worker(
         if !files.is_current(job.key.generation) {
             continue;
         }
-        // Without the text of either side, no line gets colors.
-        if job.old.is_none() && job.new.is_none() {
-            continue;
-        }
-        let Some(lang) = language(&job) else {
+        let Some(lang) = lexer(&job) else {
             continue;
         };
         let done = done.clone();
         crate::util::blocking(move || done(job.key, highlight_job(lang, &job))).await;
     }
+}
+
+/// The language to lex a job's texts in, or `None` when no line can get
+/// colors.
+fn lexer(job: &Job) -> Option<Language> {
+    // Without the text of either side, no line gets colors.
+    if job.old.is_none() && job.new.is_none() {
+        return None;
+    }
+    language(job)
 }
 
 /// The language of a job's file, from its name, or else from a `#!`
