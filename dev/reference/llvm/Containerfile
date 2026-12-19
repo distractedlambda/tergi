@@ -13,7 +13,7 @@ FROM docker.io/library/debian:trixie-slim
 ARG LLVM_KEY_SHA256=8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg xz-utils g++ \
-    && curl -fsSL -o /tmp/llvm.key https://apt.llvm.org/llvm-snapshot.gpg.key \
+    && curl -fsSL --retry 5 -o /tmp/llvm.key https://apt.llvm.org/llvm-snapshot.gpg.key \
     && echo "$LLVM_KEY_SHA256  /tmp/llvm.key" | sha256sum -c \
     && gpg --dearmor -o /usr/share/keyrings/llvm.gpg /tmp/llvm.key \
     && rm /tmp/llvm.key \
@@ -26,9 +26,9 @@ RUN apt-get update \
 WORKDIR /src
 ARG LLVM_TAG=llvmorg-23.1.6
 RUN base=https://raw.githubusercontent.com/llvm/llvm-project/$LLVM_TAG/llvm \
-    && curl -fsSLO $base/lib/AsmParser/LLLexer.cpp \
-    && curl -fsSLO $base/include/llvm/AsmParser/LLLexer.h \
-    && curl -fsSLO $base/include/llvm/AsmParser/LLToken.h \
+    && curl -fsSLO --retry 5 $base/lib/AsmParser/LLLexer.cpp \
+    && curl -fsSLO --retry 5 $base/include/llvm/AsmParser/LLLexer.h \
+    && curl -fsSLO --retry 5 $base/include/llvm/AsmParser/LLToken.h \
     && printf '%s\n' \
         '32c91438e5623b75b50eda7c829917b9786670ce555b57229069e09482b275bc  LLLexer.cpp' \
         '468844ab49e973472aced99fc9f2567db32b64d4a96c46e89dc9b96049c4e02e  LLLexer.h' \
@@ -52,7 +52,7 @@ RUN mkdir -p inc/llvm/AsmParser \
 # so we keep just those files.
 ARG LLVM_SRC_SHA256=d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da
 RUN name=llvm-project-23.1.6.src \
-    && curl -fsSL -o /tmp/$name.tar.xz \
+    && curl -fsSL --retry 5 -o /tmp/$name.tar.xz \
         https://github.com/llvm/llvm-project/releases/download/$LLVM_TAG/$name.tar.xz \
     && echo "$LLVM_SRC_SHA256  /tmp/$name.tar.xz" | sha256sum -c \
     && tar -xJf /tmp/$name.tar.xz -C /tmp --wildcards "$name/llvm/test/*.ll" \

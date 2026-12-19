@@ -18,7 +18,7 @@ RUN set -eu; \
     mkdir /opt/corpus /opt/ghdl; \
     cd /opt/corpus; \
     get() { \
-        curl -fsSL -o /tmp/corpus.tar.gz "$2"; \
+        curl -fsSL --retry 5 -o /tmp/corpus.tar.gz "$2"; \
         echo "$1  /tmp/corpus.tar.gz" | sha256sum -c -; \
         tar xzf /tmp/corpus.tar.gz; \
         rm /tmp/corpus.tar.gz; \

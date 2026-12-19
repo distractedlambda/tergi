@@ -21,7 +21,7 @@ RUN set -eu; \
         *) echo "no Racket installer for $arch" >&2; exit 1 ;; \
     esac; \
     file=racket-minimal-$RACKET-$arch-linux-cs.tgz; \
-    curl -fsSL -o /tmp/racket.tgz "https://download.racket-lang.org/releases/$RACKET/installers/$file"; \
+    curl -fsSL --retry 5 -o /tmp/racket.tgz "https://download.racket-lang.org/releases/$RACKET/installers/$file"; \
     echo "$sum  /tmp/racket.tgz" | sha256sum -c -; \
     tar -xzf /tmp/racket.tgz -C /opt; \
     rm /tmp/racket.tgz
@@ -33,7 +33,7 @@ RUN raco pkg install --auto --scope installation syntax-color-lib
 # The Rhombus commit that the lexer was first checked against.
 ARG RHOMBUS=a11ee17e39d5c4509e587b194f4ea84ec9dca5c0
 RUN set -eu; \
-    curl -fsSL -o /tmp/rhombus.tgz "https://github.com/racket/rhombus/archive/$RHOMBUS.tar.gz"; \
+    curl -fsSL --retry 5 -o /tmp/rhombus.tgz "https://github.com/racket/rhombus/archive/$RHOMBUS.tar.gz"; \
     echo "b1905836e3161e51816d112143710513189b428d2b8627e04a4ee7a9c2163b3c  /tmp/rhombus.tgz" \
         | sha256sum -c -; \
     mkdir /opt/rhombus; \

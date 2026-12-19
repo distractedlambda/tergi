@@ -17,7 +17,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     while read -r sum repo tag; do \
         name=$(basename "$repo"); \
-        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        curl -fsSL --retry 5 -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
         echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
         mkdir "/opt/corpus/$name"; \
         tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 --wildcards '*.swift'; \

@@ -11,7 +11,7 @@ RUN apt-get update \
 
 ARG CMAKE_COMMIT=83b59ddfd7d84046fb027e8e63a020f3a69c45bb
 ARG CMAKE_SHA256=e538d5aa10db4d49537ea3eba4abee59d1fa4e8be0a39cc4685779c9b4f49103
-RUN curl -fsSL -o /opt/cmake-src.tar.gz \
+RUN curl -fsSL --retry 5 -o /opt/cmake-src.tar.gz \
         https://github.com/Kitware/CMake/archive/$CMAKE_COMMIT.tar.gz \
     && echo "$CMAKE_SHA256  /opt/cmake-src.tar.gz" | sha256sum -c -
 
@@ -32,7 +32,7 @@ RUN case "$(uname -m)" in \
         *) echo "no CMake release for $(uname -m)"; exit 1 ;; \
     esac \
     && name=cmake-3.31.6-linux-$(uname -m) \
-    && curl -fsSL -o /tmp/cmake.tar.gz \
+    && curl -fsSL --retry 5 -o /tmp/cmake.tar.gz \
         https://github.com/Kitware/CMake/releases/download/v3.31.6/$name.tar.gz \
     && echo "$sha  /tmp/cmake.tar.gz" | sha256sum -c - \
     && tar xzf /tmp/cmake.tar.gz -C /opt \

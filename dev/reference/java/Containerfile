@@ -12,7 +12,7 @@ RUN apt-get update \
 # of the 52,000 in the tarball. The rest are mostly tests of the
 # libraries, written in the same style as src.
 RUN set -eu; \
-    curl -fsSL -o /tmp/jdk.tar.gz \
+    curl -fsSL --retry 5 -o /tmp/jdk.tar.gz \
         https://github.com/openjdk/jdk/archive/refs/tags/jdk-27-ga.tar.gz; \
     echo "6dd74bba6a2e7b7314bec9f208169069374f865a19fb64891929ebfbfdff01c5  /tmp/jdk.tar.gz" \
         | sha256sum -c -; \

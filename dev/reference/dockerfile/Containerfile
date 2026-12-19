@@ -25,7 +25,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     while read -r repo commit sum; do \
         name=$(echo "$repo" | tr / -); \
-        curl -fsSL -o "/opt/corpus/$name.tar.gz" \
+        curl -fsSL --retry 5 -o "/opt/corpus/$name.tar.gz" \
             "https://github.com/$repo/archive/$commit.tar.gz"; \
         echo "$sum  /opt/corpus/$name.tar.gz" | sha256sum -c -; \
     done < /opt/corpus.txt

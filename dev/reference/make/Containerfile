@@ -11,7 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 ARG MAKE_SHA256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
-RUN curl -fsSL -o /opt/make.tar.gz https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz \
+RUN curl -fsSL --retry 5 -o /opt/make.tar.gz https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz \
     && echo "$MAKE_SHA256  /opt/make.tar.gz" | sha256sum -c -
 
 # Only the makefiles of each archive are kept, by the names that
@@ -20,7 +20,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     cd /opt/corpus; \
     get() { \
-        curl -fsSL -o /tmp/corpus.tar "$2"; \
+        curl -fsSL --retry 5 -o /tmp/corpus.tar "$2"; \
         echo "$1  /tmp/corpus.tar" | sha256sum -c -; \
         tar xf /tmp/corpus.tar; \
         rm /tmp/corpus.tar; \

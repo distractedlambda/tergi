@@ -20,7 +20,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 # processing instructions, from a later one.
 RUN set -eu; \
     get() { \
-        curl -fsSL -o /tmp/download "$2"; \
+        curl -fsSL --retry 5 -o /tmp/download "$2"; \
         echo "$1  /tmp/download" | sha256sum -c -; \
     }; \
     mkdir -p /opt/html5lib-tests; \

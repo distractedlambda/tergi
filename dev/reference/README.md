@@ -165,4 +165,8 @@ To add a check, make a directory with those three files and add its
 name to the list in the workflow. Download everything in the
 `Containerfile` rather than in `prepare`, so that podman caches it with
 the image. Pin the version of everything it downloads, so that a check
-only starts failing when tergi changes.
+only starts failing when tergi changes. Download with `curl --retry 5`.
+When a base image such as `debian:trixie-slim` changes, CI builds all
+the images again at once, and GitHub answers some of their downloads
+with error 429 (too many requests). curl only tries again when it's
+told to.

@@ -15,7 +15,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
 
 # The sum is of the archive that emacs-31.1.tar.xz.sig signs.
 RUN set -eu; \
-    curl -fsSL -o /tmp/emacs.tar.xz https://ftpmirror.gnu.org/gnu/emacs/emacs-31.1.tar.xz; \
+    curl -fsSL --retry 5 -o /tmp/emacs.tar.xz https://ftpmirror.gnu.org/gnu/emacs/emacs-31.1.tar.xz; \
     echo "1da5790d9580c81932b5bf700633114468da7b3412d69faa767daebf974f4586  /tmp/emacs.tar.xz" \
         | sha256sum -c -; \
     tar xf /tmp/emacs.tar.xz -C /tmp; \

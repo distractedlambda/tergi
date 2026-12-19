@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
-    curl -fsSL -o /tmp/kotlin.zip \
+    curl -fsSL --retry 5 -o /tmp/kotlin.zip \
         https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip; \
     echo "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd  /tmp/kotlin.zip" \
         | sha256sum -c -; \
@@ -26,7 +26,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     while read -r sum repo tag; do \
         name=$(basename "$repo"); \
-        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        curl -fsSL --retry 5 -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
         echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
         mkdir "/opt/corpus/$name"; \
         tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 \

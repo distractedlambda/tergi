@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
-    curl -fsSL -o /opt/coursier \
+    curl -fsSL --retry 5 -o /opt/coursier \
         https://github.com/coursier/coursier/releases/download/v2.1.27/coursier; \
     echo "3ca246c74dd46225cc9c1e708a06a50529aa0b554cd5bff93324bf5e6fe065a6  /opt/coursier" \
         | sha256sum -c -
@@ -21,7 +21,7 @@ COPY corpus.txt /tmp/corpus.txt
 RUN set -eu; \
     mkdir /opt/corpus; \
     while read -r sum repo tag name; do \
-        curl -fsSL -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
+        curl -fsSL --retry 5 -o /tmp/p.tar.gz "https://github.com/$repo/archive/refs/tags/$tag.tar.gz"; \
         echo "$sum  /tmp/p.tar.gz" | sha256sum -c -; \
         mkdir "/opt/corpus/$name"; \
         tar xzf /tmp/p.tar.gz -C "/opt/corpus/$name" --strip-components=1 --wildcards '*.scala'; \

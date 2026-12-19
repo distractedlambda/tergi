@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
-    curl -fsSL -o /opt/groovy.jar \
+    curl -fsSL --retry 5 -o /opt/groovy.jar \
         https://repo1.maven.org/maven2/org/apache/groovy/groovy/6.0.0/groovy-6.0.0.jar; \
     echo "6bcbec490ac1ade0dca6566dca9d02897cbb8fc31ee4008e950451aa83b1ac76  /opt/groovy.jar" \
         | sha256sum -c -
@@ -19,7 +19,7 @@ RUN set -eu; \
 # Gradle's build scripts and Jenkins pipelines.
 RUN set -eu; \
     get() { \
-        curl -fsSL -o /tmp/src.tar.gz "$2"; \
+        curl -fsSL --retry 5 -o /tmp/src.tar.gz "$2"; \
         echo "$3  /tmp/src.tar.gz" | sha256sum -c -; \
         mkdir -p /tmp/src "/opt/corpus/$1"; \
         tar xzf /tmp/src.tar.gz -C /tmp/src --strip-components=1; \

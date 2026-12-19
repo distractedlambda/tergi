@@ -13,7 +13,7 @@ RUN apt-get update \
 # completions and tests. This comes before the program, so that changing
 # the program doesn't download them again.
 RUN set -eu; \
-    curl -fsSL -o /tmp/fish.tar.xz https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3.tar.xz; \
+    curl -fsSL --retry 5 -o /tmp/fish.tar.xz https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3.tar.xz; \
     echo "20998a25f73217ddcc19f499055fd587e9912d1ad6e7109120fbcf2871f0b98c  /tmp/fish.tar.xz" \
         | sha256sum -c -; \
     mkdir /opt/fish /opt/corpus; \

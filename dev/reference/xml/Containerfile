@@ -14,7 +14,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
-    curl -fsSL -o /tmp/expat.tar.xz \
+    curl -fsSL --retry 5 -o /tmp/expat.tar.xz \
         https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz; \
     echo "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f  /tmp/expat.tar.xz" \
         | sha256sum -c -; \
@@ -27,7 +27,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     cd /opt/corpus; \
     get() { \
-        curl -fsSL -o "/tmp/corpus.$3" "$2"; \
+        curl -fsSL --retry 5 -o "/tmp/corpus.$3" "$2"; \
         echo "$1  /tmp/corpus.$3" | sha256sum -c -; \
         if [ "$3" = zip ]; then \
             mkdir "$4"; \

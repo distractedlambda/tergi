@@ -13,7 +13,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
 # The sum comes from https://www.lua.org/ftp/. The plain interpreter runs
 # gen.lua.
 RUN set -eu; \
-    curl -fsSL -o /tmp/lua.tar.gz https://www.lua.org/ftp/lua-5.5.1.tar.gz; \
+    curl -fsSL --retry 5 -o /tmp/lua.tar.gz https://www.lua.org/ftp/lua-5.5.1.tar.gz; \
     echo "1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce  /tmp/lua.tar.gz" \
         | sha256sum -c -; \
     mkdir /opt/lua; \
@@ -28,7 +28,7 @@ RUN set -eu; \
     mkdir /opt/corpus; \
     cd /opt/corpus; \
     get() { \
-        curl -fsSL -o /tmp/corpus.tar.gz "$2"; \
+        curl -fsSL --retry 5 -o /tmp/corpus.tar.gz "$2"; \
         echo "$1  /tmp/corpus.tar.gz" | sha256sum -c -; \
         tar xzf /tmp/corpus.tar.gz; \
         rm /tmp/corpus.tar.gz; \
