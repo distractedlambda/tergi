@@ -402,6 +402,34 @@ The other end of a line selection, `Detail::anchor`, is a row index too.
 the selection is dropped, because keeping the index would select other
 lines than the ones the user picked.
 
+### The header at the top
+
+When the pane is scrolled into a file, past its header, the header
+stays on the top row, so the lines below it still say which file they
+are from. `Detail::sticky_header` finds it: the header of the file that
+the top row belongs to, unless that row is the header itself. A pane
+one row tall has no room for anything below the header, so it shows
+the row that is there instead.
+
+`draw_doc` draws the header in place of the top row, as the header's
+row in every way. It records the hit for the header's row, and lights
+it up when the cursor is on the header. The row it covers gets no hit.
+So a click on it does what a click on the header does: it selects the
+file and folds it. Shift and the wheel over it scroll the file
+sideways, as they do over any of the file's rows.
+
+The covered row can't show the cursor. When the cursor would end up
+there, `ensure_doc_visible` scrolls one row further up. The header then
+covers the row above the cursor, which is the header itself or another
+row of the file. A drag that selects lines treats the header as the
+pane's top edge. With the mouse on it, the pane scrolls up, as it does
+above the pane, and the cursor stays on the row below it.
+
+Folding a file from one of its lines, or with a click on the header at
+the top, leaves its header above the rows on screen. `toggle_fold` then
+scrolls to the header, so it stays at the top, with the next file under
+it.
+
 ### Levels
 
 The keyboard moves through the pane at one of three levels, which
@@ -3057,6 +3085,11 @@ as the cells go by, and `draw_code` uses it too.
   `a_large_commit_remembers_the_files_unfolded_in_it`. `src/state.rs`
   checks that the store keeps folds apart by repository, section and
   commit.
+- `tests/ui.rs` has
+  `file_headers_stay_at_the_top_while_their_files_scroll`,
+  `clicking_the_header_at_the_top_folds_its_file_there` and
+  `the_header_at_the_top_never_hides_the_cursor`, which also drags a
+  line selection up into the header.
 - `src/git/context.rs` has examples of hunks that grow, shrink and
   join, and a property test that views from random choices keep git's
   hunks whole and in order, show every change, still turn the old text

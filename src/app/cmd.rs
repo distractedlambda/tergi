@@ -3593,6 +3593,13 @@ impl App {
         }
         self.detail.anchor = None;
         self.rebuild_doc();
+        // A file folded from inside, or from its header at the top of the
+        // pane, has its header above the rows on screen. Put the header
+        // at the top.
+        let d = &mut self.detail;
+        if matches!(d.rows.get(d.cursor), Some(Row::File { .. })) && d.cursor < d.scroll {
+            d.scroll = d.cursor;
+        }
     }
 
     fn fold_all(&mut self) {

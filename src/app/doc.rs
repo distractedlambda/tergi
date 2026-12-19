@@ -1220,6 +1220,25 @@ impl Detail {
         (0..self.cursor).rev().find(|&i| self.rows[i] == want)
     }
 
+    /// The file header that the pane draws on its top row in a pane that is
+    /// `height` rows tall, in place of the row scrolled there. When the
+    /// pane is scrolled into a file, past its header, the header stays at
+    /// the top, so it still says which file the lines below it are from.
+    /// It needs a row below it to show any of the file.
+    pub fn sticky_header(&self, height: u16) -> Option<usize> {
+        if height < 2 {
+            return None;
+        }
+        let top = self.rows.get(self.scroll)?;
+        if matches!(top, Row::File { .. }) {
+            return None;
+        }
+        let (sec, file) = top.file()?;
+        self.rows[..self.scroll]
+            .iter()
+            .rposition(|r| *r == Row::File { sec, file })
+    }
+
     /// Move the cursor to the next or previous row matching `pred`.
     pub fn jump(&mut self, forward: bool, pred: impl Fn(&Row) -> bool) {
         let n = self.rows.len();

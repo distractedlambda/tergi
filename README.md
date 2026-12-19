@@ -157,6 +157,10 @@ hides its context lines. This only changes what you see. When two
 hunks meet, they become one, and staging it stages both. The edges stay
 where you put them when the working directory reloads.
 
+While you scroll through a file in the detail pane, its header stays at
+the top, so you can still see which file the lines are from. Click it
+to fold the file.
+
 tergi remembers which files you folded, even after you quit. Each
 commit has its own folds. In the working directory, staged and unstaged
 changes have separate folds. When you stage a whole file, its staged

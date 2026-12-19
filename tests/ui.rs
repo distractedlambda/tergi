@@ -4036,6 +4036,177 @@ fn palette_commands_change_and_save_settings() {
     assert_eq!(ui.app.message.text_width, None);
 }
 
+/// Three files of 80 lines each, added in the newest commit, which is
+/// selected with the detail pane focused. None of them fits in the pane.
+fn three_long_files() -> (Scratch, Ui) {
+    let s = Scratch::new();
+    s.write("other.txt", "x\n");
+    s.commit_all("init");
+    let lines = |name: &str| {
+        (1..=80)
+            .map(|i| format!("{name} line {i}\n"))
+            .collect::<String>()
+    };
+    for name in ["a", "b", "c"] {
+        s.write(&format!("{name}.txt"), &lines(name));
+    }
+    s.commit_all("add three files");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    ui.wait("the commit's lines", |u| {
+        u.app
+            .detail
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Line { .. }))
+            .count()
+            == 240
+    });
+    ui.key(KeyCode::Char('3'));
+    (s, ui)
+}
+
+/// The text on row `n` of the detail pane's rows.
+fn doc_line(ui: &Ui, n: u16) -> String {
+    let a = ui.app.areas.doc;
+    let buf = ui.term.backend().buffer();
+    (a.x..a.right())
+        .map(|x| buf[(x, a.y + n)].symbol())
+        .collect()
+}
+
+/// Wheel the detail pane until row `row` is at its top.
+fn scroll_doc_to(ui: &mut Ui, row: usize) {
+    let a = ui.app.areas.doc;
+    while ui.app.detail.scroll != row {
+        let kind = if ui.app.detail.scroll < row {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        };
+        ui.mouse(kind, a.x + 1, a.y + 1);
+    }
+}
+
+#[test]
+fn file_headers_stay_at_the_top_while_their_files_scroll() {
+    let (_s, mut ui) = three_long_files();
+    let a = ui.app.areas.doc;
+    let (ra, rb) = (file_row(&ui, "a.txt"), file_row(&ui, "b.txt"));
+    let top = Rect::new(a.x, a.y, a.width, 1);
+    let header_at = |ui: &Ui, row: usize| {
+        ui.app
+            .hits
+            .iter()
+            .filter(|(_, t)| *t == Target::DocRow(row))
+            .map(|(r, _)| *r)
+            .collect::<Vec<_>>()
+    };
+
+    // At its own row, the header is drawn once.
+    scroll_doc_to(&mut ui, ra);
+    assert_eq!(header_at(&ui, ra), [top]);
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+
+    // Past it, the header covers the hunk header, and the lines go on
+    // below it.
+    scroll_doc_to(&mut ui, ra + 1);
+    assert_eq!(header_at(&ui, ra), [top]);
+    assert!(
+        !ui.app
+            .hits
+            .iter()
+            .any(|(_, t)| *t == Target::DocRow(ra + 1))
+    );
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("a line 1 "), "{}", ui.screen());
+    scroll_doc_to(&mut ui, ra + 41);
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("a line 41"), "{}", ui.screen());
+
+    // It stays until the next file's header takes its place.
+    scroll_doc_to(&mut ui, rb - 1);
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("b.txt"), "{}", ui.screen());
+    scroll_doc_to(&mut ui, rb + 2);
+    assert!(header_at(&ui, ra).is_empty());
+    assert_eq!(header_at(&ui, rb), [top]);
+    assert!(doc_line(&ui, 0).contains("b.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("b line 2"), "{}", ui.screen());
+
+    // Going back up, it's the first file's again.
+    scroll_doc_to(&mut ui, ra + 10);
+    assert_eq!(header_at(&ui, ra), [top]);
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+}
+
+#[test]
+fn clicking_the_header_at_the_top_folds_its_file_there() {
+    let (_s, mut ui) = three_long_files();
+    let a = ui.app.areas.doc;
+    let ra = file_row(&ui, "a.txt");
+    scroll_doc_to(&mut ui, ra + 20);
+    ui.click(MouseButton::Left, Rect::new(a.x + 10, a.y, 1, 1));
+    assert!(folded(&ui, Section::Commit, "a.txt"));
+    assert_eq!(cursor_row(&ui), ui.app.detail.rows[ra]);
+    // The header stays where it was, with the next file under it.
+    assert_eq!(ui.app.detail.scroll, ra);
+    assert!(doc_line(&ui, 0).contains("a.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("b.txt"), "{}", ui.screen());
+
+    // So does a fold from a line deep in the file.
+    let rb = file_row(&ui, "b.txt");
+    ui.app.detail_move_to(rb + 50, false);
+    ui.draw();
+    assert!(ui.app.detail.scroll > rb + 1);
+    ui.key(KeyCode::Char(' '));
+    assert!(folded(&ui, Section::Commit, "b.txt"));
+    assert_eq!(ui.app.detail.cursor, rb);
+    assert_eq!(ui.app.detail.scroll, rb);
+    assert!(doc_line(&ui, 0).contains("b.txt"), "{}", ui.screen());
+    assert!(doc_line(&ui, 1).contains("c.txt"), "{}", ui.screen());
+}
+
+#[test]
+fn the_header_at_the_top_never_hides_the_cursor() {
+    let (_s, mut ui) = three_long_files();
+    let ra = file_row(&ui, "a.txt");
+    let shown = |ui: &Ui| {
+        let c = ui.app.detail.cursor;
+        ui.app.hits.iter().any(|(_, t)| *t == Target::DocRow(c))
+    };
+    // Down the lines of the first file and back up.
+    ui.app.detail_move_to(ra + 2, false);
+    ui.draw();
+    for key in [KeyCode::Char('j'), KeyCode::Char('k')] {
+        for _ in 0..70 {
+            ui.key(key);
+            assert!(
+                shown(&ui),
+                "row {} is hidden after {key:?}\n{}",
+                ui.app.detail.cursor,
+                ui.screen()
+            );
+        }
+    }
+    // Back on the first line, the hunk header is under the file header.
+    assert_eq!(ui.app.detail.cursor, ra + 2);
+    assert_eq!(ui.app.detail.scroll, ra + 1);
+
+    // A drag that selects lines scrolls up at the header, as it does
+    // above the pane, and doesn't put the cursor under the header.
+    scroll_doc_to(&mut ui, ra + 30);
+    let a = ui.app.areas.doc;
+    ui.mouse(MouseEventKind::Down(MouseButton::Left), a.x + 10, a.y + 5);
+    assert_eq!(ui.app.detail.cursor, ra + 35);
+    ui.mouse(MouseEventKind::Drag(MouseButton::Left), a.x + 10, a.y);
+    assert_eq!(ui.app.detail.scroll, ra + 29);
+    assert_eq!(ui.app.detail.cursor, ra + 30);
+    assert!(shown(&ui), "{}", ui.screen());
+    ui.mouse(MouseEventKind::Up(MouseButton::Left), a.x + 10, a.y);
+}
+
 /// Two files with two hunks each, changed in the newest commit, which is
 /// selected with the detail pane focused.
 fn two_files_two_hunks() -> (Scratch, Ui) {

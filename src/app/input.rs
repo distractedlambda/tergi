@@ -499,6 +499,15 @@ impl App {
         } else if last >= self.detail.scroll + h {
             self.detail.scroll = last + 1 - h;
         }
+        // A row of a file at the top is under the file's header, so show
+        // the row above it too. That's the header, or another row of the
+        // file, which the header covers.
+        if self.detail.scroll == c
+            && c > 0
+            && self.detail.sticky_header(self.areas.doc.height).is_some()
+        {
+            self.detail.scroll = c - 1;
+        }
         self.detail.scroll = self.detail.scroll.max(self.doc_top());
     }
 
@@ -1229,14 +1238,17 @@ impl App {
                 if a.height == 0 {
                     return;
                 }
-                // Dragging past the edge scrolls.
-                if y < a.y {
+                // Dragging past the edge scrolls. A file's header at the
+                // top covers the row under it, so the edge is below it then.
+                let top =
+                    |app: &Self| a.y + u16::from(app.detail.sticky_header(a.height).is_some());
+                if y < top(self) {
                     self.detail.scroll = self.detail.scroll.saturating_sub(1).max(self.doc_top());
                 } else if y >= a.y + a.height {
                     self.detail.scroll =
                         (self.detail.scroll + 1).min(self.detail.rows.len().saturating_sub(1));
                 }
-                let rel = usize::from(y.clamp(a.y, a.y + a.height - 1) - a.y);
+                let rel = usize::from(y.clamp(top(self), a.y + a.height - 1) - a.y);
                 let row = (self.detail.scroll + rel).min(self.detail.rows.len().saturating_sub(1));
                 self.detail.cursor = row;
             }

@@ -1173,14 +1173,18 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
     let focused = app.focus == Focus::Detail;
     let sel = det.selection();
     let g = det.gutter as u16;
-    for (i, row) in det
-        .rows
-        .iter()
-        .enumerate()
-        .skip(det.scroll)
-        .take(usize::from(a.height))
-    {
-        let y = a.y + (i - det.scroll) as u16;
+    let sticky = det.sticky_header(a.height);
+    let shown = det.scroll..det.rows.len().min(det.scroll + usize::from(a.height));
+    for (n, i) in shown.enumerate() {
+        // The header of the file at the top covers the first row of it
+        // that is on screen. It's the header's row in every way, so it
+        // can be clicked, and it shows the cursor.
+        let i = match sticky {
+            Some(header) if n == 0 => header,
+            _ => i,
+        };
+        let row = &det.rows[i];
+        let y = a.y + n as u16;
         let rr = Rect::new(a.x, y, a.width, 1);
         hits.push((rr, Target::DocRow(i)));
         // On a commit's message, the whole message is selected.
