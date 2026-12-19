@@ -169,4 +169,7 @@ only starts failing when tergi changes. Download with `curl --retry 5`.
 When a base image such as `debian:trixie-slim` changes, CI builds all
 the images again at once, and GitHub answers some of their downloads
 with error 429 (too many requests). curl only tries again when it's
-told to.
+told to. Download GNU's releases from `ftp.gnu.org`, not
+`ftpmirror.gnu.org`, which sends each request to a mirror near it. In
+CI, one of those mirrors failed curl's certificate check, which trying
+again doesn't help with.
