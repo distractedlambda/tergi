@@ -169,17 +169,24 @@ partial patch in `git/patch.rs` and feeds it to `git apply`. Syntax
 highlighting (`highlight/`) lexes the files that come on screen while
 drawing, so the frame already has their colors, up to a budget per
 frame. Larger files go to a background worker, whose results are
-matched to the current document by generation. Each language has its own lexer,
-written with Logos. Colors come from lexing alone. Identifiers that
-get no other color are colored by their names. The highlighter always
-lexes the full text of each side of a diff, never a hunk on its own,
-so a lexer may look ahead across lines.
+matched to the current document by generation. Each language has its
+own lexer, written with Logos. Colors come from lexing alone.
+Identifiers that get no other color are colored by their names. The
+highlighter always lexes the full text of each side of a diff, never a
+hunk on its own, so a lexer may look ahead across lines.
 
 `ui/draw.rs` draws in two phases. First it computes the layout and stores
-it in `App::areas`. Then it draws and records clickable regions in
+it in `App::areas`. Between the phases, it gets the colors of the files
+that came on screen. Then it draws and records clickable regions in
 `App::hits` as `input::Target`s. Mouse handling in `app/input.rs` looks up
 clicks in that hit list, so anything clickable must be registered while
 drawing.
+
+When the detail pane is scrolled into a file, its top row shows the
+file's header (`Detail::sticky_header`) in place of the row at
+`Detail::scroll`. Code that turns a screen row into a row of the
+document without the hit list, or that scrolls a row into view, has to
+allow for it, as `ensure_doc_visible` and dragging do.
 
 Text is measured and drawn one grapheme at a time through `ui/text.rs`.
 Use its `width`, `truncate`, `put` and `draw` rather than `len()`,
@@ -203,8 +210,9 @@ in detail. Read it before changing the watcher.
 - `tests/ui.rs` drives the whole `App` against a ratatui `TestBackend`
   with the `Ui` helper from `tests/common/ui.rs`. It sends real key and
   mouse events, and finds click targets through `App::hits`. The
-  helper's `wait` handles events until a condition holds, with a
-  timeout.
+  helper's `wait` handles events and draws until a condition holds,
+  with a timeout. `wait_undrawn` doesn't draw, so the next `draw` is
+  the first frame to show what the events changed.
 - `tests/ui_props.rs` runs random sessions in the UI: keys, clicks,
   drags, resizes, palette commands, file edits and git commands behind
   the app's back. It has no model. It checks that nothing panics and
