@@ -89,6 +89,53 @@ fn searches_the_document() {
 }
 
 #[test]
+fn follows_links_and_goes_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = dir.path().join("first.md");
+    std::fs::create_dir(dir.path().join("docs")).expect("mkdir");
+    std::fs::write(&first, "# First\n\nSee [the guide](docs/guide.md#usage).\n").expect("write");
+    let filler = "Filler.\n\n".repeat(40);
+    std::fs::write(
+        dir.path().join("docs/guide.md"),
+        format!("# Guide\n\n{filler}## Usage\n\nHow to use it.\n"),
+    )
+    .expect("write");
+    let mut t = terdown(dir.path(), "first.md", Some(TOKEN));
+    t.wait_for("the document", |out| has(out, "First"), || {});
+    // Tab goes to the link, and Enter opens the guide at its heading.
+    let start = t.output().len();
+    t.type_bytes(b"\t\r");
+    // The screen only gets what changed, so this looks for single words.
+    t.wait_for("the guide", |out| has(&out[start..], "Usage"), || {});
+    // The terminal learns to open the guide now.
+    let reported = |out: &[u8], file: &[u8]| {
+        let argv = base64(file);
+        out.find(b"\x1b]7577;")
+            .is_some_and(|_| out.find(argv.as_bytes()).is_some())
+    };
+    let guide = dir
+        .path()
+        .canonicalize()
+        .expect("canonicalize")
+        .join("docs/guide.md");
+    assert!(reported(
+        &t.output()[start..],
+        guide.as_os_str().as_encoded_bytes()
+    ));
+
+    // Backspace, as terminals send it, comes back to the first file,
+    // which is watched again.
+    let start = t.output().len();
+    t.type_bytes(b"\x7f");
+    t.wait_for("the first file", |out| has(&out[start..], "First"), || {});
+    std::fs::write(&first, "# First\n\nNow it says something else.\n").expect("write");
+    t.wait_for("the new text", |out| has(out, "else."), || {});
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
+}
+
+#[test]
 fn reports_the_file_by_its_full_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("doc.md"), "Text.\n").expect("write");

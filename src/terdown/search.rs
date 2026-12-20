@@ -86,34 +86,52 @@ impl Search {
     }
 
     /// The match to go to next, up the document if `back`, and whether
-    /// the search went past an end and on from the other. It goes on
-    /// from the current match if that starts on one of the lines on
-    /// screen, `rows`. Otherwise it starts from the screen: down from its
-    /// top line, or up from its bottom one, so a match on screen comes
-    /// first.
+    /// the search went past an end and on from the other (`next`).
     pub fn next(&self, back: bool, rows: Range<usize>) -> Option<(usize, bool)> {
-        let n = self.matches.len();
-        if n == 0 {
-            return None;
-        }
-        let at = self
-            .current
-            .filter(|&i| rows.contains(&self.matches[i].start.line));
-        Some(match (at, back) {
-            (Some(i), false) if i + 1 < n => (i + 1, false),
-            (Some(i), true) if i > 0 => (i - 1, false),
-            (Some(_), false) => (0, true),
-            (Some(_), true) => (n - 1, true),
-            (None, false) => {
-                let i = self.matches.partition_point(|m| m.start.line < rows.start);
-                if i < n { (i, false) } else { (0, true) }
-            }
-            (None, true) => {
-                let i = self.matches.partition_point(|m| m.start.line < rows.end);
-                if i > 0 { (i - 1, false) } else { (n - 1, true) }
-            }
-        })
+        next(
+            self.matches.len(),
+            |i| self.matches[i].start.line,
+            self.current,
+            back,
+            rows,
+        )
     }
+}
+
+/// Which of `n` things in order, each starting on the line that `line`
+/// gives, to go to next, up the document if `back`, and whether that went
+/// past an end and on from the other. It goes on from the `current` one
+/// if that starts on one of the lines on screen, `rows`. Otherwise it
+/// starts from the screen: down from its top line, or up from its bottom
+/// one, so one on screen comes first. Search goes through its matches
+/// this way, and Tab through the links.
+pub fn next(
+    n: usize,
+    line: impl Fn(usize) -> usize,
+    current: Option<usize>,
+    back: bool,
+    rows: Range<usize>,
+) -> Option<(usize, bool)> {
+    if n == 0 {
+        return None;
+    }
+    let at = current.filter(|&i| i < n && rows.contains(&line(i)));
+    // The first one on line `l` or below it.
+    let first_from = |l: usize| (0..n).position(|i| line(i) >= l).unwrap_or(n);
+    Some(match (at, back) {
+        (Some(i), false) if i + 1 < n => (i + 1, false),
+        (Some(i), true) if i > 0 => (i - 1, false),
+        (Some(_), false) => (0, true),
+        (Some(_), true) => (n - 1, true),
+        (None, false) => {
+            let i = first_from(rows.start);
+            if i < n { (i, false) } else { (0, true) }
+        }
+        (None, true) => {
+            let i = first_from(rows.end);
+            if i > 0 { (i - 1, false) } else { (n - 1, true) }
+        }
+    })
 }
 
 /// Whether a search for `query` ignores case, which it does unless the

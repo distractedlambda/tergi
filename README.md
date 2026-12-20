@@ -632,8 +632,11 @@ and GitHub's alerts, such as `> [!NOTE]`, get a label and a color.
 | `0` | Scroll all the way back to the left |
 | `/` / `?` | Search down or up |
 | `n` / `N` | Go to the next match, or the one before |
+| Tab / Shift+Tab | Go to the next link, or the one before |
+| Enter | Follow the link that Tab went to |
+| Backspace, Ctrl+O | Go back to where you followed a link from |
 | `r` | Read the file again |
-| Esc | Clear the search, or quit if there's none |
+| Esc | Clear the search and the link, or quit if there's none |
 | `q` | Quit |
 
 A search looks through the text as it's drawn, so it finds a link's
@@ -645,6 +648,13 @@ them. Enter keeps the search, Esc goes back to where you were, and
 Enter with nothing typed searches for the last thing again. `n` goes
 on from the match it's at, or from the top of the screen if you've
 scrolled away from it.
+
+Links to other Markdown files open in terdown, and Backspace comes back.
+They work as they do on GitHub: a path starts from the document's
+folder, or from the top of the repository if it starts with `/`, a
+folder opens its README, and the part after `#` goes to the heading
+with that anchor. `terdown --anchor usage README.md` starts at a
+heading too.
 
 terdown leaves the mouse to the terminal, so you can select text in it
 to copy. The wheel scrolls in most terminals, which send arrow keys for

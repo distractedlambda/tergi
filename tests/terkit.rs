@@ -106,7 +106,7 @@ fn tools_run_by_argument_and_by_name() {
     std::os::unix::fs::symlink(exe(), &link).expect("symlink");
     let out = run(&link, &["--help"]);
     assert!(
-        stdout(&out).contains("Usage: terdown [FILE]"),
+        stdout(&out).contains("Usage: terdown [OPTIONS] [FILE]"),
         "{}",
         stdout(&out)
     );

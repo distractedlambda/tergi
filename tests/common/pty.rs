@@ -122,8 +122,11 @@ impl Terminal {
             None => cmd.env_remove(resume::TOKEN),
         };
         // tergi treats some terminals differently, and it shouldn't take
-        // the one that runs the tests for one of those.
-        cmd.env_remove("TERM_PROGRAM");
+        // the one that runs the tests for one of those. In Rex, terdown
+        // would open panes in it.
+        for var in ["TERM_PROGRAM", "REX_BLOCK", "REX_BIN_DIR", "REX_SERVER"] {
+            cmd.env_remove(var);
+        }
         setup(&mut cmd, &home.path().join("config"));
         let child = cmd.spawn().expect("start tergi");
         // Let go of our copies of the pseudo-terminal, so that reading the

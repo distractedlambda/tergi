@@ -7,9 +7,9 @@ it changes, so it can show a document beside the editor that changes
 it.
 
 The code is in `src/terdown/`: the state and the keys in `mod.rs`
-(`Viewer`), drawing in `draw.rs`, searching in `search.rs`, and the
-command line and the main loop in `run.rs`. The document is drawn by
-`ui::markdown::document`.
+(`Viewer`), drawing in `draw.rs`, searching in `search.rs`, where links
+go in `link.rs`, and the command line and the main loop in `run.rs`.
+The document is drawn by `ui::markdown::document`.
 
 ## Drawing the document
 
@@ -112,6 +112,57 @@ every palette, and its text keeps the contrast it had. A yellow strong
 enough to stand out would be too light under light text in a dark
 palette and too dark under dark text in a light one.
 
+## Following links
+
+Tab goes to the next link and Shift+Tab to the one before, the way `n`
+goes through matches (`search::next`): from the link it's at if that
+starts on screen, and otherwise from the screen. The link is drawn in
+reverse, as the current match is, and the bar shows where it goes, as a
+browser does. Enter follows it while it's on screen, and otherwise
+still scrolls down a line. Esc lets go of it along with the search.
+
+`link::target` reads where a link goes the way GitHub reads links in a
+repository:
+
+- A path is relative to the document's folder. Its `.` and `..` parts
+  are taken out the way a browser does it, without looking at the files
+  (`link::normalize`), and `%` with two hex digits stands for a byte.
+  A query, after `?`, is no part of the file.
+- The part after `#` names a heading by its anchor
+  (`Rendered::anchors`). With no path before it, the heading is in the
+  same document. An empty anchor, or `top` when no heading has it, is
+  the top.
+- A `file:` address names a file on this machine. Anything else with a
+  scheme, such as `https:`, is an address for something else to open.
+
+The viewer goes to a heading in its own document by itself. It looks
+for the anchor as written and then in lowercase, since GitHub's anchors
+are lowercase but people don't always write them that way. A link to
+another file is for the main loop to open, since that means reading
+it: `Viewer::follow` leaves a `Request`, which `run` picks up after the
+event. `link::locate` finds the file. A folder opens its README, as
+GitHub shows one under a folder's files, and a path that starts with
+`/` and isn't there is looked for from the top of the git repository
+the document is in, which is what it means on GitHub. terdown shows
+Markdown files, by their extensions, and files without one, such as
+`LICENSE`, which are most likely text. For any other link, or one whose
+file can't be read, the bar says why it didn't open.
+
+The document that a link leaves goes on a stack, with where the view
+was in it, kept as `anchor` keeps the top line across widths, and the
+link Tab was at. Backspace or Ctrl+O goes back to it. A link to a
+heading in the same document counts too, so a table of contents can be
+gone back to. Going back to another file reads it again, in case it
+changed while nothing watched it. There is no stack to go forward
+again. A search stays on in the next document, as in less.
+
+When the viewer shows another file, the main loop (`Shown` in `run.rs`)
+watches that one instead, and reports the command that opens it to the
+terminal. A change to the file before can still come in after that,
+from a read that the old watcher had started, so each change carries
+the number of the watch it came from, and those of an older watch are
+dropped. `--anchor` starts terdown at a heading.
+
 ## Reading the file
 
 `run` reads the file before it sets up the terminal, so a missing file
@@ -155,27 +206,34 @@ program status, since it is never busy.
 ## Tests
 
 - The unit tests in `src/ui/markdown.rs` check each difference of the
-  document flavor, the blocks of the lines, and the headings, and
-  `any_text_draws` runs documents too.
+  document flavor, the blocks of the lines, the headings and their
+  anchors, and where links are drawn, and `any_text_draws` runs
+  documents too.
 - The unit tests in `src/terdown/mod.rs` check scrolling and its
   limits, the jumps between headings, sideways scrolling, wrapping to
   the text width, and keeping the place across new widths, settings
   and text. They also type searches: following the first match,
   cancelling, `n` and `N` in both directions, and the current match
-  across a new width. `src/terdown/draw.rs` checks a drawn frame, its
-  bar, and a search's marks and prompt.
+  across a new width. They go through links with Tab, follow them to
+  headings and to other files, and go back. `src/terdown/draw.rs`
+  checks a drawn frame, its bar, a search's marks and prompt, and the
+  link Tab went to.
+- The unit tests in `src/terdown/link.rs` check where links go, and
+  the files they open.
 - The unit tests in `src/terdown/search.rs` check matches across
   wraps, case, what's left out, wide letters, and where `n` goes from.
   A property test checks that the width doesn't change the matches.
 - `tests/terdown.rs` runs the executable on a pseudo-terminal: it
   draws the file, leaves the mouse to the terminal and puts mode 1007
-  back, shows the file again after it's replaced, searches it, and
-  reports the file by its full path. Into a pipe, it prints plain
+  back, shows the file again after it's replaced, searches it, follows
+  a link to another file and back, watching and reporting each one,
+  and reports the file by its full path. Into a pipe, it prints plain
   text.
 
 ## Known gaps
 
-- There is no way to follow a link.
+- Links open Markdown files and headings, and nothing else. There is
+  no stack to go forward again after going back.
 - Search takes plain text, not regular expressions, and keeps no
   history of what was searched for.
 - Images show their text and address, and HTML other than comments

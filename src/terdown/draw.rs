@@ -1,6 +1,9 @@
 //! Drawing terdown: the document, and a bar under it.
 
+use std::ops::Range;
+
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
@@ -31,28 +34,52 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
     // Mark what the search found, keeping the colors of the text. The
     // match the search is at is drawn in reverse, as less draws them all,
     // which stands out from the others and keeps the text as readable
-    // as it was.
+    // as it was. So is the link that Tab went to.
     let shown = v.scroll..v.scroll + usize::from(rows);
+    let view = Rect::new(x, area.y, cols, rows);
+    let reversed = Style::default().add_modifier(Modifier::REVERSED);
     for (line, range, current) in v.marks(shown) {
-        let from = range.start.max(v.hscroll) - v.hscroll;
-        let to = range
-            .end
-            .min(v.hscroll + usize::from(cols))
-            .saturating_sub(v.hscroll);
-        if from >= to {
-            continue;
-        }
         let style = if current {
-            Style::default().add_modifier(Modifier::REVERSED)
+            reversed
         } else {
             Style::default().bg(t.find)
         };
-        // These are on screen, so they fit.
-        let y = area.y + (line - v.scroll) as u16;
-        buf.set_style(Rect::new(x + from as u16, y, (to - from) as u16, 1), style);
+        paint(buf, view, v, line, range, style);
+    }
+    if let Some(l) = v.link.and_then(|i| v.links().get(i)) {
+        for (line, range) in &l.spans {
+            paint(buf, view, v, *line, range.clone(), reversed);
+        }
     }
     if area.height > 0 {
         bar(v, f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+    }
+}
+
+/// Give the columns `range` of document line `line` a style, where
+/// they're on screen in `view`, which shows the document from
+/// `Viewer::scroll` and `Viewer::hscroll`.
+fn paint(buf: &mut Buffer, view: Rect, v: &Viewer, line: usize, range: Range<usize>, style: Style) {
+    let Some(y) = line
+        .checked_sub(v.scroll)
+        .filter(|&y| y < usize::from(view.height))
+    else {
+        return;
+    };
+    let from = range.start.max(v.hscroll) - v.hscroll;
+    let to = range
+        .end
+        .min(v.hscroll + usize::from(view.width))
+        .saturating_sub(v.hscroll);
+    if from < to {
+        // These are on screen, so they fit.
+        let r = Rect::new(
+            view.x + from as u16,
+            view.y + y as u16,
+            (to - from) as u16,
+            1,
+        );
+        buf.set_style(r, style);
     }
 }
 
@@ -84,10 +111,12 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
         f.set_cursor_position(cursor);
         return;
     }
-    let (text, fg) = match &v.message {
-        Some((text, true)) => (text, t.error),
-        Some((text, false)) => (text, t.fg),
-        None => (&v.name, t.fg),
+    // The address of the link that Tab went to, as a browser shows it.
+    let (text, fg) = match (&v.message, v.link_on_screen()) {
+        (Some((text, true)), _) => (text, t.error),
+        (Some((text, false)), _) => (text, t.fg),
+        (None, Some(l)) => (&l.dest, t.fg),
+        (None, None) => (&v.name, t.fg),
     };
     let text = truncate(&one_line(text, 1000), usize::from(max));
     put(buf, x, a.y, &text, max, Style::default().fg(fg));
@@ -154,6 +183,35 @@ mod tests {
         v.handle(&Event::Key(KeyEvent::from(KeyCode::Enter)));
         let s = screen(&mut v, 24, 5);
         assert_eq!(s[4], " a.md          1/3  All ");
+    }
+
+    #[test]
+    fn draws_the_link_tab_went_to() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+
+        let text = "Read [the guide](docs/guide.md) first.";
+        let mut v = Viewer::new("a.md".into(), text.into(), Config::default());
+        screen(&mut v, 30, 3);
+        v.handle(&Event::Key(KeyEvent::from(KeyCode::Tab)));
+        let mut term = Terminal::new(TestBackend::new(30, 3)).unwrap();
+        term.draw(|f| draw(&mut v, f)).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..3)
+            .map(|y| (0..30).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        // The bar shows where it goes.
+        assert_eq!(
+            rows,
+            [
+                " Read the guide               ",
+                " (docs/guide.md) first.       ",
+                " docs/guide.md            All ",
+            ]
+        );
+        let reversed = |x: u16, y: u16| buf[(x, y)].modifier.contains(Modifier::REVERSED);
+        assert!((6..15).all(|x| reversed(x, 0)));
+        assert!((1..16).all(|x| reversed(x, 1)));
+        assert!(!reversed(5, 0) && !reversed(15, 0) && !reversed(16, 1));
     }
 
     #[test]

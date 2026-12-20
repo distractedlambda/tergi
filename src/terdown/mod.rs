@@ -6,10 +6,12 @@
 //! `design/terdown.md` explains how it works.
 
 pub mod draw;
+pub mod link;
 pub mod run;
 pub mod search;
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -18,7 +20,8 @@ use crate::theme::{TerminalColors, Theme};
 use crate::ui::markdown::{self, Rendered};
 use crate::ui::text::line_width;
 use crate::ui::textarea::{Outcome, TextArea};
-use search::Search;
+use link::Target;
+use search::{Place, Search};
 
 /// The blank columns on each side of the document.
 pub const MARGIN: u16 = 1;
@@ -31,6 +34,9 @@ pub struct Viewer {
     /// What the document is called in the bar: the path it was opened
     /// with, or "standard input".
     pub name: String,
+    /// The file shown, as it was named, without `.` and `..` parts
+    /// (`link::normalize`), or `None` for standard input.
+    pub path: Option<PathBuf>,
     text: String,
     pub cfg: Config,
     pub theme: Theme,
@@ -57,6 +63,57 @@ pub struct Viewer {
     pub search: Option<Search>,
     /// The search being typed in the bar, after `/` or `?`.
     pub prompt: Option<Prompt>,
+    /// The link that Tab went to, which Enter follows.
+    pub link: Option<usize>,
+    /// The places that links were followed from, the last one last.
+    back: Vec<Visit>,
+    /// Where to put the view once the document is laid out.
+    pending: Option<Pending>,
+    /// A link for the main loop to open, which takes reading a file or
+    /// starting a program.
+    pub request: Option<Request>,
+}
+
+/// What the main loop has to do for the viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Open where a link goes, here or in a new pane.
+    Open(Target, How),
+}
+
+/// Where to open a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// In place of this document, which going back brings back.
+    Here,
+    /// In a new pane to the right of this one, or below it, in Rex.
+    Right,
+    Below,
+}
+
+/// A place the reader followed a link from, to go back to.
+struct Visit {
+    path: Option<PathBuf>,
+    name: String,
+    text: String,
+    place: Spot,
+}
+
+/// Where the view is in a document, in a way that keeps across widths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spot {
+    /// The top line's block and how many lines into it, from `anchor`.
+    top: Option<(usize, usize)>,
+    hscroll: usize,
+    link: Option<usize>,
+}
+
+/// Where the view goes once a new document is laid out.
+enum Pending {
+    /// To the heading with this anchor.
+    Anchor(String),
+    /// Back to where it was.
+    Spot(Spot),
 }
 
 /// A search being typed in the bar. The view follows the first match as
@@ -95,7 +152,18 @@ impl Viewer {
             reload: false,
             search: None,
             prompt: None,
+            path: None,
+            link: None,
+            back: Vec::new(),
+            pending: None,
+            request: None,
         }
+    }
+
+    /// Start at the heading that `anchor` names, as a link's `#` part
+    /// does.
+    pub fn start_at(&mut self, anchor: String) {
+        self.pending = Some(Pending::Anchor(anchor));
     }
 
     /// The drawn lines, as `layout` last drew them.
@@ -108,6 +176,11 @@ impl Viewer {
         &self.doc.headings
     }
 
+    /// The links, as `layout` last drew them.
+    pub fn links(&self) -> &[markdown::Link] {
+        &self.doc.links
+    }
+
     /// Show new text for the document, from the same place on, as near
     /// as the lines allow. The edit is most likely where the reader is.
     pub fn set_text(&mut self, text: String) {
@@ -115,10 +188,12 @@ impl Viewer {
             return;
         }
         self.text = text;
-        // The matches move, and the next search goes on from the view.
+        // The matches and the links move, and the next search goes on
+        // from the view.
         for s in self.searches() {
             s.current = None;
         }
+        self.link = None;
         if let Some(w) = self.wrapped {
             self.render(w);
             self.clamp();
@@ -177,7 +252,30 @@ impl Viewer {
                 }
             }
         }
+        self.apply_pending();
         self.clamp();
+    }
+
+    /// Put the view where a new document asked for, now that it's laid
+    /// out.
+    fn apply_pending(&mut self) {
+        if self.wrapped.is_none() {
+            return;
+        }
+        match self.pending.take() {
+            Some(Pending::Anchor(a)) => match self.heading_line(&a) {
+                Some(line) => self.scroll = line,
+                None => self.message = Some((format!("There's no heading #{a}"), true)),
+            },
+            Some(Pending::Spot(spot)) => {
+                if let Some((block, k)) = spot.top {
+                    self.scroll = self.line_in_block(block, k);
+                }
+                self.hscroll = spot.hscroll;
+                self.link = spot.link.filter(|&i| i < self.doc.links.len());
+            }
+            None => {}
+        }
     }
 
     fn render(&mut self, width: usize) {
@@ -310,6 +408,7 @@ impl Viewer {
                 KeyCode::Char('b') => self.scroll_by(-rows),
                 KeyCode::Char('d') => self.scroll_by(half),
                 KeyCode::Char('u') => self.scroll_by(-half),
+                KeyCode::Char('o') => self.go_back(),
                 KeyCode::Home => self.scroll = 0,
                 KeyCode::End => self.scroll = self.max_scroll(),
                 _ => {}
@@ -321,8 +420,20 @@ impl Viewer {
             KeyCode::Char('?') => self.open_prompt(true),
             KeyCode::Char('n') => self.next_match(false),
             KeyCode::Char('N') => self.next_match(true),
-            // Esc takes away the marks of a search before it quits.
-            KeyCode::Esc if self.search.is_some() => self.search = None,
+            KeyCode::BackTab => self.next_link(true),
+            KeyCode::Tab => self.next_link(k.modifiers.contains(KeyModifiers::SHIFT)),
+            KeyCode::Enter if self.link_on_screen().is_some() => {
+                if let Some(i) = self.link {
+                    self.follow(i, How::Here);
+                }
+            }
+            KeyCode::Backspace => self.go_back(),
+            // Esc takes away the marks of a search and the link Tab went
+            // to before it quits.
+            KeyCode::Esc if self.search.is_some() || self.link.is_some() => {
+                self.search = None;
+                self.link = None;
+            }
             KeyCode::Char('q' | 'Q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Enter => self.scroll_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_by(-1),
@@ -469,15 +580,21 @@ impl Viewer {
             return;
         };
         s.current = Some(i);
+        self.reveal(m.start, m.end);
+    }
+
+    /// Bring the text from `start` to `end` into view if it isn't all on
+    /// screen, in the middle of it.
+    fn reveal(&mut self, start: Place, end: Place) {
         let rows = self.rows();
-        if m.start.line < self.scroll || m.end.line >= self.scroll + rows {
-            let tall = m.end.line - m.start.line + 1;
-            self.scroll = m.start.line.saturating_sub(rows.saturating_sub(tall) / 2);
+        if start.line < self.scroll || end.line >= self.scroll + rows {
+            let tall = end.line - start.line + 1;
+            self.scroll = start.line.saturating_sub(rows.saturating_sub(tall) / 2);
         }
-        // A match on more than one line is in a paragraph, which fits the
+        // Text on more than one line is in a paragraph, which fits the
         // view unless it's very narrow, so its first line is enough.
         let room = self.room();
-        let (from, to) = (m.start.col, m.end.col.max(m.start.col));
+        let (from, to) = (start.col, end.col.max(start.col));
         if from < self.hscroll || to > self.hscroll + room {
             self.hscroll = if to <= room {
                 0
@@ -524,6 +641,196 @@ impl Viewer {
             (None, 1) => "1 match".into(),
             (None, n) => format!("{n} matches"),
         })
+    }
+
+    /// The links that are drawn somewhere, by number, with the line each
+    /// one starts on.
+    fn drawn_links(&self) -> Vec<(usize, usize)> {
+        self.doc
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.spans.first().map(|(line, _)| (i, *line)))
+            .collect()
+    }
+
+    /// The link that Tab went to, if it starts on screen.
+    pub fn link_on_screen(&self) -> Option<&markdown::Link> {
+        let l = self.doc.links.get(self.link?)?;
+        let (line, _) = l.spans.first()?;
+        (self.scroll..self.scroll + self.rows())
+            .contains(line)
+            .then_some(l)
+    }
+
+    /// Go to the next link, or with `back` the one before, from the link
+    /// Tab went to if it's on screen, or else from the screen, as `n`
+    /// goes through matches.
+    fn next_link(&mut self, back: bool) {
+        let links = self.drawn_links();
+        let current = self
+            .link
+            .and_then(|i| links.iter().position(|&(j, _)| j == i));
+        let rows = self.scroll..self.scroll + self.rows();
+        let Some((k, wrapped)) = search::next(links.len(), |k| links[k].1, current, back, rows)
+        else {
+            self.message = Some(("There are no links here".into(), false));
+            return;
+        };
+        let i = links[k].0;
+        self.link = Some(i);
+        if wrapped {
+            self.message = Some((wrapped_message(back), false));
+        }
+        let spans = &self.doc.links[i].spans;
+        if let (Some((first, from)), Some((last, to))) = (spans.first(), spans.last()) {
+            let start = Place {
+                line: *first,
+                col: from.start,
+            };
+            let end = Place {
+                line: *last,
+                col: to.end,
+            };
+            self.reveal(start, end);
+        }
+    }
+
+    /// The folder that the document's links start from: the file's, or
+    /// for standard input, the current one.
+    pub fn dir(&self) -> PathBuf {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+
+    /// Follow link `i`. A heading in this document is here, and anything
+    /// else is for the main loop to open (`request`).
+    pub fn follow(&mut self, i: usize, how: How) {
+        let Some(l) = self.doc.links.get(i) else {
+            return;
+        };
+        let here = self.path.clone();
+        let target = match link::target(&l.dest, &self.dir()) {
+            None => {
+                self.message = Some(("The link goes nowhere".into(), true));
+                return;
+            }
+            // Another pane opens this file at the heading.
+            Some(Target::Anchor(anchor)) if how != How::Here && here.is_some() => Target::File {
+                path: here.unwrap_or_default(),
+                rooted: false,
+                anchor: Some(anchor),
+            },
+            Some(Target::Anchor(anchor)) => return self.jump(&anchor),
+            Some(Target::File { path, anchor, .. })
+                if how == How::Here && here.as_ref() == Some(&path) =>
+            {
+                return self.jump(&anchor.unwrap_or_default());
+            }
+            Some(t) => t,
+        };
+        self.request = Some(Request::Open(target, how));
+    }
+
+    /// The line of the heading that `anchor` names, which may be written
+    /// in other cases. An empty anchor, or `top` if no heading has it,
+    /// is the top of the document.
+    fn heading_line(&self, anchor: &str) -> Option<usize> {
+        let anchors = &self.doc.anchors;
+        let lower = anchor.to_lowercase();
+        let i = anchors
+            .iter()
+            .position(|a| a == anchor)
+            .or_else(|| anchors.iter().position(|a| *a == lower));
+        match i {
+            Some(i) => self.doc.headings.get(i).map(|h| h.0),
+            None => (anchor.is_empty() || lower == "top").then_some(0),
+        }
+    }
+
+    /// Go to the heading that `anchor` names, from where going back
+    /// comes back to.
+    fn jump(&mut self, anchor: &str) {
+        let Some(line) = self.heading_line(anchor) else {
+            self.message = Some((format!("There's no heading #{anchor}"), true));
+            return;
+        };
+        let visit = self.visit();
+        self.back.push(visit);
+        self.scroll = line;
+        self.clamp();
+    }
+
+    /// Where the view is now, to come back to.
+    fn spot(&self) -> Spot {
+        Spot {
+            top: self.anchor(self.scroll),
+            hscroll: self.hscroll,
+            link: self.link,
+        }
+    }
+
+    fn visit(&self) -> Visit {
+        Visit {
+            path: self.path.clone(),
+            name: self.name.clone(),
+            text: self.text.clone(),
+            place: self.spot(),
+        }
+    }
+
+    /// Show another document, which a link led to, at the heading that
+    /// `anchor` names. Going back comes back here.
+    pub fn show(
+        &mut self,
+        path: Option<PathBuf>,
+        name: String,
+        text: String,
+        anchor: Option<String>,
+    ) {
+        let visit = self.visit();
+        self.back.push(visit);
+        self.load(path, name, text, anchor.map(Pending::Anchor));
+    }
+
+    fn load(&mut self, path: Option<PathBuf>, name: String, text: String, at: Option<Pending>) {
+        self.path = path;
+        self.name = name;
+        self.text = text;
+        self.doc = Rendered::default();
+        self.widest = 0;
+        self.scroll = 0;
+        self.hscroll = 0;
+        self.link = None;
+        for s in self.searches() {
+            s.current = None;
+        }
+        self.pending = at;
+        if let Some(w) = self.wrapped {
+            self.render(w);
+            self.apply_pending();
+            self.clamp();
+        }
+    }
+
+    /// Go back to where the last link was followed from.
+    fn go_back(&mut self) {
+        let Some(v) = self.back.pop() else {
+            self.message = Some(("Nothing to go back to".into(), false));
+            return;
+        };
+        // The same file may have changed since, and another one is read
+        // again in case it did.
+        let text = if v.path == self.path {
+            std::mem::take(&mut self.text)
+        } else {
+            self.reload = v.path.is_some();
+            v.text
+        };
+        self.load(v.path, v.name, text, Some(Pending::Spot(v.place)));
     }
 
     /// The terminal's title: terdown and the file's name.
@@ -900,6 +1207,154 @@ mod tests {
         press(&mut v, KeyCode::Enter);
         press(&mut v, KeyCode::Char('n'));
         assert_eq!(v.hscroll, 0);
+    }
+
+    /// A document in `docs/doc.md` with links at its top and bottom, and
+    /// a heading near the end.
+    fn linked() -> Viewer {
+        let text = format!(
+            "[One](one.md) and [two](#Part-Two).\n\n{}\n\n## Part two\n\n[Three](https://x.org)",
+            paragraphs(20)
+        );
+        let mut v = viewer(&text);
+        v.path = Some("docs/doc.md".into());
+        v.layout(80, 10);
+        v
+    }
+
+    fn file(path: &str, anchor: Option<&str>) -> Target {
+        Target::File {
+            path: path.into(),
+            rooted: false,
+            anchor: anchor.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn tab_goes_through_the_links_and_enter_follows_them() {
+        let mut v = linked();
+        assert_eq!(v.links().len(), 3);
+        press(&mut v, KeyCode::Tab);
+        assert_eq!(v.link, Some(0));
+        assert_eq!(v.link_on_screen().map(|l| l.dest.as_str()), Some("one.md"));
+        press(&mut v, KeyCode::Tab);
+        press(&mut v, KeyCode::BackTab);
+        assert_eq!(v.link, Some(0));
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(file("docs/one.md", None), How::Here))
+        );
+        assert_eq!(v.scroll, 0, "Enter followed the link instead of scrolling");
+
+        // A heading in the document is right here, and going back comes
+        // back to where the link was.
+        press(&mut v, KeyCode::Tab);
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(v.request, None);
+        assert_eq!(v.scroll, v.max_scroll(), "the heading is too near the end");
+        assert!(v.link_on_screen().is_none());
+        // Enter scrolls again once the link is off screen.
+        press(&mut v, KeyCode::Char('k'));
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(v.scroll, v.max_scroll());
+        press(&mut v, KeyCode::Backspace);
+        assert_eq!((v.scroll, v.link), (0, Some(1)));
+        press(&mut v, KeyCode::Backspace);
+        assert_eq!(v.message, Some(("Nothing to go back to".into(), false)));
+
+        // Past the last link, Tab goes on from the first, and says so.
+        press(&mut v, KeyCode::Tab);
+        assert_eq!(v.link, Some(2));
+        assert_eq!(v.scroll, v.max_scroll(), "the link came into view");
+        press(&mut v, KeyCode::Tab);
+        assert_eq!((v.link, v.scroll), (Some(0), 0));
+        assert!(v.message.as_ref().unwrap().0.starts_with("Hit the bottom"));
+        // Off screen, the link doesn't count, and Tab starts from the top
+        // of the screen, past the second link.
+        press(&mut v, KeyCode::Char('d'));
+        press(&mut v, KeyCode::Tab);
+        assert_eq!(v.link, Some(2));
+        // Esc lets go of it before it quits.
+        press(&mut v, KeyCode::Esc);
+        assert_eq!((v.link, v.quit), (None, false));
+        press(&mut v, KeyCode::Esc);
+        assert!(v.quit);
+
+        let mut v = viewer("No links.");
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Tab);
+        assert_eq!(v.message, Some(("There are no links here".into(), false)));
+    }
+
+    #[test]
+    fn links_to_headings_open_in_other_panes_too() {
+        let mut v = linked();
+        v.follow(1, How::Below);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(
+                file("docs/doc.md", Some("Part-Two")),
+                How::Below
+            ))
+        );
+        v.follow(2, How::Right);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(
+                Target::Url("https://x.org".into()),
+                How::Right
+            ))
+        );
+        // A link to this file is a link to its heading.
+        let mut v = viewer("[a](./doc.md#nowhere) [b](../docs/doc.md)");
+        v.path = Some("docs/doc.md".into());
+        v.layout(80, 10);
+        v.follow(0, How::Here);
+        assert_eq!(
+            v.message,
+            Some(("There's no heading #nowhere".into(), true))
+        );
+        v.follow(1, How::Here);
+        assert_eq!(v.request, None);
+        assert_eq!(v.back.len(), 1);
+    }
+
+    #[test]
+    fn shows_other_documents_and_comes_back() {
+        let mut v = linked();
+        v.scroll = 12;
+        let other = format!(
+            "# Other\n\n{}\n\n## Usage\n\n{}",
+            paragraphs(5),
+            paragraphs(10)
+        );
+        v.show(
+            Some("docs/one.md".into()),
+            "docs/one.md".into(),
+            other.clone(),
+            Some("usage".into()),
+        );
+        assert_eq!(v.name, "docs/one.md");
+        assert_eq!(v.lines()[v.scroll].to_string(), "## Usage");
+        // A new width while away keeps the place to come back to.
+        v.layout(30, 10);
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "words");
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Backspace);
+        assert_eq!(v.path.as_deref(), Some(Path::new("docs/doc.md")));
+        assert!(v.reload, "the file is read again, in case it changed");
+        v.layout(80, 10);
+        assert_eq!(v.scroll, 12);
+        // The search goes on in the next document.
+        assert!(!v.search.as_ref().unwrap().matches.is_empty());
+
+        // A document can start at a heading.
+        let mut v = viewer(&other);
+        v.start_at("Usage".into());
+        v.layout(80, 10);
+        assert_eq!(v.lines()[v.scroll].to_string(), "## Usage");
     }
 
     #[test]
