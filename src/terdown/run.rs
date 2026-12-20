@@ -122,7 +122,8 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
 
     let mut winch = signal(SignalKind::window_change())?;
     terminal::install_panic_hook();
-    let mut term = terminal::setup(Mouse::Wheel).context("could not set up the terminal")?;
+    // terdown takes the mouse to follow links, and selects text itself.
+    let mut term = terminal::setup(Mouse::Capture).context("could not set up the terminal")?;
     let mut input = match Reader::start() {
         Ok(input) => input,
         Err(e) => {
@@ -141,6 +142,7 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
         }
         shown.update(&mut viewer, launch, &tx);
         let mut title = None;
+        let mut pointer = "default";
         loop {
             // A link or going back may have shown another file.
             if viewer.path != shown.path {
@@ -153,6 +155,14 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
             if t != title {
                 terminal::set_title(t.as_deref());
                 title = t;
+            }
+            let shape = viewer.pointer();
+            if shape != pointer {
+                terminal::set_pointer(shape);
+                pointer = shape;
+            }
+            if let Some(text) = viewer.clipboard.take() {
+                terminal::copy(&text);
             }
 
             let next = tokio::select! {
@@ -208,8 +218,10 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
                 if let Some(a) = input.wait_for_answers(ANSWER_WAIT).await? {
                     viewer.set_terminal_colors(terminal::answered(&mut input, &a)?);
                 }
-                // Restoring the terminal gave back its title.
+                // Restoring the terminal gave back its title and its
+                // pointer.
                 title = None;
+                pointer = "default";
             }
         }
         anyhow::Ok(())

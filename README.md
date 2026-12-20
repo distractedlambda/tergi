@@ -656,10 +656,14 @@ folder opens its README, and the part after `#` goes to the heading
 with that anchor. `terdown --anchor usage README.md` starts at a
 heading too.
 
-terdown leaves the mouse to the terminal, so you can select text in it
-to copy. The wheel scrolls in most terminals, which send arrow keys for
-it. When its output isn't a terminal, terdown prints the document as
-plain text.
+A click on a link follows it too, and the wheel scrolls, sideways with
+Shift. Dragging selects text, which terdown copies to the clipboard
+when you let go, through the terminal (OSC 52), so the terminal has to
+allow that. Rex does, and so do most others, some only after a setting.
+A paragraph comes out on one line, without the list markers and quote
+bars in front of it. Most terminals still select text their own way
+with Shift held. When its output isn't a terminal, terdown prints the
+document as plain text.
 
 terdown uses tergi's config file, for the theme and for
 `rainbow_identifiers` and `terminal_title`. It has a setting of its

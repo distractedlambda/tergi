@@ -1,7 +1,7 @@
 //! terdown, run as the real executable on a pseudo-terminal
 //! (`src/terdown/`): it draws the document, follows changes to the file,
-//! searches it, tells the terminal how to bring it back, and leaves the
-//! mouse to the terminal.
+//! searches it, follows links, tells the terminal how to bring it back,
+//! and takes the mouse to click links and copy text.
 
 use std::path::Path;
 use std::process::Command;
@@ -38,9 +38,9 @@ fn draws_the_document_and_follows_the_file() {
     let mut t = terdown(dir.path(), "doc.md", None);
     t.wait_for("the document", |out| has(out, "Heading"), || {});
     let out = t.output();
-    // The wheel turns into arrow keys, and the mouse stays the terminal's.
-    assert!(has(&out, "\x1b[?1007s\x1b[?1007h"));
-    assert!(!has(&out, "\x1b[?1000h"));
+    // terdown takes the mouse, in SGR's encoding.
+    assert!(has(&out, "\x1b[?1000h") && has(&out, "\x1b[?1006h"));
+    assert!(!has(&out, "\x1b[?1007h"));
     assert!(has(&out, "doc.md"), "the bar names the file");
 
     // Editors often save by writing another file and renaming it.
@@ -52,7 +52,7 @@ fn draws_the_document_and_follows_the_file() {
     t.type_bytes(b"q");
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");
-    assert!(has(&out, "\x1b[?1007r"), "the mode is put back");
+    assert!(has(&out, "\x1b[?1000l"), "the mouse is given back");
 }
 
 #[test]
@@ -128,8 +128,29 @@ fn follows_links_and_goes_back() {
     let start = t.output().len();
     t.type_bytes(b"\x7f");
     t.wait_for("the first file", |out| has(&out[start..], "First"), || {});
-    std::fs::write(&first, "# First\n\nNow it says something else.\n").expect("write");
-    t.wait_for("the new text", |out| has(out, "else."), || {});
+    std::fs::write(&first, "# First\n\nSee [it](docs/guide.md#usage) again.\n").expect("write");
+    t.wait_for("the new text", |out| has(out, "again."), || {});
+
+    // A click on the link, in SGR's encoding, follows it too. The link
+    // is on the third line, after "See " and a column of margin.
+    let start = t.output().len();
+    t.type_bytes(b"\x1b[<0;6;3M\x1b[<0;6;3m");
+    t.wait_for("the guide", |out| has(&out[start..], "Usage"), || {});
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn copies_what_the_mouse_selects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("doc.md"), "Some words to copy.\n").expect("write");
+    let mut t = terdown(dir.path(), "doc.md", None);
+    t.wait_for("the document", |out| has(out, "copy."), || {});
+    // A drag from the first column of text to the tenth.
+    t.type_bytes(b"\x1b[<0;2;1M\x1b[<32;6;1M\x1b[<32;11;1M\x1b[<0;11;1m");
+    let copy = format!("\x1b]52;c;{}\x07", base64(b"Some words"));
+    t.wait_for("the copy", |out| has(out, &copy), || {});
     t.type_bytes(b"q");
     let (status, _) = t.finish();
     assert!(status.success(), "{status}");

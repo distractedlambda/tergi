@@ -184,15 +184,34 @@ plain text, wrapped to the text width, and doesn't touch the terminal.
 
 ## The mouse
 
-tergi takes the mouse, but a reader is for reading, and copying text
-out of it is common. So terdown sets the terminal up with
-`Mouse::Wheel`, which leaves the mouse to the terminal, which can then
-select text. It turns on mode 1007, alternate scroll, in which the
-terminal sends the up and down arrow keys for the wheel on the
-alternate screen, so the wheel still scrolls. Many terminals do that
-without being asked. terdown saves the mode first (`CSI ? 1007 s`) and
-puts it back when it ends (`CSI ? 1007 r`), so that a terminal that did
-it anyway goes on doing it.
+terdown takes the mouse (`Mouse::Capture`), as tergi does, so that a
+click can follow a link. A left click on a link, or on the address
+after it, follows it when the button comes up on the same link. With
+Ctrl, the link opens in a new pane instead, in Rex (below). The link
+under the mouse lights up in the theme's hover color, the bar shows
+where it goes, and the pointer is a hand over it (OSC 22, as in tergi)
+and a text cursor over the rest of the document. Each step of the wheel
+scrolls a line, or with Shift a column. As in tergi, a step on one axis
+is dropped for 100 ms after the other one scrolled, so that a
+trackpad's diagonal swipe goes one way.
+
+A terminal that reports the mouse doesn't select text, except with
+Shift held in most of them. But a reader is for reading, and copying
+text out of it is common, so terdown selects text itself
+(`select.rs`). A drag selects from the cell where the button went down
+to the one under the mouse, both included, and draws it in the theme's
+selection color. Dragging onto the top line or onto the bar scrolls a
+line each time the mouse moves there, to select more than a screen.
+When the button comes up, terdown copies the text with OSC 52, which
+works over SSH too, if the terminal allows it, as Rex does. The
+selection stays on screen until the next key or click. It goes by the
+drawn lines, so a new width or new text takes it away.
+
+What it copies is what search looks through. Quote bars, list markers,
+heading marks and the indent of code are left out. Lines that wrapped
+are joined again, with a space where the wrap took the place of one,
+so a paragraph comes out as one line, however narrow the view. Other
+lines end with a newline, and lose the blanks at their ends.
 
 ## The terminal's tab and resuming
 
@@ -216,19 +235,22 @@ program status, since it is never busy.
   cancelling, `n` and `N` in both directions, and the current match
   across a new width. They go through links with Tab, follow them to
   headings and to other files, and go back. `src/terdown/draw.rs`
-  checks a drawn frame, its bar, a search's marks and prompt, and the
-  link Tab went to.
+  checks a drawn frame, its bar, a search's marks and prompt, the link
+  Tab went to, the one under the mouse, and the selection. Clicks follow
+  links, with Ctrl and Shift too, the wheel scrolls, and drags select
+  text and copy it.
 - The unit tests in `src/terdown/link.rs` check where links go, and
-  the files they open.
+  the files they open. Those in `src/terdown/select.rs` check what a
+  selection copies and the columns it marks.
 - The unit tests in `src/terdown/search.rs` check matches across
   wraps, case, what's left out, wide letters, and where `n` goes from.
   A property test checks that the width doesn't change the matches.
 - `tests/terdown.rs` runs the executable on a pseudo-terminal: it
-  draws the file, leaves the mouse to the terminal and puts mode 1007
-  back, shows the file again after it's replaced, searches it, follows
-  a link to another file and back, watching and reporting each one,
-  and reports the file by its full path. Into a pipe, it prints plain
-  text.
+  draws the file, takes the mouse and gives it back, shows the file
+  again after it's replaced, searches it, follows a link to another
+  file and back, with keys and with a click, watching and reporting
+  each file, copies what a drag selects, and reports the file by its
+  full path. Into a pipe, it prints plain text.
 
 ## Known gaps
 

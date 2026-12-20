@@ -9,11 +9,15 @@ pub mod draw;
 pub mod link;
 pub mod run;
 pub mod search;
+pub mod select;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use crate::config::Config;
 use crate::theme::{TerminalColors, Theme};
@@ -22,6 +26,7 @@ use crate::ui::text::line_width;
 use crate::ui::textarea::{Outcome, TextArea};
 use link::Target;
 use search::{Place, Search};
+use select::Selection;
 
 /// The blank columns on each side of the document.
 pub const MARGIN: u16 = 1;
@@ -72,6 +77,24 @@ pub struct Viewer {
     /// A link for the main loop to open, which takes reading a file or
     /// starting a program.
     pub request: Option<Request>,
+    /// Where the mouse is, if it's over the terminal.
+    mouse: Option<(u16, u16)>,
+    /// Where the left button went down, while it's down.
+    press: Option<Press>,
+    /// The text selected by dragging the mouse.
+    pub selection: Option<Selection>,
+    /// Text for the main loop to copy to the clipboard.
+    pub clipboard: Option<String>,
+    /// The way the last wheel step scrolled, sideways or not, and when.
+    last_scroll: Option<(bool, Instant)>,
+}
+
+/// Where the left mouse button went down.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    at: Place,
+    /// The link it went down on, which a click follows.
+    link: Option<usize>,
 }
 
 /// What the main loop has to do for the viewer.
@@ -157,6 +180,11 @@ impl Viewer {
             back: Vec::new(),
             pending: None,
             request: None,
+            mouse: None,
+            press: None,
+            selection: None,
+            clipboard: None,
+            last_scroll: None,
         }
     }
 
@@ -279,6 +307,9 @@ impl Viewer {
     }
 
     fn render(&mut self, width: usize) {
+        // What's selected moves.
+        self.selection = None;
+        self.press = None;
         self.doc = markdown::document(&self.text, width, &self.theme, self.cfg.rainbow_identifiers);
         self.widest = self.doc.lines.iter().map(line_width).max().unwrap_or(0);
         self.wrapped = Some(width);
@@ -380,6 +411,12 @@ impl Viewer {
     pub fn handle(&mut self, e: &Event) {
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(*k),
+            Event::Mouse(m) => self.mouse(*m),
+            // The mouse is somewhere else now.
+            Event::FocusLost => {
+                self.mouse = None;
+                self.press = None;
+            }
             Event::Paste(s) => {
                 if let Some(p) = &mut self.prompt {
                     p.field.paste(s);
@@ -392,6 +429,7 @@ impl Viewer {
 
     fn key(&mut self, k: KeyEvent) {
         self.message = None;
+        self.selection = None;
         if self.prompt.is_some() {
             self.prompt_key(k);
             return;
@@ -451,6 +489,162 @@ impl Viewer {
             KeyCode::Char('r') => self.reload = true,
             _ => {}
         }
+    }
+
+    fn mouse(&mut self, m: MouseEvent) {
+        let (x, y) = (m.column, m.row);
+        self.mouse = Some((x, y));
+        let mods = m.modifiers;
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
+                if self.prompt.is_some() || usize::from(y) >= self.rows() {
+                    return;
+                }
+                self.message = None;
+                let link = self.link_at(x, y);
+                // In Rex, Ctrl opens the link in a new pane, to the right
+                // or with Shift below.
+                if mods.contains(KeyModifiers::CONTROL) {
+                    if let Some(i) = link {
+                        let below = mods.contains(KeyModifiers::SHIFT);
+                        self.follow(i, if below { How::Below } else { How::Right });
+                    }
+                    return;
+                }
+                self.press = Some(Press {
+                    at: self.place_at(x, y),
+                    link,
+                });
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(press) = self.press else {
+                    return;
+                };
+                // Dragging onto the top line or the bar scrolls, to select
+                // more than a screen.
+                let rows = self.rows();
+                if y == 0 {
+                    self.scroll_by(-1);
+                } else if usize::from(y) >= rows {
+                    self.scroll_by(1);
+                }
+                self.selection = Some(Selection {
+                    anchor: press.at,
+                    head: self.place_at(x, y),
+                });
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(press) = self.press.take() else {
+                    return;
+                };
+                match self.selection {
+                    Some(s) if !s.is_empty() => {
+                        self.clipboard = Some(s.text(&self.doc));
+                        self.message = Some(("Copied to the clipboard".into(), false));
+                    }
+                    // A click on a link follows it.
+                    _ => {
+                        self.selection = None;
+                        if let Some(i) = press.link.filter(|&i| self.link_at(x, y) == Some(i)) {
+                            self.follow(i, How::Here);
+                        }
+                    }
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = m.kind == MouseEventKind::ScrollDown;
+                let sideways = mods.contains(KeyModifiers::SHIFT);
+                if self.scroll_axis_free(sideways) {
+                    let step = if down { 1 } else { -1 };
+                    if sideways {
+                        self.hscroll_by(step);
+                    } else {
+                        self.scroll_by(step);
+                    }
+                }
+            }
+            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft
+                if self.scroll_axis_free(true) =>
+            {
+                self.hscroll_by(if m.kind == MouseEventKind::ScrollRight {
+                    1
+                } else {
+                    -1
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a wheel step on one axis should scroll, which it doesn't
+    /// while the other one has scrolled within `SCROLL_LOCK`, as in tergi
+    /// (`App::scroll_axis_free`), so a diagonal swipe on a trackpad
+    /// scrolls one way.
+    fn scroll_axis_free(&mut self, sideways: bool) -> bool {
+        let now = Instant::now();
+        if let Some((axis, t)) = self.last_scroll
+            && axis != sideways
+            && now.duration_since(t) < crate::app::input::SCROLL_LOCK
+        {
+            return false;
+        }
+        self.last_scroll = Some((sideways, now));
+        true
+    }
+
+    /// The place in the document under a cell of the terminal, as near
+    /// as there is one.
+    fn place_at(&self, x: u16, y: u16) -> Place {
+        let y = usize::from(y).min(self.rows().saturating_sub(1));
+        Place {
+            line: (self.scroll + y).min(self.doc.lines.len().saturating_sub(1)),
+            col: self.hscroll + usize::from(x.saturating_sub(MARGIN)),
+        }
+    }
+
+    /// The link under a cell of the terminal.
+    fn link_at(&self, x: u16, y: u16) -> Option<usize> {
+        if usize::from(y) >= self.rows() || x < MARGIN {
+            return None;
+        }
+        let line = self.scroll + usize::from(y);
+        let col = self.hscroll + usize::from(x - MARGIN);
+        self.doc.links.iter().position(|l| {
+            l.spans
+                .iter()
+                .any(|(at, cols)| *at == line && cols.contains(&col))
+        })
+    }
+
+    /// The link under the mouse.
+    pub fn hover(&self) -> Option<usize> {
+        let (x, y) = self.mouse?;
+        self.link_at(x, y)
+    }
+
+    /// The shape for the mouse pointer: a hand over a link, and a text
+    /// cursor over the rest of the document, which can be selected.
+    pub fn pointer(&self) -> &'static str {
+        match self.mouse {
+            _ if self.hover().is_some() => "pointer",
+            Some((_, y)) if usize::from(y) < self.rows() => "text",
+            _ => "default",
+        }
+    }
+
+    /// The columns to mark as selected on `lines`.
+    pub fn selected(&self, lines: Range<usize>) -> Vec<(usize, Range<usize>)> {
+        let Some(s) = self.selection else {
+            return Vec::new();
+        };
+        lines
+            .filter_map(|line| {
+                let l = self.doc.lines.get(line)?;
+                let prefix = self.doc.prefixes.get(line).copied().unwrap_or(0);
+                Some((line, s.cols(line, prefix, line_width(l))?))
+            })
+            .collect()
     }
 
     /// Start typing a search, which goes up the document if `back`.
@@ -1355,6 +1549,122 @@ mod tests {
         v.start_at("Usage".into());
         v.layout(80, 10);
         assert_eq!(v.lines()[v.scroll].to_string(), "## Usage");
+    }
+
+    fn mouse(v: &mut Viewer, kind: MouseEventKind, x: u16, y: u16, modifiers: KeyModifiers) {
+        v.handle(&Event::Mouse(MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers,
+        }));
+    }
+
+    fn click(v: &mut Viewer, x: u16, y: u16, modifiers: KeyModifiers) {
+        mouse(v, MouseEventKind::Down(MouseButton::Left), x, y, modifiers);
+        mouse(v, MouseEventKind::Up(MouseButton::Left), x, y, modifiers);
+    }
+
+    #[test]
+    fn clicks_follow_links() {
+        let none = KeyModifiers::NONE;
+        let mut v = linked();
+        // The first line is "One (one.md) and two (#Part-Two).", after a
+        // margin of a column.
+        mouse(&mut v, MouseEventKind::Moved, 5, 0, none);
+        assert_eq!((v.hover(), v.pointer()), (Some(0), "pointer"));
+        mouse(&mut v, MouseEventKind::Moved, 15, 0, none);
+        assert_eq!((v.hover(), v.pointer()), (None, "text"));
+        mouse(&mut v, MouseEventKind::Moved, 5, 10, none);
+        assert_eq!((v.hover(), v.pointer()), (None, "default"));
+        click(&mut v, 5, 0, none);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(file("docs/one.md", None), How::Here))
+        );
+        // In Rex, Ctrl opens a pane to the right, and with Shift below.
+        click(&mut v, 1, 0, KeyModifiers::CONTROL);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(file("docs/one.md", None), How::Right))
+        );
+        click(&mut v, 20, 0, KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+        assert_eq!(
+            v.request.take(),
+            Some(Request::Open(
+                file("docs/doc.md", Some("Part-Two")),
+                How::Below
+            ))
+        );
+        // Letting go somewhere else, or clicking off a link, follows
+        // nothing.
+        mouse(&mut v, MouseEventKind::Down(MouseButton::Left), 5, 0, none);
+        mouse(&mut v, MouseEventKind::Up(MouseButton::Left), 15, 0, none);
+        click(&mut v, 15, 0, KeyModifiers::CONTROL);
+        click(&mut v, 5, 3, none);
+        assert_eq!(v.request, None);
+        assert!(v.clipboard.is_none());
+        // Neither does a click while a search is typed.
+        press(&mut v, KeyCode::Char('/'));
+        click(&mut v, 5, 0, none);
+        assert_eq!(v.request, None);
+        press(&mut v, KeyCode::Esc);
+
+        // A click on a heading's link goes there, and the wheel scrolls.
+        click(&mut v, 20, 0, none);
+        assert_eq!(v.scroll, v.max_scroll());
+        mouse(&mut v, MouseEventKind::ScrollUp, 5, 5, none);
+        assert_eq!(v.scroll, v.max_scroll() - 1);
+        mouse(&mut v, MouseEventKind::ScrollDown, 5, 5, none);
+        assert_eq!(v.scroll, v.max_scroll());
+    }
+
+    #[test]
+    fn dragging_selects_text_to_copy() {
+        let none = KeyModifiers::NONE;
+        let left = MouseButton::Left;
+        let mut v = linked();
+        // Lines 2 and 4 are paragraphs, with a blank line between them.
+        mouse(&mut v, MouseEventKind::Down(left), 1, 2, none);
+        mouse(&mut v, MouseEventKind::Drag(left), 15, 2, none);
+        assert_eq!(v.selected(0..10), [(2, 0..15)]);
+        mouse(&mut v, MouseEventKind::Drag(left), 5, 4, none);
+        mouse(&mut v, MouseEventKind::Up(left), 5, 4, none);
+        assert_eq!(
+            v.clipboard.take().as_deref(),
+            Some("Paragraph 0 has some words in it.\n\nParag")
+        );
+        assert_eq!(v.message, Some(("Copied to the clipboard".into(), false)));
+        assert_eq!(v.selected(0..10), [(2, 0..33), (4, 0..5)]);
+        // The selection stays until a key or the next click.
+        press(&mut v, KeyCode::Char('j'));
+        assert!(v.selection.is_none());
+
+        // Dragging onto the bar scrolls down, and onto the top line up.
+        press(&mut v, KeyCode::Char('g'));
+        mouse(&mut v, MouseEventKind::Down(left), 1, 4, none);
+        for _ in 0..3 {
+            mouse(&mut v, MouseEventKind::Drag(left), 1, 10, none);
+        }
+        assert_eq!(v.scroll, 3);
+        mouse(&mut v, MouseEventKind::Up(left), 1, 10, none);
+        let copied = v.clipboard.take().unwrap();
+        assert!(copied.starts_with("Paragraph 1 has"), "{copied:?}");
+        assert!(
+            copied.ends_with("Paragraph 4 has some words in it.\n\nP"),
+            "{copied:?}"
+        );
+        mouse(&mut v, MouseEventKind::Down(left), 1, 4, none);
+        mouse(&mut v, MouseEventKind::Drag(left), 1, 0, none);
+        assert_eq!(v.scroll, 2);
+        mouse(&mut v, MouseEventKind::Up(left), 1, 0, none);
+        assert!(v.clipboard.take().is_some());
+        // A drag that comes back to where it started copies nothing.
+        mouse(&mut v, MouseEventKind::Down(left), 1, 4, none);
+        mouse(&mut v, MouseEventKind::Drag(left), 5, 4, none);
+        mouse(&mut v, MouseEventKind::Drag(left), 1, 4, none);
+        mouse(&mut v, MouseEventKind::Up(left), 1, 4, none);
+        assert!(v.clipboard.is_none() && v.selection.is_none());
     }
 
     #[test]

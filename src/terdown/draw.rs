@@ -38,7 +38,7 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
     let shown = v.scroll..v.scroll + usize::from(rows);
     let view = Rect::new(x, area.y, cols, rows);
     let reversed = Style::default().add_modifier(Modifier::REVERSED);
-    for (line, range, current) in v.marks(shown) {
+    for (line, range, current) in v.marks(shown.clone()) {
         let style = if current {
             reversed
         } else {
@@ -46,10 +46,27 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
         };
         paint(buf, view, v, line, range, style);
     }
+    // The link under the mouse lights up, as tergi lights up what can be
+    // clicked.
+    if let Some(l) = v.hover().and_then(|i| v.links().get(i)) {
+        for (line, range) in &l.spans {
+            paint(
+                buf,
+                view,
+                v,
+                *line,
+                range.clone(),
+                Style::default().bg(t.hover),
+            );
+        }
+    }
     if let Some(l) = v.link.and_then(|i| v.links().get(i)) {
         for (line, range) in &l.spans {
             paint(buf, view, v, *line, range.clone(), reversed);
         }
+    }
+    for (line, range) in v.selected(shown) {
+        paint(buf, view, v, line, range, Style::default().bg(t.sel));
     }
     if area.height > 0 {
         bar(v, f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
@@ -111,8 +128,13 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
         f.set_cursor_position(cursor);
         return;
     }
-    // The address of the link that Tab went to, as a browser shows it.
-    let (text, fg) = match (&v.message, v.link_on_screen()) {
+    // The address of the link under the mouse, or else the one that Tab
+    // went to, as a browser shows it.
+    let link = v
+        .hover()
+        .and_then(|i| v.links().get(i))
+        .or_else(|| v.link_on_screen());
+    let (text, fg) = match (&v.message, link) {
         (Some((text, true)), _) => (text, t.error),
         (Some((text, false)), _) => (text, t.fg),
         (None, Some(l)) => (&l.dest, t.fg),
@@ -212,6 +234,39 @@ mod tests {
         assert!((6..15).all(|x| reversed(x, 0)));
         assert!((1..16).all(|x| reversed(x, 1)));
         assert!(!reversed(5, 0) && !reversed(15, 0) && !reversed(16, 1));
+    }
+
+    #[test]
+    fn draws_the_selection_and_the_link_under_the_mouse() {
+        use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |v: &mut Viewer, kind, column, row| {
+            v.handle(&Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }));
+        };
+        let text = "Some text, and [a link](b.md).";
+        let mut v = Viewer::new("a.md".into(), text.into(), Config::default());
+        screen(&mut v, 40, 2);
+        let left = MouseButton::Left;
+        mouse(&mut v, MouseEventKind::Down(left), 1, 0);
+        mouse(&mut v, MouseEventKind::Drag(left), 4, 0);
+        mouse(&mut v, MouseEventKind::Moved, 17, 0);
+        let mut term = Terminal::new(TestBackend::new(40, 2)).unwrap();
+        term.draw(|f| draw(&mut v, f)).unwrap();
+        let buf = term.backend().buffer();
+        let theme = &v.theme;
+        assert!((1..5).all(|x| buf[(x, 0)].bg == theme.sel));
+        assert_ne!(buf[(5, 0)].bg, theme.sel);
+        // The link and its address light up, and the bar shows where it
+        // goes.
+        assert!((16..29).all(|x| buf[(x, 0)].bg == theme.hover));
+        assert_ne!(buf[(29, 0)].bg, theme.hover);
+        let bar: String = (0..40).map(|x| buf[(x, 1)].symbol()).collect();
+        assert_eq!(bar, " b.md                               All ");
     }
 
     #[test]
