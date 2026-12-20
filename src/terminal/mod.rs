@@ -34,11 +34,27 @@ pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
+/// Whether we take the mouse (`Mouse::Capture`), which `enter` needs to
+/// know each time.
+static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
+
+/// What a tool does with the mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mouse {
+    /// We get the mouse's clicks, moves and wheel. The terminal can't
+    /// select text then, except with Shift held in most terminals.
+    Capture,
+    /// The terminal keeps the mouse, so it can select text, and turns the
+    /// wheel into arrow keys (`ALTERNATE_SCROLL`).
+    Wheel,
+}
+
 /// Whether we saved the terminal's title before setting our own, so
 /// `restore` has to put it back.
 static TITLE_SAVED: AtomicBool = AtomicBool::new(false);
 
-pub fn setup() -> Result<Term> {
+pub fn setup(mouse: Mouse) -> Result<Term> {
+    MOUSE_CAPTURED.store(mouse == Mouse::Capture, Ordering::Relaxed);
     enable_raw_mode()?;
     enter()?;
     let mut t = Terminal::new(CrosstermBackend::new(stdout()))?;
@@ -64,15 +80,28 @@ fn clear(term: &mut Term) -> Result<()> {
 /// (https://contour-terminal.org/vt-extensions/color-palette-update-notifications/).
 const SCHEME_REPORTS: u16 = 2031;
 
+/// The mode in which a terminal sends the up and down arrow keys for the
+/// mouse wheel on the alternate screen, when it isn't reporting the
+/// mouse, from xterm. Many terminals do that without being asked.
+/// We save the mode first (XTSAVE) and put it back (XTRESTORE), so a
+/// terminal that does it anyway keeps doing it for the next program.
+const ALTERNATE_SCROLL: u16 = 1007;
+
 fn enter() -> Result<()> {
     let mut out = stdout();
     execute!(
         out,
         EnterAlternateScreen,
-        EnableMouseCapture,
         EnableBracketedPaste,
         EnableFocusChange
     )?;
+    if MOUSE_CAPTURED.load(Ordering::Relaxed) {
+        execute!(out, EnableMouseCapture)?;
+    } else {
+        write_raw(&format!(
+            "\x1b[?{ALTERNATE_SCROLL}s\x1b[?{ALTERNATE_SCROLL}h"
+        ));
+    }
     write_raw(&format!("\x1b[?{SCHEME_REPORTS}h"));
     Ok(())
 }
@@ -99,6 +128,9 @@ pub fn restore() {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
     write_raw(&format!("\x1b[?{SCHEME_REPORTS}l"));
+    if !MOUSE_CAPTURED.load(Ordering::Relaxed) {
+        write_raw(&format!("\x1b[?{ALTERNATE_SCROLL}r"));
+    }
     let _ = execute!(
         out,
         DisableMouseCapture,

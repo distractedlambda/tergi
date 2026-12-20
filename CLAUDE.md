@@ -64,9 +64,15 @@ from the name terkit was started under, such as a link named `tergi`,
 or else from the first argument, as in `terkit tergi`. `terkit
 --install` makes the links (`design/terkit.md`). Each tool's code is a
 module of the crate, and they share `terminal`, `theme`, `highlight`,
-`ui::text` and `config`. To add a tool, add it to `Tool`, call its main
-function from `src/main.rs`, and add it to the links that
-`.github/workflows/ci.yml` packs.
+`ui::text`, `ui::markdown` and `config`. To add a tool, add it to
+`Tool`, call its main function from `src/main.rs`, and add it to the
+links that `.github/workflows/ci.yml` packs.
+
+termark, a reader for Markdown, is in `src/termark/`
+(`design/termark.md`). It draws a document with
+`ui::markdown::document`, the renderer of commit messages with a few
+changes that documents need. Its loop is much simpler than tergi's:
+there is no background work besides watching the file.
 
 The rest of this section is about tergi.
 

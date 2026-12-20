@@ -3,7 +3,7 @@
 //! terkit is one executable with several tools in it, the way busybox
 //! is. Under a tool's name, such as through a link named `tergi` that
 //! points to it, it runs that tool. Under any other name, the first
-//! argument names the tool, as in `terkit tergi ~/src/project`.
+//! argument names the tool, as in `terkit termark README.md`.
 //! `terkit --install` makes the links. `design/terkit.md` explains the
 //! choices.
 
@@ -21,14 +21,16 @@ pub const TERKIT: &str = "terkit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Tergi,
+    Termark,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 1] = [Tool::Tergi];
+    pub const ALL: [Tool; 2] = [Tool::Tergi, Tool::Termark];
 
     pub fn name(self) -> &'static str {
         match self {
             Tool::Tergi => "tergi",
+            Tool::Termark => "termark",
         }
     }
 
@@ -36,6 +38,7 @@ impl Tool {
     pub fn about(self) -> &'static str {
         match self {
             Tool::Tergi => "Yet another terminal Git client",
+            Tool::Termark => "Read Markdown in the terminal",
         }
     }
 
@@ -57,15 +60,6 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// A launch of `tool` as `terkit <tool>`, for tests.
-    pub fn of(tool: Tool) -> Launch {
-        Launch {
-            tool,
-            argv0: TERKIT.into(),
-            by_argument: true,
-        }
-    }
-
     /// The command that starts the tool the same way, with `args`.
     pub fn command<'a>(&'a self, args: &[&'a OsStr]) -> Vec<&'a OsStr> {
         let mut command = vec![self.argv0.as_os_str()];
@@ -302,20 +296,23 @@ mod tests {
             Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["repo"]))
         );
         assert_eq!(
-            choose(args(&["/usr/bin/tergi", "-"])),
-            Choice::Tool(launch(Tool::Tergi, "/usr/bin/tergi", false), args(&["-"]))
+            choose(args(&["/usr/bin/termark", "-"])),
+            Choice::Tool(
+                launch(Tool::Termark, "/usr/bin/termark", false),
+                args(&["-"])
+            )
         );
         // Under its own name, a tool takes any argument as its own, even
-        // the name of a tool.
+        // the name of another tool.
         assert_eq!(
-            choose(args(&["tergi", "tergi"])),
-            Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["tergi"]))
+            choose(args(&["tergi", "termark"])),
+            Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["termark"]))
         );
         assert_eq!(
-            choose(args(&["./terkit", "tergi", "repo", "--help"])),
+            choose(args(&["./terkit", "termark", "a.md", "--help"])),
             Choice::Tool(
-                launch(Tool::Tergi, "./terkit", true),
-                args(&["repo", "--help"])
+                launch(Tool::Termark, "./terkit", true),
+                args(&["a.md", "--help"])
             )
         );
         // Any other name works as terkit's.
@@ -341,12 +338,12 @@ mod tests {
         let by_name = launch(Tool::Tergi, "tergi", false);
         assert_eq!(by_name.command(&[path]), ["tergi", "/home/user/repo"]);
         assert_eq!(by_name.usage_name(), "tergi");
-        let by_argument = launch(Tool::Tergi, "/opt/bin/terkit", true);
+        let by_argument = launch(Tool::Termark, "/opt/bin/terkit", true);
         assert_eq!(
             by_argument.command(&[path]),
-            ["/opt/bin/terkit", "tergi", "/home/user/repo"]
+            ["/opt/bin/terkit", "termark", "/home/user/repo"]
         );
-        assert_eq!(by_argument.usage_name(), "terkit tergi");
+        assert_eq!(by_argument.usage_name(), "terkit termark");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::resume::Reporter;
 use crate::state::Store;
 use crate::terminal::parse::Input;
 use crate::terminal::reader::Reader;
-use crate::terminal::{self, ANSWER_WAIT, Took};
+use crate::terminal::{self, ANSWER_WAIT, Mouse, Took};
 use crate::tool::{self, Launch};
 
 /// Yet another terminal Git client.
@@ -48,7 +48,7 @@ async fn run(launch: &Launch, path: &Path) -> Result<()> {
     let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     let mut winch = signal(SignalKind::window_change())?;
     terminal::install_panic_hook();
-    let mut term = terminal::setup().context("could not set up the terminal")?;
+    let mut term = terminal::setup(Mouse::Capture).context("could not set up the terminal")?;
     let mut input = match Reader::start() {
         Ok(input) => input,
         Err(e) => {

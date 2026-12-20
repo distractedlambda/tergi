@@ -7,6 +7,10 @@ with the known gaps.
 
 - [terkit.md](terkit.md): the one executable that every tool is in, and
   how it picks a tool.
+- [termark.md](termark.md): termark, the reader for Markdown documents.
+
+The rest are about tergi.
+
 - [background-work.md](background-work.md): the event loop, background
   tasks, and how state survives reloads. Start here.
 - [running-git.md](running-git.md): how tergi runs git, fetch, pull and

@@ -1,7 +1,8 @@
-//! Telling the terminal how to bring tergi back after the terminal
+//! Telling the terminal how to bring a tool back after the terminal
 //! restarts, with the Program Resume Protocol (OSC 7577). Rex is a
 //! terminal that supports it. `design/resuming.md` explains how tergi
-//! uses it, and the protocol itself is at
+//! uses it, and termark does the same for its file
+//! (`design/termark.md`). The protocol itself is at
 //! <https://www.superlogical.com/rex/docs/build/program-resume>.
 
 use std::ffi::OsStr;

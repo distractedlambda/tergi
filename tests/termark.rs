@@ -1,0 +1,115 @@
+//! termark, run as the real executable on a pseudo-terminal
+//! (`src/termark/`): it draws the document, follows changes to the file,
+//! tells the terminal how to bring it back, and leaves the mouse to the
+//! terminal.
+
+use std::path::Path;
+use std::process::Command;
+
+use bstr::ByteSlice as _;
+use sha2::{Digest as _, Sha256};
+use tergi::util::base64;
+
+use crate::common::pty::{Terminal, exe};
+
+const TOKEN: &str = "a-token-for-termark";
+
+/// Start `terkit termark <file>` in `dir`.
+fn termark(dir: &Path, file: &str, token: Option<&str>) -> Terminal {
+    Terminal::run(
+        &exe(),
+        &["termark", file],
+        dir,
+        token,
+        |_: &mut Command, _: &Path| {},
+        Vec::new(),
+    )
+}
+
+fn has(out: &[u8], s: &str) -> bool {
+    out.find(s.as_bytes()).is_some()
+}
+
+#[test]
+fn draws_the_document_and_follows_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let doc = dir.path().join("doc.md");
+    std::fs::write(&doc, "# Heading\n\nSome *first* text.\n").expect("write");
+    let mut t = termark(dir.path(), "doc.md", None);
+    t.wait_for("the document", |out| has(out, "Heading"), || {});
+    let out = t.output();
+    // The wheel turns into arrow keys, and the mouse stays the terminal's.
+    assert!(has(&out, "\x1b[?1007s\x1b[?1007h"));
+    assert!(!has(&out, "\x1b[?1000h"));
+    assert!(has(&out, "doc.md"), "the bar names the file");
+
+    // Editors often save by writing another file and renaming it.
+    let tmp = dir.path().join(".doc.md.tmp");
+    std::fs::write(&tmp, "# Heading\n\nNow it says something else.\n").expect("write");
+    std::fs::rename(&tmp, &doc).expect("rename");
+    t.wait_for("the new text", |out| has(out, "else."), || {});
+
+    t.type_bytes(b"q");
+    let (status, out) = t.finish();
+    assert!(status.success(), "{status}");
+    assert!(has(&out, "\x1b[?1007r"), "the mode is put back");
+}
+
+#[test]
+fn reports_the_file_by_its_full_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("doc.md"), "Text.\n").expect("write");
+    let mut t = termark(dir.path(), "doc.md", Some(TOKEN));
+    t.wait_for("a report", |out| has(out, "\x1b]7577;"), || {});
+    let out = t.output();
+    let start = out.find(b"\x1b]7577;").expect("a report") + 7;
+    let end = start + out[start..].find(b"\x1b\\").expect("the end of the report");
+    let report = std::str::from_utf8(&out[start..end]).expect("UTF-8");
+    let (body, mac) = report.rsplit_once(":mac=").expect("a mac");
+    let hash = Sha256::digest(format!("{body}:{TOKEN}").as_bytes());
+    let expected: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(mac, expected);
+    // termark makes the path absolute from the folder it runs in, which
+    // on macOS is the temporary folder after its links.
+    let file = dir
+        .path()
+        .canonicalize()
+        .expect("canonicalize")
+        .join("doc.md");
+    let argv = [
+        exe().as_os_str().as_encoded_bytes(),
+        b"termark",
+        file.as_os_str().as_encoded_bytes(),
+    ]
+    .map(base64)
+    .join(",");
+    assert!(body.ends_with(&format!(":argv={argv}")), "{body}");
+    t.type_bytes(b"q");
+    let (status, out) = t.finish();
+    assert!(status.success(), "{status}");
+    assert!(has(&out, ":clear=1:"), "quitting clears the report");
+}
+
+#[test]
+fn prints_plain_text_into_a_pipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let doc = dir.path().join("doc.md");
+    std::fs::write(&doc, "# Title\n\nSome *text* and `code`.\n\n- a\n- b\n").expect("write");
+    let out = Command::new(exe())
+        .args(["termark", doc.to_str().expect("UTF-8")])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .output()
+        .expect("run termark");
+    assert!(out.status.success(), "{}", out.stderr.to_str_lossy());
+    assert_eq!(
+        out.stdout.to_str_lossy(),
+        "# Title\n\nSome text and code.\n\n• a\n• b\n"
+    );
+    let out = Command::new(exe())
+        .args(["termark", "-"])
+        .stdin(std::fs::File::open(&doc).expect("open"))
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .output()
+        .expect("run termark");
+    assert!(out.stdout.starts_with(b"# Title\n"));
+}

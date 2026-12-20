@@ -1,6 +1,7 @@
 # Tergi
 
-Tergi is yet another terminal Git client.
+Tergi is yet another terminal Git client. It comes with
+[termark](#termark), a reader for Markdown documents.
 
 > [!WARNING]
 > This project is vibe-coded; essentially all code (and much of the documentation) is AI-written. Testing is limited to my own personal use, and the automated test suite (which was written by Claude).
@@ -603,6 +604,50 @@ default, so tergi matches the theme you chose in the app unless your
 config names another one. tergi knows it's in Rex from
 `TERM_PROGRAM=rex`. Other terminals report colors too, but often only
 their built-in ones, so there you have to choose `terminal` yourself.
+
+## termark
+
+termark shows a Markdown document in the terminal, drawn the way tergi
+draws commit messages, with syntax colors for the code in it.
+
+```sh
+termark README.md
+git show main:README.md | termark
+```
+
+It wraps the text to the terminal, but no wider than 100 columns (see
+below), and reads the file again whenever it changes, so it can show a
+document beside the editor you're writing it in. Headings come after
+`#` marks that say their level, links are followed by their addresses,
+and GitHub's alerts, such as `> [!NOTE]`, get a label and a color.
+
+| Key | What it does |
+| --- | --- |
+| `j` / `k`, arrows, Enter | Scroll by a line |
+| Space / `b`, Page Down / Page Up | Scroll by a page |
+| `d` / `u`, Ctrl+D / Ctrl+U | Scroll by half a page |
+| `g` / `G`, Home / End | Go to the top or the bottom |
+| `}` / `{` | Go to the next or the previous heading |
+| `h` / `l`, left and right arrows | Scroll sideways, for wide code and tables |
+| `0` | Scroll all the way back to the left |
+| `r` | Read the file again |
+| `q`, Esc | Quit |
+
+termark leaves the mouse to the terminal, so you can select text in it
+to copy. The wheel scrolls in most terminals, which send arrow keys for
+it. When its output isn't a terminal, termark prints the document as
+plain text.
+
+termark uses tergi's config file, for the theme and for
+`rainbow_identifiers` and `terminal_title`. It has a setting of its
+own:
+
+```toml
+[termark]
+text_width = 100  # where documents wrap, 0 for the terminal's width
+```
+
+It never changes the file, and it picks up changes to it as tergi does.
 
 ## Limitations
 

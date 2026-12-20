@@ -30,6 +30,7 @@ mod stash_file_props;
 mod stash_props;
 mod tab;
 mod terkit;
+mod termark;
 mod terminal;
 mod ui;
 mod ui_props;

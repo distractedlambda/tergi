@@ -78,7 +78,9 @@ always matches the app's settings by the time the watcher reads it.
 ### Watching
 
 `config::watch` watches the folder that holds the file, and the folder
-of the file a symlink points to, if it is one. It only reacts to events
+of the file a symlink points to, if it is one. It does that with
+`config::watch_file`, which termark also uses to watch the document it
+shows (`termark.md`). It only reacts to events
 for files with the config file's name, and it ignores access events,
 which our own reads cause.
 
