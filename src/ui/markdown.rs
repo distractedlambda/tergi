@@ -15,6 +15,7 @@
 //! `document` draws whole documents the same way, for terdown, with what
 //! documents need on top. It lists the differences.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use pulldown_cmark::{
@@ -253,12 +254,30 @@ pub struct Rendered {
     pub blocks: Vec<usize>,
     /// The lines that headings start on, in order, with their levels.
     pub headings: Vec<(usize, u8)>,
+    /// For each heading, the anchor that a link names it by after a `#`,
+    /// made as GitHub makes them (`slug`).
+    pub anchors: Vec<String>,
+    /// The links, in the order they come in the text.
+    pub links: Vec<Link>,
     /// For each line, how many columns at its start the quote bars, list
-    /// markers and heading marks take up, before its own text.
+    /// markers, heading marks and the indent of code take up, before its
+    /// own text.
     pub prefixes: Vec<usize>,
     /// For each line, whether it goes on from the line before, which ran
     /// out of room.
     pub wrapped: Vec<Wrapped>,
+}
+
+/// A link in a document: where it goes, and where it's drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// Where it goes, as written: a path or an address, which may end in
+    /// `#` and the anchor of a heading.
+    pub dest: String,
+    /// Where its text and the address after it are drawn, in order: a
+    /// line, and the columns on it. A link that wraps has a span on each
+    /// of its lines, and one with no text has none.
+    pub spans: Vec<(usize, Range<usize>)>,
 }
 
 /// Whether a line of a document goes on from the line before it, which
@@ -306,6 +325,8 @@ pub fn document(text: &str, width: usize, theme: &Theme, identifiers: bool) -> R
         lines: r.out,
         blocks: r.blocks,
         headings: r.headings,
+        anchors: r.anchors,
+        links: r.targets,
         prefixes: r.prefixes,
         wrapped: r.wrapped,
     }
@@ -391,14 +412,39 @@ fn expand_tabs(s: &str, col: &mut usize) -> String {
     out
 }
 
-/// A piece of a paragraph, before it's wrapped.
+/// A piece of a paragraph, before it's wrapped. Text and spaces know the
+/// link they are part of, if any, by its number in `Renderer::targets`.
 #[derive(Debug, Clone)]
 enum Piece {
-    Text(String, Style),
+    Text(String, Style, Option<usize>),
     /// Where the line may wrap. Spaces next to each other count as one.
-    Space(Style),
+    Space(Style, Option<usize>),
     /// A hard line break.
     Break,
+}
+
+/// A line being put together, which keeps count of its width and of
+/// where the links on it are.
+#[derive(Default)]
+struct Parts {
+    spans: Vec<Span<'static>>,
+    /// Each link on the line, by its number, and its columns.
+    links: Vec<(usize, Range<usize>)>,
+    width: usize,
+}
+
+impl Parts {
+    fn push(&mut self, span: Span<'static>, link: Option<usize>) {
+        let w = width(&span.content, TAB);
+        if let Some(id) = link.filter(|_| w > 0) {
+            match self.links.last_mut() {
+                Some((last, cols)) if *last == id && cols.end == self.width => cols.end += w,
+                _ => self.links.push((id, self.width..self.width + w)),
+            }
+        }
+        self.width += w;
+        self.spans.push(span);
+    }
 }
 
 /// A block that holds others, which puts something in front of each of
@@ -418,8 +464,11 @@ enum Container {
 struct Table {
     align: Vec<Alignment>,
     head: usize,
-    rows: Vec<Vec<Vec<Span<'static>>>>,
+    rows: Vec<Vec<Cell>>,
 }
+
+/// A table's cell: its spans, with the link each one is part of.
+type Cell = Vec<(Span<'static>, Option<usize>)>;
 
 struct Renderer<'a> {
     width: usize,
@@ -435,6 +484,17 @@ struct Renderer<'a> {
     styles: Vec<Style>,
     /// For each link, what to show after its text.
     links: Vec<Option<String>>,
+    /// For each link or image being drawn, the link its text is part of:
+    /// its own for a link, and the one around it, if any, for an image.
+    open_links: Vec<Option<usize>>,
+    /// The links so far, and where they are drawn.
+    targets: Vec<Link>,
+    /// The text of the heading being drawn, for its anchor.
+    heading_text: Option<String>,
+    /// The anchors of the headings so far, and how many times each one
+    /// came up before (`slug`).
+    anchors: Vec<String>,
+    slugs: HashMap<String, usize>,
     /// The text being drawn, which says where the blank lines were.
     src: &'a str,
     /// Whether the last line drawn is a blank one.
@@ -472,6 +532,11 @@ impl<'a> Renderer<'a> {
             pieces: Vec::new(),
             styles: Vec::new(),
             links: Vec::new(),
+            open_links: Vec::new(),
+            targets: Vec::new(),
+            heading_text: None,
+            anchors: Vec::new(),
+            slugs: HashMap::new(),
             code: None,
             html: None,
             table: None,
@@ -507,12 +572,28 @@ impl<'a> Renderer<'a> {
     fn styled_text(&mut self, s: &str, style: Style) {
         for (i, word) in s.split([' ', '\t', '\n']).enumerate() {
             if i > 0 {
-                self.pieces.push(Piece::Space(style));
+                self.space(style);
             }
             if !word.is_empty() {
-                self.pieces.push(Piece::Text(word.to_string(), style));
+                self.piece(word, style);
             }
         }
+    }
+
+    /// The link that text drawn now is part of.
+    fn link(&self) -> Option<usize> {
+        self.open_links.iter().rev().find_map(|l| *l)
+    }
+
+    /// Add a piece of text, part of the link being drawn, if any.
+    fn piece(&mut self, s: impl Into<String>, style: Style) {
+        let link = self.link();
+        self.pieces.push(Piece::Text(s.into(), style, link));
+    }
+
+    fn space(&mut self, style: Style) {
+        let link = self.link();
+        self.pieces.push(Piece::Space(style, link));
     }
 
     /// The columns that lines in the current containers have for text.
@@ -563,14 +644,27 @@ impl<'a> Renderer<'a> {
     }
 
     fn emit(&mut self, content: Vec<Span<'static>>) {
-        self.emit_wrapped(content, Wrapped::No);
+        self.emit_parts(
+            Parts {
+                spans: content,
+                ..Parts::default()
+            },
+            Wrapped::No,
+        );
     }
 
     /// Add a line, which may go on from the one before.
-    fn emit_wrapped(&mut self, content: Vec<Span<'static>>, wrapped: Wrapped) {
+    fn emit_parts(&mut self, content: Parts, wrapped: Wrapped) {
         let mut spans = self.prefix(true);
-        self.prefixes.push(spans_width(&spans));
-        spans.extend(content);
+        let prefix = spans_width(&spans);
+        self.prefixes.push(prefix);
+        let line = self.out.len();
+        for (id, cols) in content.links {
+            if let Some(l) = self.targets.get_mut(id) {
+                l.spans.push((line, cols.start + prefix..cols.end + prefix));
+            }
+        }
+        spans.extend(content.spans);
         self.out.push(Line::from(spans));
         self.blocks.push(self.block);
         self.wrapped.push(wrapped);
@@ -643,17 +737,17 @@ impl<'a> Renderer<'a> {
         let pieces = std::mem::take(&mut self.pieces);
         let avail = self.avail();
         // Each line, and how it goes on from the one before.
-        let mut lines: Vec<(Vec<Span<'static>>, Wrapped)> = Vec::new();
-        let mut line: Vec<Span<'static>> = Vec::new();
+        let mut lines: Vec<(Parts, Wrapped)> = Vec::new();
+        let mut line = Parts::default();
         let mut wrapped = Wrapped::No;
         let mut used = 0;
-        let mut space: Option<Style> = None;
+        let mut space: Option<(Style, Option<usize>)> = None;
         let mut i = 0;
         while i < pieces.len() {
             match &pieces[i] {
-                Piece::Space(st) => {
+                Piece::Space(st, link) => {
                     if used > 0 {
-                        space = Some(*st);
+                        space = Some((*st, *link));
                     }
                     i += 1;
                 }
@@ -670,33 +764,33 @@ impl<'a> Renderer<'a> {
                         .iter()
                         .position(|p| !matches!(p, Piece::Text(..)))
                         .map_or(pieces.len(), |n| i + n);
-                    let word: Vec<(&str, Style)> = pieces[i..end]
+                    let word: Vec<(&str, Style, Option<usize>)> = pieces[i..end]
                         .iter()
                         .filter_map(|p| match p {
-                            Piece::Text(s, st) => Some((s.as_str(), *st)),
+                            Piece::Text(s, st, link) => Some((s.as_str(), *st, *link)),
                             _ => None,
                         })
                         .collect();
                     i = end;
-                    let w: usize = word.iter().map(|(s, _)| width(s, TAB)).sum();
+                    let w: usize = word.iter().map(|(s, ..)| width(s, TAB)).sum();
                     if used > 0 && used + 1 + w > avail {
                         lines.push((std::mem::take(&mut line), wrapped));
                         wrapped = Wrapped::AtSpace;
                         used = 0;
                         space = None;
                     }
-                    if let Some(st) = space.take() {
-                        line.push(Span::styled(" ", st));
+                    if let Some((st, link)) = space.take() {
+                        line.push(Span::styled(" ", st), link);
                         used += 1;
                     }
-                    for (s, st) in word {
+                    for (s, st, link) in word {
                         // A word too long for a line of its own is broken
                         // wherever the line ends.
                         let mut chunk = String::new();
                         for c in cells(s, TAB) {
                             if used + c.width > avail && used > 0 {
                                 if !chunk.is_empty() {
-                                    line.push(Span::styled(std::mem::take(&mut chunk), st));
+                                    line.push(Span::styled(std::mem::take(&mut chunk), st), link);
                                 }
                                 lines.push((std::mem::take(&mut line), wrapped));
                                 wrapped = Wrapped::InWord;
@@ -706,7 +800,7 @@ impl<'a> Renderer<'a> {
                             used += c.width;
                         }
                         if !chunk.is_empty() {
-                            line.push(Span::styled(chunk, st));
+                            line.push(Span::styled(chunk, st), link);
                         }
                     }
                 }
@@ -714,11 +808,16 @@ impl<'a> Renderer<'a> {
         }
         lines.push((line, wrapped));
         for (l, wrapped) in lines {
-            self.emit_wrapped(l, wrapped);
+            self.emit_parts(l, wrapped);
         }
     }
 
     fn event(&mut self, e: Event, range: Range<usize>) {
+        if let Some(h) = &mut self.heading_text
+            && let Event::Text(s) | Event::Code(s) = &e
+        {
+            h.push_str(s);
+        }
         if let Some(t) = &mut self.table
             && !matches!(e, Event::End(TagEnd::Table))
         {
@@ -739,9 +838,9 @@ impl<'a> Renderer<'a> {
                     let spans = pieces
                         .into_iter()
                         .map(|p| match p {
-                            Piece::Text(s, st) => Span::styled(s, st),
-                            Piece::Space(st) => Span::styled(" ", st),
-                            Piece::Break => Span::raw(" "),
+                            Piece::Text(s, st, link) => (Span::styled(s, st), link),
+                            Piece::Space(st, link) => (Span::styled(" ", st), link),
+                            Piece::Break => (Span::raw(" "), None),
                         })
                         .collect();
                     if let Some(cell) = self
@@ -793,13 +892,12 @@ impl<'a> Renderer<'a> {
                 let st = self.style().patch(self.st.code);
                 self.styled_text(&s, st);
             }
-            Event::SoftBreak => self.pieces.push(Piece::Space(self.style())),
+            Event::SoftBreak => self.space(self.style()),
             Event::HardBreak => self.pieces.push(Piece::Break),
             Event::TaskListMarker(done) => {
                 let st = self.st.dim;
-                self.pieces
-                    .push(Piece::Text(if done { "[x]" } else { "[ ]" }.into(), st));
-                self.pieces.push(Piece::Space(st));
+                self.piece(if done { "[x]" } else { "[ ]" }, st);
+                self.space(st);
             }
             Event::FootnoteReference(s) | Event::InlineMath(s) | Event::DisplayMath(s) => {
                 self.text(&s);
@@ -820,6 +918,7 @@ impl<'a> Renderer<'a> {
                 if document {
                     let level = heading_level(level);
                     self.headings.push((self.out.len(), level));
+                    self.heading_text = Some(String::new());
                     let marker = format!("{} ", "#".repeat(usize::from(level)));
                     let width = width(&marker, TAB);
                     self.containers.push(Container::Item {
@@ -837,7 +936,7 @@ impl<'a> Renderer<'a> {
                         let bar = Style::default().fg(color);
                         self.containers.push(Container::Quote(bar));
                         let st = bar.add_modifier(Modifier::BOLD);
-                        self.pieces.push(Piece::Text(label.into(), st));
+                        self.piece(label, st);
                         self.flush();
                     }
                     None => self.containers.push(Container::Quote(self.st.dim)),
@@ -895,7 +994,7 @@ impl<'a> Renderer<'a> {
             Tag::Strong => self.push_style(|s| s.add_modifier(Modifier::BOLD)),
             Tag::Strikethrough => self.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT)),
             Tag::Subscript => {
-                self.pieces.push(Piece::Text("~".into(), self.style()));
+                self.piece("~", self.style());
                 self.push_style(|s| s);
             }
             Tag::Link {
@@ -903,38 +1002,48 @@ impl<'a> Renderer<'a> {
                 dest_url,
                 id,
                 ..
-            }
-            | Tag::Image {
+            } => self.start_link(link_type, &dest_url, &id, true),
+            Tag::Image {
                 link_type,
                 dest_url,
                 id,
                 ..
-            } => {
-                // An inline link is followed by its address. An autolink's
-                // text is its address already. A reference link's
-                // definition is shown where it was, so the link keeps its
-                // label, the way it was written, to go with it.
-                let after = match link_type {
-                    LinkType::Inline if !dest_url.is_empty() => Some(format!("({dest_url})")),
-                    // A document hides its reference definitions, as
-                    // Markdown does, so its links show their addresses.
-                    LinkType::Autolink | LinkType::Email => None,
-                    _ if self.flavor == Flavor::Document => {
-                        (!dest_url.is_empty()).then(|| format!("({dest_url})"))
-                    }
-                    LinkType::Shortcut | LinkType::Collapsed => {
-                        self.pieces.push(Piece::Text("[".into(), self.st.dim));
-                        Some("]".into())
-                    }
-                    LinkType::Reference => Some(format!("[{id}]")),
-                    _ => None,
-                };
-                self.links.push(after);
-                let link = self.st.link;
-                self.push_style(|s| s.patch(link));
-            }
+            } => self.start_link(link_type, &dest_url, &id, false),
             _ => self.push_style(|s| s),
         }
+    }
+
+    /// Start a link, or with `link` false an image, to `dest`. An
+    /// image's text is part of the link around it, if there is one.
+    fn start_link(&mut self, link_type: LinkType, dest: &str, id: &str, link: bool) {
+        let open = link.then(|| {
+            self.targets.push(Link {
+                dest: dest.to_string(),
+                spans: Vec::new(),
+            });
+            self.targets.len() - 1
+        });
+        self.open_links.push(open);
+        // An inline link is followed by its address. An autolink's text
+        // is its address already. A reference link's definition is shown
+        // where it was, so the link keeps its label, the way it was
+        // written, to go with it.
+        let after = match link_type {
+            LinkType::Inline if !dest.is_empty() => Some(format!("({dest})")),
+            // A document hides its reference definitions, as Markdown
+            // does, so its links show their addresses.
+            LinkType::Autolink | LinkType::Email => None,
+            _ if self.flavor == Flavor::Document => (!dest.is_empty()).then(|| format!("({dest})")),
+            LinkType::Shortcut | LinkType::Collapsed => {
+                self.piece("[", self.st.dim);
+                Some("]".into())
+            }
+            LinkType::Reference => Some(format!("[{id}]")),
+            _ => None,
+        };
+        self.links.push(after);
+        let style = self.st.link;
+        self.push_style(|s| s.patch(style));
     }
 
     fn end(&mut self, tag: TagEnd) {
@@ -946,6 +1055,10 @@ impl<'a> Renderer<'a> {
                 if self.flavor == Flavor::Document {
                     self.containers.pop();
                     self.gap = true;
+                }
+                if let Some(text) = self.heading_text.take() {
+                    let anchor = slug(&text, &mut self.slugs);
+                    self.anchors.push(anchor);
                 }
             }
             TagEnd::BlockQuote(_) | TagEnd::Item => {
@@ -981,20 +1094,20 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Subscript => {
                 self.styles.pop();
-                self.pieces.push(Piece::Text("~".into(), self.style()));
+                self.piece("~", self.style());
             }
             TagEnd::Link | TagEnd::Image => {
                 self.styles.pop();
+                // The address after a link is part of it too.
                 match self.links.pop() {
-                    Some(Some(close)) if close == "]" => {
-                        self.pieces.push(Piece::Text(close, self.st.dim));
-                    }
+                    Some(Some(close)) if close == "]" => self.piece(close, self.st.dim),
                     Some(Some(after)) => {
-                        self.pieces.push(Piece::Space(self.style()));
-                        self.pieces.push(Piece::Text(after, self.st.dim));
+                        self.space(self.style());
+                        self.piece(after, self.st.dim);
                     }
                     _ => {}
                 }
+                self.open_links.pop();
             }
             _ => {
                 self.styles.pop();
@@ -1031,6 +1144,10 @@ impl<'a> Renderer<'a> {
                 at = to;
             }
             self.emit(spans);
+            // The indent isn't part of the code, for search or copying.
+            if let Some(p) = self.prefixes.last_mut() {
+                *p += CODE_INDENT;
+            }
             start = end + 1;
         }
     }
@@ -1038,54 +1155,85 @@ impl<'a> Renderer<'a> {
     fn draw_table(&mut self, t: Table) {
         let cols = t.rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0; cols];
+        let cell_width = |cell: &[(Span, Option<usize>)]| -> usize {
+            cell.iter().map(|(s, _)| width(&s.content, TAB)).sum()
+        };
         for row in &t.rows {
             for (i, cell) in row.iter().enumerate() {
-                let w: usize = cell.iter().map(|s| width(&s.content, TAB)).sum();
-                widths[i] = widths[i].max(w);
+                widths[i] = widths[i].max(cell_width(cell));
             }
         }
         let bar = || Span::styled(" │ ", self.st.dim);
         let mut lines = Vec::new();
         for (r, row) in t.rows.into_iter().enumerate() {
-            let mut spans = Vec::new();
+            let mut line = Parts::default();
             for (i, &w) in widths.iter().enumerate() {
                 if i > 0 {
-                    spans.push(bar());
+                    line.push(bar(), None);
                 }
                 let cell = row.get(i).cloned().unwrap_or_default();
-                let cw: usize = cell.iter().map(|s| width(&s.content, TAB)).sum();
-                let pad = w - cw;
+                let pad = w - cell_width(&cell);
                 let left = match t.align.get(i) {
                     Some(Alignment::Right) => pad,
                     Some(Alignment::Center) => pad / 2,
                     _ => 0,
                 };
                 if left > 0 {
-                    spans.push(Span::raw(" ".repeat(left)));
+                    line.push(Span::raw(" ".repeat(left)), None);
                 }
-                for s in cell {
+                for (s, link) in cell {
                     let s = if r < t.head {
                         s.patch_style(Style::default().add_modifier(Modifier::BOLD))
                     } else {
                         s
                     };
-                    spans.push(s);
+                    line.push(s, link);
                 }
                 // The last column needs no blanks after it.
                 if pad > left && i + 1 < widths.len() {
-                    spans.push(Span::raw(" ".repeat(pad - left)));
+                    line.push(Span::raw(" ".repeat(pad - left)), None);
                 }
             }
-            lines.push(spans);
+            lines.push(line);
             if r + 1 == t.head {
                 let rule: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
-                lines.push(vec![Span::styled(rule.join("─┼─"), self.st.dim)]);
+                let mut line = Parts::default();
+                line.push(Span::styled(rule.join("─┼─"), self.st.dim), None);
+                lines.push(line);
             }
         }
         for l in lines {
-            self.emit(l);
+            self.emit_parts(l, Wrapped::No);
         }
     }
+}
+
+/// The anchor that GitHub gives a heading with `text`, as github-slugger
+/// makes it: in lowercase, without punctuation, and with `-` for each
+/// space. If an earlier heading had the same one, a number comes after
+/// it. `seen` holds the anchors so far, and for each, how many came after
+/// it that way.
+fn slug(text: &str, seen: &mut HashMap<String, usize>) -> String {
+    // Connector punctuation, such as `_`, stays.
+    const CONNECTORS: &str = "_‿⁀⁔︳︴﹍﹎﹏＿";
+    let base: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            '-' => Some(c),
+            c if c.is_alphanumeric() || CONNECTORS.contains(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let mut anchor = base.clone();
+    while seen.contains_key(&anchor) {
+        let n = seen.entry(base.clone()).or_default();
+        *n += 1;
+        anchor = format!("{base}-{n}");
+    }
+    seen.insert(anchor.clone(), 0);
+    anchor
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {
@@ -1438,6 +1586,115 @@ mod tests {
         use Wrapped::*;
         assert_eq!(r.wrapped, [No, AtSpace, AtSpace, InWord, No, No, No]);
         assert_eq!(r.prefixes, [2, 2, 2, 2, 2, 0, 2]);
+        // Code's indent is in front of its text too.
+        let r = document("> ```\n> code\n> ```", 0, &Theme::default(), false);
+        assert_eq!(plain(&r.lines), ["│     code"]);
+        assert_eq!(r.prefixes, [6]);
+    }
+
+    /// The text of a document's links, as drawn.
+    fn link_text(r: &Rendered) -> Vec<(String, Vec<String>)> {
+        let lines = plain(&r.lines);
+        r.links
+            .iter()
+            .map(|l| {
+                let parts = l
+                    .spans
+                    .iter()
+                    .map(|(line, cols)| {
+                        cells(&lines[*line], TAB)
+                            .filter(|c| cols.contains(&c.col))
+                            .map(|c| c.text)
+                            .collect()
+                    })
+                    .collect();
+                (l.dest.clone(), parts)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn documents_know_where_their_links_are() {
+        let text = "See [the other file](<other.md#part two>) and <https://x.org>.\n\n\
+                    > - [**Bold** `code`][ref]\n\n[ref]: /ref.md\n\n![alt](pic.png) \
+                    [![badge](b.svg)](https://ci.org)";
+        let r = document(text, 20, &Theme::default(), false);
+        assert_eq!(
+            plain(&r.lines),
+            [
+                "See the other file",
+                "(other.md#part two)",
+                "and https://x.org.",
+                "",
+                "│ • Bold code",
+                "│   (/ref.md)",
+                "",
+                "alt (pic.png) badge",
+                "(b.svg)",
+                "(https://ci.org)",
+            ]
+        );
+        // A link's address is part of it, and it can wrap. An image is a
+        // link only inside one.
+        assert_eq!(
+            link_text(&r),
+            [
+                (
+                    "other.md#part two".into(),
+                    vec!["the other file".into(), "(other.md#part two)".into()]
+                ),
+                ("https://x.org".into(), vec!["https://x.org".into()]),
+                (
+                    "/ref.md".into(),
+                    vec!["Bold code".into(), "(/ref.md)".into()]
+                ),
+                (
+                    "https://ci.org".into(),
+                    vec!["badge".into(), "(b.svg)".into(), "(https://ci.org)".into()]
+                ),
+            ]
+        );
+        assert_eq!(r.links[2].spans[0], (4, 4..13));
+
+        // Links in tables, past their bars and padding.
+        let r = document(
+            "| a | b |\n| --: | - |\n| [x](x.md) | [y](y.md) |",
+            0,
+            &Theme::default(),
+            false,
+        );
+        assert_eq!(plain(&r.lines)[2], "x (x.md) │ y (y.md)");
+        assert_eq!(r.links[0].spans, [(2, 0..8)]);
+        assert_eq!(r.links[1].spans, [(2, 11..19)]);
+        // A link with nothing to show isn't anywhere.
+        assert_eq!(
+            document("[]()", 0, &Theme::default(), false).links[0].spans,
+            []
+        );
+    }
+
+    #[test]
+    fn headings_get_githubs_anchors() {
+        let text = "# Hello, World!\n\n## `code` and _more_\n\n## Hello World\n\n\
+                    ### hello-world\n\n# Hello, World\n\n## Ünïcödé 日本 ok_1\n\n## <kbd>Ctrl</kbd>+C";
+        let r = document(text, 0, &Theme::default(), false);
+        assert_eq!(
+            r.anchors,
+            [
+                "hello-world",
+                "code-and-more",
+                "hello-world-1",
+                "hello-world-2",
+                "hello-world-3",
+                "ünïcödé-日本-ok_1",
+                "ctrlc",
+            ]
+        );
+        assert_eq!(r.anchors.len(), r.headings.len());
+        // An anchor that comes up again after it was numbered still gets
+        // a number of its own.
+        let r = document("# a\n\n# a-1\n\n# a\n\n# a", 0, &Theme::default(), false);
+        assert_eq!(r.anchors, ["a", "a-1", "a-2", "a-3"]);
     }
 
     #[test]

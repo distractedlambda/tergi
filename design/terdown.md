@@ -44,9 +44,16 @@ what a document needs differently from a commit message:
 - **Trailers** aren't looked for.
 
 `Rendered` also says, for each line, where its block starts in the text,
-how wide the quote bars and markers in front of it are, and whether it
-goes on from the line before, which wrapped. It also lists the lines
-that start headings.
+how wide the quote bars, markers and code's indent in front of it are,
+and whether it goes on from the line before, which wrapped. It also
+lists the lines that start headings, with the anchors that links name
+them by, and the links, with where each one goes and the columns it's
+drawn on, line by line. A link's address after it counts as part of
+it, and an image in a link is part of the link.
+
+A heading's anchor is the one GitHub gives it, as github-slugger makes
+them: its text in lowercase, without punctuation, with `-` for each
+space, and a number after it if an earlier heading had the same anchor.
 
 ## Width and position
 
