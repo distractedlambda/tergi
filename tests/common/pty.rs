@@ -76,7 +76,7 @@ impl Terminal {
     }
 
     /// Run `program` with `args` in `dir`, as `start_answering` runs
-    /// tergi. termark's tests run it this way.
+    /// tergi. terdown's tests run it this way.
     pub fn run(
         program: &Path,
         args: &[&str],

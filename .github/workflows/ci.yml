@@ -63,7 +63,7 @@ jobs:
           codesign --verify --verbose terkit
           ./terkit --version
           ./tergi --version
-          ./termark --version
+          ./terdown --version
 
   build:
     strategy:
@@ -126,7 +126,7 @@ jobs:
         run: |
           mkdir pack
           cp -L terkit pack/
-          for tool in tergi termark; do
+          for tool in tergi terdown; do
             ln -s terkit "pack/$tool"
           done
           (cd pack && tar czf "$GITHUB_WORKSPACE/terkit-${{ matrix.target }}.tar.gz" ./*)

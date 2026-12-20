@@ -1,12 +1,12 @@
-# termark, a reader for Markdown
+# terdown, a reader for Markdown
 
-termark shows a Markdown document in the terminal, drawn the way tergi
+terdown shows a Markdown document in the terminal, drawn the way tergi
 draws commit messages, and scrolls it with less's and vim's keys. It is
 one of terkit's tools (`terkit.md`). It reads the file again whenever
 it changes, so it can show a document beside the editor that changes
 it.
 
-The code is in `src/termark/`: the state and the keys in `mod.rs`
+The code is in `src/terdown/`: the state and the keys in `mod.rs`
 (`Viewer`), drawing in `draw.rs`, and the command line and the main
 loop in `run.rs`. The document is drawn by `ui::markdown::document`.
 
@@ -48,7 +48,7 @@ and which lines start headings.
 ## Width and position
 
 Lines wrap to the terminal less a column on each side, but no wider
-than `[termark] text_width` in the config, 100 by default, since long
+than `[terdown] text_width` in the config, 100 by default, since long
 lines are hard to read. 0 wraps to the terminal. Code blocks and
 tables don't wrap, and `h` and `l` scroll the whole document sideways,
 as far as the end of its widest line.
@@ -70,38 +70,38 @@ most likely where the reader is looking.
 is an error on the command line. With no file, or with `-`, it reads
 standard input when that isn't a terminal. The keys then come from
 `/dev/tty` (`terminal-input.md`), which mio can't wait on in macOS, so
-there termark can't read standard input.
+there terdown can't read standard input.
 
 `config::watch_file` watches the file. It is the watcher of the config
 file (`config-and-themes.md`), which only reads the bytes now, so it
 watches the folder for changes to the name, waits for the writes to
 settle and reads the file again. That catches editors that save by
 renaming another file over it. A file that is missing for a moment is
-ignored. `r` reads the file again by hand. termark watches the config
+ignored. `r` reads the file again by hand. terdown watches the config
 file too, for a new theme or text width.
 
-When standard output isn't a terminal, termark prints the document as
+When standard output isn't a terminal, terdown prints the document as
 plain text, wrapped to the text width, and doesn't touch the terminal.
 
 ## The mouse
 
 tergi takes the mouse, but a reader is for reading, and copying text
-out of it is common. So termark sets the terminal up with
+out of it is common. So terdown sets the terminal up with
 `Mouse::Wheel`, which leaves the mouse to the terminal, which can then
 select text. It turns on mode 1007, alternate scroll, in which the
 terminal sends the up and down arrow keys for the wheel on the
 alternate screen, so the wheel still scrolls. Many terminals do that
-without being asked. termark saves the mode first (`CSI ? 1007 s`) and
+without being asked. terdown saves the mode first (`CSI ? 1007 s`) and
 puts it back when it ends (`CSI ? 1007 r`), so that a terminal that did
 it anyway goes on doing it.
 
 ## The terminal's tab and resuming
 
-The title is `termark: ` and the file's name, unless
+The title is `terdown: ` and the file's name, unless
 `terminal_title` is off. In a terminal that supports the Program Resume
-Protocol, termark reports the command that opens the same file again,
+Protocol, terdown reports the command that opens the same file again,
 by its full path (`resuming.md`). A document from standard input can't
-come back, so it reports `clear` in its place. termark reports no
+come back, so it reports `clear` in its place. terdown reports no
 program status, since it is never busy.
 
 ## Tests
@@ -109,11 +109,11 @@ program status, since it is never busy.
 - The unit tests in `src/ui/markdown.rs` check each difference of the
   document flavor, the blocks of the lines, and the headings, and
   `any_text_draws` runs documents too.
-- The unit tests in `src/termark/mod.rs` check scrolling and its
+- The unit tests in `src/terdown/mod.rs` check scrolling and its
   limits, the jumps between headings, sideways scrolling, wrapping to
   the text width, and keeping the place across new widths, settings
-  and text. `src/termark/draw.rs` checks a drawn frame and its bar.
-- `tests/termark.rs` runs the executable on a pseudo-terminal: it
+  and text. `src/terdown/draw.rs` checks a drawn frame and its bar.
+- `tests/terdown.rs` runs the executable on a pseudo-terminal: it
   draws the file, leaves the mouse to the terminal and puts mode 1007
   back, shows the file again after it's replaced, and reports the file
   by its full path. Into a pipe, it prints plain text.
@@ -126,4 +126,4 @@ program status, since it is never busy.
 - Footnotes, math and definition lists aren't parsed, so they show as
   written.
 - Tables don't wrap. A wide one scrolls sideways with everything else.
-- A file deleted while termark shows it stays on screen as it was.
+- A file deleted while terdown shows it stays on screen as it was.

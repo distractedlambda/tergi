@@ -75,18 +75,18 @@ Every tool is a module of the one crate, and they share its modules:
   again, and passes on the rest.
 - `theme` and `highlight`: themes, and syntax highlighting.
 - `ui::text`: measuring and drawing text (`text-width.md`).
-- `config`: the config file, `~/.config/tergi/config.toml`. termark
+- `config`: the config file, `~/.config/tergi/config.toml`. terdown
   reads the theme and a few other settings from it, and its own table,
-  `[termark]`.
+  `[terdown]`.
 - `resume`: the reports that bring a tool back.
 - `ui::markdown`: drawing Markdown, for tergi's commit messages and for
-  termark's documents.
+  terdown's documents.
 
 tergi's own code is in `app`, `git`, `watch` and `state`, and its main
-loop is in `app/run.rs`. termark's is in `termark` (`termark.md`).
+loop is in `app/run.rs`. terdown's is in `terdown` (`terdown.md`).
 
 `terminal::setup` takes what to do with the mouse. tergi takes it
-(`Mouse::Capture`), and termark leaves it to the terminal
+(`Mouse::Capture`), and terdown leaves it to the terminal
 (`Mouse::Wheel`), so that the terminal can select text.
 
 ## Tests

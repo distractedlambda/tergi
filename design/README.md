@@ -7,7 +7,7 @@ with the known gaps.
 
 - [terkit.md](terkit.md): the one executable that every tool is in, and
   how it picks a tool.
-- [termark.md](termark.md): termark, the reader for Markdown documents.
+- [terdown.md](terdown.md): terdown, the reader for Markdown documents.
 
 The rest are about tergi.
 

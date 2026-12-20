@@ -10,7 +10,7 @@ pub mod highlight;
 pub mod program_status;
 pub mod resume;
 pub mod state;
-pub mod termark;
+pub mod terdown;
 pub mod terminal;
 pub mod theme;
 pub mod tool;

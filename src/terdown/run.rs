@@ -1,4 +1,4 @@
-//! termark's command line and main loop.
+//! terdown's command line and main loop.
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _, Write as _};
@@ -35,7 +35,7 @@ enum Source {
     Stdin,
 }
 
-/// Run termark with the arguments after its name.
+/// Run terdown with the arguments after its name.
 pub fn main(launch: &Launch, args: Vec<OsString>) -> ExitCode {
     let cli: Cli = tool::parse(launch, args);
     tool::run(launch.tool, run(launch, cli))
@@ -236,7 +236,7 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
 /// text width, for when it isn't a terminal.
 fn print(text: &str, cfg: &Config) -> Result<()> {
     let theme = Theme::default();
-    let doc = markdown::document(text, cfg.termark.text_width, &theme, false);
+    let doc = markdown::document(text, cfg.terdown.text_width, &theme, false);
     let mut out = std::io::stdout().lock();
     for line in doc.lines {
         let r = writeln!(out, "{}", line.to_string().trim_end());

@@ -1,4 +1,4 @@
-//! Drawing termark: the document, and a bar under it.
+//! Drawing terdown: the document, and a bar under it.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -105,6 +105,6 @@ mod tests {
         let s = screen(&mut v, 16, 6);
         assert_eq!(s[4], "   wide code li ");
         assert_eq!(v.hscroll, 2);
-        assert_eq!(v.title().as_deref(), Some("termark: a.md"));
+        assert_eq!(v.title().as_deref(), Some("terdown: a.md"));
     }
 }

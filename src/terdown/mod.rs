@@ -1,9 +1,9 @@
-//! termark: a reader for Markdown documents.
+//! terdown: a reader for Markdown documents.
 //!
 //! It draws a document the way tergi draws commit messages
 //! (`ui::markdown::document`), wrapped to the terminal, and scrolls it
 //! with less's and vim's keys. It reads the file again when it changes.
-//! `design/termark.md` explains how it works.
+//! `design/terdown.md` explains how it works.
 
 pub mod draw;
 pub mod run;
@@ -119,7 +119,7 @@ impl Viewer {
     /// its margins, but no wider than the text width.
     fn wrap_width(&self, cols: u16) -> usize {
         let room = usize::from(cols.saturating_sub(2 * MARGIN)).max(1);
-        match self.cfg.termark.text_width {
+        match self.cfg.terdown.text_width {
             0 => room,
             w => room.min(w),
         }
@@ -273,7 +273,7 @@ impl Viewer {
         }
     }
 
-    /// The terminal's title: termark and the file's name.
+    /// The terminal's title: terdown and the file's name.
     pub fn title(&self) -> Option<String> {
         if !self.cfg.terminal_title {
             return None;
@@ -281,7 +281,7 @@ impl Viewer {
         let name = std::path::Path::new(&self.name)
             .file_name()
             .map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned());
-        Some(crate::util::one_line(&format!("termark: {name}"), 200))
+        Some(crate::util::one_line(&format!("terdown: {name}"), 200))
     }
 }
 
@@ -292,7 +292,7 @@ mod tests {
 
     fn viewer(text: &str) -> Viewer {
         let mut cfg = Config::default();
-        cfg.termark.text_width = 0;
+        cfg.terdown.text_width = 0;
         Viewer::new("doc.md".into(), text.into(), cfg)
     }
 
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn wraps_to_the_text_width() {
         let mut v = viewer(&"word ".repeat(100));
-        v.cfg.termark.text_width = 30;
+        v.cfg.terdown.text_width = 30;
         v.layout(80, 10);
         assert!(v.lines().iter().all(|l| line_width(l) <= 30));
         assert!(v.lines().iter().any(|l| line_width(l) > 24));
@@ -433,7 +433,7 @@ mod tests {
         };
         v.scroll = keep(&v);
         let mut cfg = v.cfg.clone();
-        cfg.termark.text_width = 20;
+        cfg.terdown.text_width = 20;
         cfg.theme = "dracula".into();
         v.set_config(cfg);
         v.layout(80, 5);

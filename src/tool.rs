@@ -3,7 +3,7 @@
 //! terkit is one executable with several tools in it, the way busybox
 //! is. Under a tool's name, such as through a link named `tergi` that
 //! points to it, it runs that tool. Under any other name, the first
-//! argument names the tool, as in `terkit termark README.md`.
+//! argument names the tool, as in `terkit terdown README.md`.
 //! `terkit --install` makes the links. `design/terkit.md` explains the
 //! choices.
 
@@ -21,16 +21,16 @@ pub const TERKIT: &str = "terkit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Tergi,
-    Termark,
+    Terdown,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::Tergi, Tool::Termark];
+    pub const ALL: [Tool; 2] = [Tool::Tergi, Tool::Terdown];
 
     pub fn name(self) -> &'static str {
         match self {
             Tool::Tergi => "tergi",
-            Tool::Termark => "termark",
+            Tool::Terdown => "terdown",
         }
     }
 
@@ -38,7 +38,7 @@ impl Tool {
     pub fn about(self) -> &'static str {
         match self {
             Tool::Tergi => "Yet another terminal Git client",
-            Tool::Termark => "Read Markdown in the terminal",
+            Tool::Terdown => "Read Markdown in the terminal",
         }
     }
 
@@ -296,22 +296,22 @@ mod tests {
             Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["repo"]))
         );
         assert_eq!(
-            choose(args(&["/usr/bin/termark", "-"])),
+            choose(args(&["/usr/bin/terdown", "-"])),
             Choice::Tool(
-                launch(Tool::Termark, "/usr/bin/termark", false),
+                launch(Tool::Terdown, "/usr/bin/terdown", false),
                 args(&["-"])
             )
         );
         // Under its own name, a tool takes any argument as its own, even
         // the name of another tool.
         assert_eq!(
-            choose(args(&["tergi", "termark"])),
-            Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["termark"]))
+            choose(args(&["tergi", "terdown"])),
+            Choice::Tool(launch(Tool::Tergi, "tergi", false), args(&["terdown"]))
         );
         assert_eq!(
-            choose(args(&["./terkit", "termark", "a.md", "--help"])),
+            choose(args(&["./terkit", "terdown", "a.md", "--help"])),
             Choice::Tool(
-                launch(Tool::Termark, "./terkit", true),
+                launch(Tool::Terdown, "./terkit", true),
                 args(&["a.md", "--help"])
             )
         );
@@ -338,12 +338,12 @@ mod tests {
         let by_name = launch(Tool::Tergi, "tergi", false);
         assert_eq!(by_name.command(&[path]), ["tergi", "/home/user/repo"]);
         assert_eq!(by_name.usage_name(), "tergi");
-        let by_argument = launch(Tool::Termark, "/opt/bin/terkit", true);
+        let by_argument = launch(Tool::Terdown, "/opt/bin/terkit", true);
         assert_eq!(
             by_argument.command(&[path]),
-            ["/opt/bin/terkit", "termark", "/home/user/repo"]
+            ["/opt/bin/terkit", "terdown", "/home/user/repo"]
         );
-        assert_eq!(by_argument.usage_name(), "terkit termark");
+        assert_eq!(by_argument.usage_name(), "terkit terdown");
     }
 
     #[test]
@@ -358,7 +358,7 @@ mod tests {
             std::fs::read_link(&link).unwrap(),
             Path::new("/elsewhere/terkit")
         );
-        let file = dir.path().join("termark");
+        let file = dir.path().join("terdown");
         std::fs::write(&file, "mine").unwrap();
         let e = link_to(Path::new("terkit"), &file).unwrap_err();
         assert!(e.to_string().contains("isn't a link"), "{e}");

@@ -12,7 +12,7 @@
 //! Markdown would hide, are shown as written. So are tables, other than
 //! lining up their columns, and HTML.
 //!
-//! `document` draws whole documents the same way, for termark, with what
+//! `document` draws whole documents the same way, for terdown, with what
 //! documents need on top. It lists the differences.
 
 use std::ops::Range;
@@ -68,7 +68,7 @@ pub fn split_message(message: &str) -> (String, &str) {
 enum Flavor {
     /// A commit message, which was written to be read as text too.
     Message,
-    /// A document, such as a README, which termark shows.
+    /// A document, such as a README, which terdown shows.
     Document,
 }
 
@@ -244,7 +244,7 @@ pub fn body(text: &str, width: usize, theme: &Theme, identifiers: bool) -> Vec<L
     r.out
 }
 
-/// A Markdown document drawn for reading, as termark shows it.
+/// A Markdown document drawn for reading, as terdown shows it.
 #[derive(Debug, Default)]
 pub struct Rendered {
     pub lines: Vec<Line<'static>>,

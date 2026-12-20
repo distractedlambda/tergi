@@ -102,11 +102,11 @@ fn tools_run_by_argument_and_by_name() {
         "{}",
         stdout(&out)
     );
-    let link = dir.path().join("termark");
+    let link = dir.path().join("terdown");
     std::os::unix::fs::symlink(exe(), &link).expect("symlink");
     let out = run(&link, &["--help"]);
     assert!(
-        stdout(&out).contains("Usage: termark [FILE]"),
+        stdout(&out).contains("Usage: terdown [FILE]"),
         "{}",
         stdout(&out)
     );
@@ -130,7 +130,7 @@ fn install_makes_links() {
     let link = bin.join("tergi");
     assert_eq!(
         stdout(&out),
-        format!("{}\n{}\n", link.display(), bin.join("termark").display())
+        format!("{}\n{}\n", link.display(), bin.join("terdown").display())
     );
     let target = std::fs::read_link(&link).expect("a link");
     assert_eq!(target, exe().canonicalize().expect("canonicalize"));

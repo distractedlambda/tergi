@@ -10,11 +10,11 @@
 //! text_width = 72         # where commit messages wrap, 0 for the pane's width
 //! terminal_title = true   # name the repository and branch in the terminal's title
 //!
-//! [termark]
+//! [terdown]
 //! text_width = 100        # where documents wrap, 0 for the terminal's width
 //! ```
 //!
-//! termark reads the same file, for the theme, `rainbow_identifiers`,
+//! terdown reads the same file, for the theme, `rainbow_identifiers`,
 //! `terminal_title` and its own table, but never writes it.
 //!
 //! Settings changed from inside tergi are written back to the file. We
@@ -58,21 +58,21 @@ pub struct Config {
     /// Whether to set the terminal's title, which most terminals show on
     /// the tab, to the repository, its branch and what's going on in it.
     pub terminal_title: bool,
-    pub termark: Termark,
+    pub terdown: Terdown,
 }
 
-/// termark's own settings, in the `[termark]` table.
+/// terdown's own settings, in the `[terdown]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct Termark {
+pub struct Terdown {
     /// How wide a document's lines are at most. Narrower terminals wrap
     /// them to their width, and so does 0.
     pub text_width: usize,
 }
 
-impl Default for Termark {
+impl Default for Terdown {
     fn default() -> Self {
-        Termark { text_width: 100 }
+        Terdown { text_width: 100 }
     }
 }
 
@@ -87,7 +87,7 @@ impl Default for Config {
             vim_keys: false,
             text_width: 72,
             terminal_title: true,
-            termark: Termark::default(),
+            terdown: Terdown::default(),
         }
     }
 }
@@ -137,7 +137,7 @@ impl Config {
         c.tab_width = c.tab_width.clamp(1, MAX_TAB_WIDTH);
         c.context_lines = c.context_lines.min(MAX_CONTEXT_LINES);
         c.text_width = c.text_width.min(MAX_TEXT_WIDTH);
-        c.termark.text_width = c.termark.text_width.min(MAX_TEXT_WIDTH);
+        c.terdown.text_width = c.terdown.text_width.min(MAX_TEXT_WIDTH);
         Ok(c)
     }
 
@@ -270,7 +270,7 @@ pub fn watch(
     })
 }
 
-/// Watch a file, such as the config file or a document that termark
+/// Watch a file, such as the config file or a document that terdown
 /// shows. Each time it changes, the future reads it and passes what it
 /// read, or why it couldn't, to `report`. The watcher has to be kept
 /// alive for as long as the watching should go on. The future ends once
@@ -357,9 +357,9 @@ mod tests {
         assert_eq!(c.message_width(), Some(MAX_TEXT_WIDTH));
         let c = Config::parse("text_width = 0").expect("parse");
         assert_eq!(c.message_width(), None);
-        assert_eq!(c.termark.text_width, 100);
-        let c = Config::parse("[termark]\ntext_width = 9000\n").expect("parse");
-        assert_eq!(c.termark.text_width, MAX_TEXT_WIDTH);
+        assert_eq!(c.terdown.text_width, 100);
+        let c = Config::parse("[terdown]\ntext_width = 9000\n").expect("parse");
+        assert_eq!(c.terdown.text_width, MAX_TEXT_WIDTH);
         assert_eq!(c.text_width, 72);
         assert_eq!(c.theme, Theme::default_id());
         assert!(Config::parse("tab_width = \"wide\"").is_err());
