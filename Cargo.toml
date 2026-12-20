@@ -8,6 +8,12 @@ readme = "README.md"
 # The integration tests are modules of tests/main.rs, so they build into
 # one binary.
 autotests = false
+# The one executable is terkit, which runs each tool (`src/tool.rs`).
+autobins = false
+
+[[bin]]
+name = "terkit"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

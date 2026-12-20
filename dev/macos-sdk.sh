@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes a stub of the macOS SDK, enough for rust-lld to link tergi for
+# Makes a stub of the macOS SDK, enough for rust-lld to link terkit for
 # aarch64-apple-darwin on Linux. CI builds the macOS binary this way,
 # because GitHub's macOS runners are too unreliable to build releases on.
 #
@@ -12,7 +12,7 @@
 #       cargo build --target aarch64-apple-darwin
 #
 # The dist profile also needs LLVM's dsymutil on PATH, which rustc runs
-# to make tergi.dSYM.
+# to make terkit.dSYM.
 #
 # Apple's SDK may only be used on Apple hardware, so this one has no
 # headers or libraries, only text-based stubs (.tbd files). Each tells

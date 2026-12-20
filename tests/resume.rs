@@ -3,6 +3,7 @@
 //! tests run the real executable on a pseudo-terminal and play the
 //! terminal's part.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 use tergi::util::base64;
 
 use crate::common::Scratch;
-use crate::common::pty::{Terminal, signal};
+use crate::common::pty::{Terminal, exe, signal};
 
 /// The token that the tests' terminal gives tergi.
 const TOKEN: &str = "a-token-for-the-tests-0123";
@@ -68,15 +69,21 @@ fn parse(report: &str, pid: u32) -> (&str, u64) {
     (parts.next().expect("more keys"), time)
 }
 
-/// What a report says to run: tergi as we started it, and the repository.
+/// What a report says to run: tergi as we started it, which is `terkit
+/// tergi`, and the repository.
 fn argv(repo: &Path) -> String {
+    argv_of(&[exe().as_os_str(), OsStr::new("tergi")], repo)
+}
+
+/// What a report says to run: `program`, then the repository.
+fn argv_of(program: &[&OsStr], repo: &Path) -> String {
     let repo = repo.canonicalize().expect("canonicalize");
-    let exe = env!("CARGO_BIN_EXE_tergi");
-    format!(
-        "argv={},{}",
-        base64(exe.as_bytes()),
-        base64(repo.as_os_str().as_encoded_bytes())
-    )
+    let all: Vec<String> = program
+        .iter()
+        .chain([&repo.as_os_str()])
+        .map(|a| base64(a.as_encoded_bytes()))
+        .collect();
+    format!("argv={}", all.join(","))
 }
 
 #[test]
@@ -138,4 +145,25 @@ fn no_reports_without_a_token() {
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");
     assert_eq!(out.find(b"\x1b]7577"), None, "{:?}", BStr::new(&out));
+}
+
+/// Started through a link named after it, tergi reports the link, which
+/// runs it again without naming the tool.
+#[test]
+fn a_link_reports_itself() {
+    let s = Scratch::new();
+    let bin = tempfile::tempdir().expect("tempdir");
+    let link = bin.path().join("tergi");
+    std::os::unix::fs::symlink(exe(), &link).expect("symlink");
+    let mut t = Terminal::run(&link, &[], s.path(), Some(TOKEN), |_, _| {}, Vec::new());
+    let pid = t.pid();
+    wait_for_reports(&t, 1, || {});
+    let first = reports(&t.output());
+    assert_eq!(
+        parse(&first[0], pid).0,
+        argv_of(&[link.as_os_str()], s.path())
+    );
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
 }

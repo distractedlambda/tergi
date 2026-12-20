@@ -9,7 +9,7 @@ terminal, the parser, and the queries.
 
 The code is in `src/terminal/`: the thread and the queries in
 `reader.rs`, the parser in `parse.rs`, and the sequences that set the
-terminal up in `mod.rs`. The main loop in `src/main.rs` decides when to
+terminal up in `mod.rs`. The main loop in `src/app/run.rs` decides when to
 ask, and hands the answers to the app.
 
 ## Why not crossterm's reader

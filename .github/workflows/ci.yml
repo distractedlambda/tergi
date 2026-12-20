@@ -55,12 +55,13 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/download-artifact@v8
         with:
-          name: tergi-aarch64-apple-darwin
+          name: terkit-aarch64-apple-darwin
       - name: Check the binary
         if: ${{ !cancelled() && steps.download.outcome == 'success' }}
         run: |
-          tar xzf tergi-aarch64-apple-darwin.tar.gz
-          codesign --verify --verbose tergi
+          tar xzf terkit-aarch64-apple-darwin.tar.gz
+          codesign --verify --verbose terkit
+          ./terkit --version
           ./tergi --version
 
   build:
@@ -69,11 +70,11 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            debuginfo: tergi.dSYM
+            debuginfo: terkit.dSYM
           - target: x86_64-unknown-linux-musl
-            debuginfo: tergi.dwp
+            debuginfo: terkit.dwp
           - target: aarch64-unknown-linux-musl
-            debuginfo: tergi.dwp
+            debuginfo: terkit.dwp
     # The release build has no C code, so every target cross-compiles from
     # x86_64 Linux. .cargo/config.toml links the musl targets with
     # rust-lld, and the macOS step below sets up the macOS one.
@@ -89,7 +90,7 @@ jobs:
           key: ${{ matrix.target }}
       # rust-lld links against a stub of the macOS SDK. The cache keeps
       # it, so that we don't download Zig's source for it every time.
-      # rustc runs dsymutil to make tergi.dSYM, and the llvm package has
+      # rustc runs dsymutil to make terkit.dSYM, and the llvm package has
       # it.
       - name: Restore the macOS SDK
         id: macos-sdk
@@ -113,24 +114,31 @@ jobs:
           dsymutil --version
       - run: cargo build --locked --profile dist --target ${{ matrix.target }}
       # Artifacts lose the executable bit, so we pack the files in tarballs.
-      # The debug info goes in its own artifact because it's ten times the
-      # size of the binary. Cargo may leave symlinks here that point into
-      # its build directory, as it does for tergi.dSYM, so tar follows
-      # them with -h.
+      # Next to terkit go the links that run its tools, the ones
+      # `terkit --install` would make. Keep the list of tools the same as
+      # `Tool::ALL` in src/tool.rs. The debug info goes in its own artifact
+      # because it's ten times the size of the binary. Cargo may leave
+      # symlinks here that point into its build directory, as it does for
+      # terkit.dSYM, so tar follows them with -h, and cp with -L.
       - name: Pack
         working-directory: target/${{ matrix.target }}/dist
         run: |
-          tar czhf "$GITHUB_WORKSPACE/tergi-${{ matrix.target }}.tar.gz" tergi
-          tar czhf "$GITHUB_WORKSPACE/tergi-${{ matrix.target }}-debuginfo.tar.gz" ${{ matrix.debuginfo }}
+          mkdir pack
+          cp -L terkit pack/
+          for tool in tergi; do
+            ln -s terkit "pack/$tool"
+          done
+          (cd pack && tar czf "$GITHUB_WORKSPACE/terkit-${{ matrix.target }}.tar.gz" ./*)
+          tar czhf "$GITHUB_WORKSPACE/terkit-${{ matrix.target }}-debuginfo.tar.gz" ${{ matrix.debuginfo }}
       - uses: actions/upload-artifact@v7
         with:
-          name: tergi-${{ matrix.target }}
-          path: tergi-${{ matrix.target }}.tar.gz
+          name: terkit-${{ matrix.target }}
+          path: terkit-${{ matrix.target }}.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          name: tergi-${{ matrix.target }}-debuginfo
-          path: tergi-${{ matrix.target }}-debuginfo.tar.gz
+          name: terkit-${{ matrix.target }}-debuginfo
+          path: terkit-${{ matrix.target }}-debuginfo.tar.gz
           if-no-files-found: error
 
   # Makes a prerelease for each push to main, tagged with its commit. It
@@ -147,7 +155,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: tergi-*
+          pattern: terkit-*
           path: dist
           merge-multiple: true
       - name: Make the release

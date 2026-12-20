@@ -25,14 +25,23 @@ You need a recent stable Rust toolchain and `git` on your `PATH`.
 
 ```sh
 cargo install --path .
+terkit --install
 ```
+
+Tergi comes in terkit, one executable with several terminal tools in
+it, the way busybox has many commands in one. `cargo install` installs
+terkit, and `terkit --install` puts a link next to it for each tool,
+such as `tergi`, which runs that tool. Give it a folder to put the
+links somewhere else, as in `terkit --install ~/.local/bin`. Without
+the links, `terkit tergi` runs tergi. `terkit --help` lists the tools.
 
 CI also builds binaries on every push, for macOS on Apple silicon and for
 Linux on x86_64 and aarch64. The Linux binaries link musl statically, so
 they run on any distribution. Each push to `main` gets a build on the
 [Releases](https://github.com/distractedlambda/tergi/releases) page,
 tagged `build-` and the first 12 digits of the commit hash. Builds of
-other branches are on each run's page under the Actions tab.
+other branches are on each run's page under the Actions tab. Each
+tarball holds terkit and the links to it.
 
 ## Running
 

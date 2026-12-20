@@ -9,7 +9,7 @@ inside the terminal.
 `App::title` and `App::program_status` in `src/app/tab.rs` decide what
 to show. `terminal::set_title` in `src/terminal.rs` sends the title, and
 `src/program_status.rs` builds the status reports. The loop in
-`src/main.rs` sends each of them when it changes, after drawing a frame,
+`src/app/run.rs` sends each of them when it changes, after drawing a frame,
 as it does with the pointer shape. `App::handle` never writes to the
 terminal, so the tests can run any command.
 

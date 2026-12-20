@@ -5,6 +5,8 @@ one part of the program. It names the files the code is in, explains
 the choices that aren't obvious from the code, lists the tests, and ends
 with the known gaps.
 
+- [terkit.md](terkit.md): the one executable that every tool is in, and
+  how it picks a tool.
 - [background-work.md](background-work.md): the event loop, background
   tasks, and how state survives reloads. Start here.
 - [running-git.md](running-git.md): how tergi runs git, fetch, pull and

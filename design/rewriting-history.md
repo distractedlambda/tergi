@@ -105,14 +105,15 @@ git replays, which `git commit` would have done to them anyway.
 git -c commit.cleanup=strip -c core.commentChar=<U+0001> rebase -i --autostash <base>
 ```
 
-with `GIT_SEQUENCE_EDITOR` set to `tergi __seq-editor <our todo>`. Git
-writes its own todo list and runs that command with the list's path
-added. `main` sees `__seq-editor` before it parses any arguments, and
-calls `seq_editor_main`, which replaces git's list with ours.
+with `GIT_SEQUENCE_EDITOR` set to `terkit __seq-editor <our todo>`, with
+terkit's full path. Git writes its own todo list and runs that command
+with the list's path added. `main` sees `__seq-editor` before it picks
+a tool (`terkit.md`), and calls `seq_editor_main`, which replaces git's
+list with ours.
 
 Git runs the editor and the `exec` lines with `sh -c`, so
 `shell_quote` quotes the paths in both. It uses the `shlex` crate, and
-works on bytes, because the repository and the tergi executable can
+works on bytes, because the repository and the terkit executable can
 have paths that aren't UTF-8. For the same reason the todo list is
 bytes, and `seq_editor_main` reads both lists as bytes. Git's list also
 holds the commit subjects as they are, so they needn't be UTF-8
@@ -517,8 +518,8 @@ starts a split, so its random sessions pick, split and stop too.
 `selects_commits_apart_with_space_and_ctrl` and
 `squashes_commits_apart` cover selecting several commits.
 
-The tests set `repo.exe` to `CARGO_BIN_EXE_tergi`, because during a test
-the current executable is the test runner, not tergi.
+The tests set `repo.exe` to `CARGO_BIN_EXE_terkit`, because during a test
+the current executable is the test runner, not terkit.
 
 ## Known gaps
 

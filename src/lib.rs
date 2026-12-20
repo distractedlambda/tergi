@@ -1,4 +1,5 @@
-//! Tergi: yet another terminal Git client.
+//! terkit's tools, tergi among them, and the parts they share. `tool`
+//! picks one.
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
@@ -11,6 +12,7 @@ pub mod resume;
 pub mod state;
 pub mod terminal;
 pub mod theme;
+pub mod tool;
 pub mod ui;
 pub mod util;
 pub mod watch;

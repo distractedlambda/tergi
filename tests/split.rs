@@ -13,7 +13,7 @@ use tergi::git::rebase::{Outcome, RepoState, state};
 use tergi::git::split::{self, Spec};
 
 fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_tergi"))
+    PathBuf::from(env!("CARGO_BIN_EXE_terkit"))
 }
 
 fn id(s: &str) -> ObjectId {

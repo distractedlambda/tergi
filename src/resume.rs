@@ -19,25 +19,25 @@ pub const TOKEN: &str = "OSC7577_TOKEN";
 /// terminal has to accept.
 const MAX_LEN: usize = 2048;
 
-/// Builds the reports for this run of tergi.
+/// Builds the reports for this run of a tool.
 pub struct Reporter {
     token: String,
-    /// The command that opens the same repository again, or `None` if a
-    /// report can't carry it.
+    /// The command that starts the tool again, or `None` if a report
+    /// can't carry it.
     command: Option<Vec<String>>,
 }
 
 impl Reporter {
-    /// A reporter for this process, which has the repository at `workdir`
-    /// open, or `None` if the terminal doesn't support the protocol.
-    pub fn from_env(workdir: &Path) -> Option<Reporter> {
+    /// A reporter for this process, or `None` if the terminal doesn't
+    /// support the protocol. `command` starts the tool again: the
+    /// program, as `argv[0]` names it, and its arguments. Without one,
+    /// the reports tell the terminal not to.
+    pub fn from_env(command: Option<&[&OsStr]>) -> Option<Reporter> {
         let token = std::env::var(TOKEN).ok().filter(|t| !t.is_empty())?;
         // Without a working directory, which can happen when it was
         // removed, only a relative `argv[0]` can't be reported.
         let cwd = std::env::current_dir().unwrap_or_default();
-        let command = std::env::args_os()
-            .next()
-            .and_then(|argv0| command(&argv0, &cwd, workdir));
+        let command = command.and_then(|c| self::command(c, &cwd));
         Some(Reporter { token, command })
     }
 
@@ -99,20 +99,25 @@ fn mac(body: &str, token: &str) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The command that opens the repository at `workdir` again: tergi the way
-/// it was started, then the repository. tergi ran with `cwd` as its working
-/// directory, and the terminal may run the command somewhere else, so it
-/// names the repository by its full path.
-fn command(argv0: &OsStr, cwd: &Path, workdir: &Path) -> Option<Vec<String>> {
-    Some(vec![program(argv0, cwd)?, text(workdir.as_os_str())?])
+/// `argv` as a report carries it. The terminal may run the command in
+/// another directory than `cwd`, the one the tool runs in, so a relative
+/// program is made absolute. The tools name files in the arguments by
+/// their full paths for the same reason.
+fn command(argv: &[&OsStr], cwd: &Path) -> Option<Vec<String>> {
+    let (argv0, args) = argv.split_first()?;
+    let mut command = vec![program(argv0, cwd)?];
+    for a in args {
+        command.push(text(a)?);
+    }
+    Some(command)
 }
 
-/// How the command names tergi, from the name it was started with. A name
+/// How the command names the program, from the name it was started with. A name
 /// without a slash came from `PATH`, and the terminal looks it up there
 /// again. A path has to be absolute, so a relative one is joined to the
 /// directory it was relative to. Neither follows symbolic links, so a
 /// restart runs whatever file the same name finds then, such as a newer
-/// tergi.
+/// terkit.
 fn program(argv0: &OsStr, cwd: &Path) -> Option<String> {
     let name = text(argv0)?;
     if !name.contains('/') {
@@ -201,6 +206,8 @@ mod tests {
     fn commands() {
         let cwd = Path::new("/home/user/src");
         let repo = Path::new("/home/user/src/project");
+        let command =
+            |argv0: &OsStr, cwd: &Path, repo: &Path| command(&[argv0, repo.as_os_str()], cwd);
         let c = |argv0: &str| command(OsStr::new(argv0), cwd, repo);
         let both = |program: &str| Some(vec![program.to_owned(), repo.display().to_string()]);
         assert_eq!(c("tergi"), both("tergi"));
@@ -235,5 +242,11 @@ mod tests {
         }
         let repo = Path::new("/home/user/café, ünïcödé: ok");
         assert!(command(OsStr::new("tergi"), cwd, repo).is_some());
+        // Started as `terkit tergi`.
+        assert_eq!(
+            self::command(&["terkit", "tergi", "/r"].map(OsStr::new), cwd),
+            Some(vec!["terkit".into(), "tergi".into(), "/r".into()])
+        );
+        assert_eq!(self::command(&[], cwd), None);
     }
 }

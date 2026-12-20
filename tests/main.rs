@@ -29,6 +29,7 @@ mod staging;
 mod stash_file_props;
 mod stash_props;
 mod tab;
+mod terkit;
 mod terminal;
 mod ui;
 mod ui_props;

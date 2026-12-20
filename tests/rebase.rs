@@ -8,7 +8,7 @@ use tergi::git::rebase::{self, Action, Outcome, RepoState};
 use tergi::util::fs_path;
 
 fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_tergi"))
+    PathBuf::from(env!("CARGO_BIN_EXE_terkit"))
 }
 
 fn id(s: &str) -> ObjectId {

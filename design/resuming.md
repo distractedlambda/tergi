@@ -7,7 +7,7 @@ restarts for an update, a crash or a reboot. The
 (OSC 7577) lets a program tell the terminal which command brings it
 back. tergi tells it the command that opens the same repository again.
 
-The reports are built in `src/resume.rs`. The loop in `src/main.rs`
+The reports are built in `src/resume.rs`. The loop in `src/app/run.rs`
 decides when to send them.
 
 ## The protocol
@@ -57,8 +57,10 @@ repository to be there. Without the key, Rex uses the directory tergi
 ran in, so quitting the resumed tergi leaves the user in the shell where
 they started it.
 
-The first argument names tergi the way it was started, from
-`argv[0]`:
+The command starts tergi the way it was started. It is `argv[0]`, then
+`tergi` if that came as an argument, as in `terkit tergi`
+(`Launch::command`, `terkit.md`), then the repository. `argv[0]` is
+made absolute where it has to be:
 
 - A name without a slash, such as `tergi`, was found on `PATH`, and the
   terminal looks it up on `PATH` again. A restart then runs the tergi
@@ -69,8 +71,10 @@ The first argument names tergi the way it was started, from
   removing them would change the path when a folder is a symbolic link.
 
 Nothing follows symbolic links. `std::env::current_exe` would, on Linux,
-and a link such as Homebrew's `bin/tergi`, which points into a folder
-named after the version, would then stop working after an update.
+and a link such as Homebrew's `bin/terkit`, which points into a folder
+named after the version, would then stop working after an update. It
+would also lose the name of the tool, when a link named `tergi` started
+it.
 
 A report can't carry a path that isn't UTF-8 or that holds a control
 character. tergi sends `clear` in place of such a report, so that an
@@ -152,7 +156,10 @@ folder and config from a scratch directory, by restarting it:
   report at start, another after Ctrl+Z, sending SIGCONT until it comes,
   and the `clear` after `q`. `a_hangup_keeps_the_report` sends SIGHUP
   and checks that no `clear` follows. `no_reports_without_a_token`
-  checks that tergi stays quiet without a token.
+  checks that tergi stays quiet without a token. These tests start tergi
+  as `terkit tergi`, except `a_link_reports_itself`, which starts it
+  through a link named `tergi` and checks that the report names the
+  link.
 
 ## Known gaps
 

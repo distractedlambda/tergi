@@ -52,7 +52,7 @@ impl Ui {
         let mut repo = rt.block_on(Repo::open(s.path())).expect("open repo");
         // Git calls back into tergi during a rebase. Here the current
         // executable is the test runner, so point it at the real one.
-        repo.exe = env!("CARGO_BIN_EXE_tergi").into();
+        repo.exe = env!("CARGO_BIN_EXE_terkit").into();
         let app = {
             let _in_rt = rt.enter();
             let cfg = config.map(|p| Config::load(p).0).unwrap_or_default();

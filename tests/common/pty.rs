@@ -1,10 +1,10 @@
-//! Running the tergi executable on a pseudo-terminal, for tests of what
-//! it writes to the terminal outside of drawing, such as its title and
-//! its reports. The test holds the other end and plays the terminal.
+//! Running terkit's tools on a pseudo-terminal, for tests of what they
+//! write to the terminal outside of drawing, such as the title and the
+//! reports. The test holds the other end and plays the terminal.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -18,6 +18,11 @@ use tergi::resume;
 use super::Scratch;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The executable that has the tools in it.
+pub fn exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_terkit"))
+}
 
 /// The last question in each query that tergi sends the terminal
 /// (`terminal::query`), for the terminal's attributes (DA1), and our
@@ -67,6 +72,19 @@ impl Terminal {
         setup: impl FnOnce(&mut Command, &Path),
         answers: Vec<u8>,
     ) -> Terminal {
+        Terminal::run(&exe(), &["tergi"], repo.path(), token, setup, answers)
+    }
+
+    /// Run `program` with `args` in `dir`, as `start_answering` runs
+    /// tergi.
+    pub fn run(
+        program: &Path,
+        args: &[&str],
+        dir: &Path,
+        token: Option<&str>,
+        setup: impl FnOnce(&mut Command, &Path),
+        answers: Vec<u8>,
+    ) -> Terminal {
         let manager = File::from(openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt"));
         grantpt(&manager).expect("grantpt");
         unlockpt(&manager).expect("unlockpt");
@@ -89,8 +107,9 @@ impl Terminal {
         tcsetwinsize(&subsidiary, size).expect("set the window size");
 
         let home = tempfile::tempdir().expect("tempdir");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tergi"));
-        cmd.current_dir(repo.path())
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .current_dir(dir)
             .env("TERM", "xterm-256color")
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_DATA_HOME", home.path().join("data"))

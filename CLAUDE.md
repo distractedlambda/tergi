@@ -3,7 +3,9 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 tergi is a terminal git client initially modeled on Sublime Merge, written in Rust
-with ratatui, crossterm and Tokio. `README.md` describes what it does from
+with ratatui, crossterm and Tokio. It is one of the tools in terkit, a
+single executable that runs each tool under its own name, the way
+busybox does. `README.md` describes what they do from
 the user's side, and `todo/bugs.md` lists known bugs that nobody has fixed
 yet. `design/` explains how each part works inside. `design/README.md`
 lists the documents. Read the one for the part you are changing.
@@ -51,13 +53,26 @@ so that nobody's personal config applies. `tests/fmt.rs` runs
 `cargo fmt --check`, so `cargo test` fails until you run `cargo fmt`.
 
 To try the app by hand, run it inside tmux in the dev container, so you
-can send it keys and capture the screen.
+can send it keys and capture the screen. Start it as `terkit tergi`.
 
 ## Architecture
 
+### terkit and its tools
+
+The crate builds one executable, `terkit`. `src/tool.rs` picks the tool
+from the name terkit was started under, such as a link named `tergi`,
+or else from the first argument, as in `terkit tergi`. `terkit
+--install` makes the links (`design/terkit.md`). Each tool's code is a
+module of the crate, and they share `terminal`, `theme`, `highlight`,
+`ui::text` and `config`. To add a tool, add it to `Tool`, call its main
+function from `src/main.rs`, and add it to the links that
+`.github/workflows/ci.yml` packs.
+
+The rest of this section is about tergi.
+
 ### Event loop
 
-`main.rs` runs one loop. It draws a frame, waits for either a terminal
+`app/run.rs` runs one loop. It draws a frame, waits for either a terminal
 event or an `AppEvent` from `App::next`, then handles that event and
 everything else already queued before it draws again.
 
@@ -122,9 +137,9 @@ that read the terminal, such as `cursor::position` or ratatui's
 
 ### tergi calls itself
 
-`main` checks for a special mode before parsing arguments, because git
-runs the tergi executable back. History rewriting runs `git rebase -i`
-with `GIT_SEQUENCE_EDITOR` set to `tergi __seq-editor <todo>`, which
+`main` checks for a special mode before picking a tool, because git
+runs the terkit executable back, by its path. History rewriting runs `git rebase -i`
+with `GIT_SEQUENCE_EDITOR` set to `terkit __seq-editor <todo>`, which
 swaps in a todo list that tergi wrote. Rewords and squashes use
 `exec git commit --amend -F <file>` lines, so git never opens an editor
 (`git/rebase.rs`).
@@ -132,7 +147,7 @@ swaps in a todo list that tergi wrote. Rewords and squashes use
 tergi never answers prompts from git or ssh. `Git::base_command` makes
 them fail instead of asking on the terminal (`design/running-git.md`).
 
-Integration tests set `repo.exe` to `CARGO_BIN_EXE_tergi`, because the
+Integration tests set `repo.exe` to `CARGO_BIN_EXE_terkit`, because the
 current executable there is the test runner.
 
 ### Resuming after the terminal restarts

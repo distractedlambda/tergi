@@ -5,7 +5,7 @@ slow runs in the background, and its results come back as events. This
 document explains the loop, the kinds of background work, and the rules
 that keep the UI right when results arrive late or out of order.
 
-The loop is `run` in `src/main.rs`. Everything else is in
+The loop is `run` in `src/app/run.rs`. Everything else is in
 `src/app/mod.rs`, apart from `util::blocking` and `util::Generation` in
 `src/util.rs`.
 

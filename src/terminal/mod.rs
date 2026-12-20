@@ -9,13 +9,14 @@ pub mod reader;
 
 use std::io::{Stdout, Write, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    EnableFocusChange, EnableMouseCapture, Event, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -24,8 +25,10 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::theme::TerminalColors;
 use crate::ui::textarea::Mode;
-use parse::Expect;
+use parse::{Answers, Expect, Input};
+use reader::Reader;
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -136,6 +139,50 @@ pub fn query(expect: &Expect, keyboard: bool) {
     // Before the terminal can answer.
     expect.start();
     write_raw(&query);
+}
+
+/// How long to wait for the terminal's colors before drawing the first
+/// frame. Answers that come later are used when they come.
+pub const ANSWER_WAIT: Duration = Duration::from_millis(500);
+
+/// What a tool gets of something the terminal sent, once `take` has done
+/// the rest.
+#[derive(Debug)]
+pub enum Took {
+    Event(Event),
+    /// The terminal answered a query with its colors, or without all of
+    /// them.
+    Colors(Option<TerminalColors>),
+    Nothing,
+}
+
+/// Deal with something the terminal sent. A tool's main loop passes on
+/// what comes back.
+pub fn take(input: &mut Reader, i: Input) -> Result<Took> {
+    Ok(match i {
+        Input::Event(e) => {
+            // Rex tells us when its theme switches between dark and light,
+            // but not when it changes to another dark one. The user may
+            // have changed it while away.
+            if e == Event::FocusGained {
+                input.ask(false);
+            }
+            Took::Event(e)
+        }
+        Input::Scheme(_) => {
+            input.ask(false);
+            Took::Nothing
+        }
+        Input::Answers(a) => Took::Colors(answered(input, &a)?),
+    })
+}
+
+/// Use the answers to a query, and give the colors in them.
+pub fn answered(input: &mut Reader, answers: &Answers) -> Result<Option<TerminalColors>> {
+    if input.answered() && answers.keyboard {
+        enhance_keyboard()?;
+    }
+    Ok(answers.colors)
 }
 
 pub fn install_panic_hook() {

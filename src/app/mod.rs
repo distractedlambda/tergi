@@ -5,6 +5,7 @@ pub mod doc;
 mod hunk_edges;
 pub mod input;
 pub mod planner;
+pub mod run;
 pub mod split;
 pub mod tab;
 

@@ -220,7 +220,7 @@ fn stored_message(s: &Scratch, commit: &str) -> String {
 fn check(case: &Case) -> Result<(), TestCaseError> {
     let rt = common::runtime();
     let s = Scratch::with(&case.settings);
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_tergi"));
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_terkit"));
     let msg_file = s.path().join(".git").join("test-message");
     let mut ids = Vec::new();
     for k in 0..case.messages.len() {
