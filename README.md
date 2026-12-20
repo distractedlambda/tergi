@@ -665,6 +665,11 @@ bars in front of it. Most terminals still select text their own way
 with Shift held. When its output isn't a terminal, terdown prints the
 document as plain text.
 
+In Rex, Ctrl+click opens a link in a new terdown in a new pane to the
+right, and Ctrl+Shift+click in one below. A link to a web page opens in
+the browser of the computer that shows Rex, even over SSH. Outside Rex,
+terdown opens only documents, and Ctrl+click follows a link in place.
+
 terdown uses tergi's config file, for the theme and for
 `rainbow_identifiers` and `terminal_title`. It has a setting of its
 own:

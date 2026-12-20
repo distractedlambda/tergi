@@ -9,7 +9,8 @@ it.
 The code is in `src/terdown/`: the state and the keys in `mod.rs`
 (`Viewer`), drawing in `draw.rs`, searching in `search.rs`, where links
 go in `link.rs`, and the command line and the main loop in `run.rs`.
-The document is drawn by `ui::markdown::document`.
+The document is drawn by `ui::markdown::document`, and `src/rex.rs`
+asks Rex for panes.
 
 ## Drawing the document
 
@@ -213,6 +214,36 @@ are joined again, with a space where the wrap took the place of one,
 so a paragraph comes out as one line, however narrow the view. Other
 lines end with a newline, and lose the blanks at their ends.
 
+## Panes in Rex
+
+In Rex, Ctrl+click opens a link's file in a new pane to the right, and
+Ctrl+Shift+click in one below. The new pane runs another terdown, with
+a stack of its own, so the document with the link stays as it was
+beside it. No escape sequence asks a terminal for a pane, so terdown
+runs Rex's command line, as `rex split` with the pane to split
+(`rex.rs`). Rex names the pane that a program runs in in `REX_BLOCK`,
+which is also how terdown knows that it runs in Rex. The `rex` it runs
+is the one in `REX_BIN_DIR`, which goes with the server that runs the
+pane. Rex puts that folder first on `PATH` too, but a shell's startup
+files can change that. It passes `--autostart=false`, so that a `rex`
+that can't reach the server says so instead of starting another one.
+
+The new terdown starts in terdown's own folder, from the path that
+started this one, made absolute but with symbolic links left alone, so
+that terkit picks terdown again by the link's name (`rex::program`). It
+gets the file by its full path, and `--anchor` for a heading. A link to
+a heading in the same document opens that document in the pane.
+
+`rex` runs in the background, since it waits for the server, and its
+first line of errors comes back to the bar (`Next::Failed`). Outside
+Rex, Ctrl+click follows the link in place.
+
+A link with a scheme other than `file:`, such as a web page, goes to
+`rex open`, which opens it on the computer that shows Rex, in its
+browser. That works over SSH, where the machine terdown runs on may
+have no browser at all. Outside Rex, the bar says it can't open the
+link.
+
 ## The terminal's tab and resuming
 
 The title is `terdown: ` and the file's name, unless
@@ -241,7 +272,9 @@ program status, since it is never busy.
   text and copy it.
 - The unit tests in `src/terdown/link.rs` check where links go, and
   the files they open. Those in `src/terdown/select.rs` check what a
-  selection copies and the columns it marks.
+  selection copies and the columns it marks. Those in `src/rex.rs`
+  check the commands it runs, which `rex` it picks, and what the bar
+  says when `rex` fails.
 - The unit tests in `src/terdown/search.rs` check matches across
   wraps, case, what's left out, wide letters, and where `n` goes from.
   A property test checks that the width doesn't change the matches.
@@ -250,11 +283,14 @@ program status, since it is never busy.
   again after it's replaced, searches it, follows a link to another
   file and back, with keys and with a click, watching and reporting
   each file, copies what a drag selects, and reports the file by its
-  full path. Into a pipe, it prints plain text.
+  full path. With a fake `rex` and Rex's variables, it checks the
+  commands that Ctrl+click and a click on a web link run, and shows
+  why one failed. Into a pipe, it prints plain text.
 
 ## Known gaps
 
-- Links open Markdown files and headings, and nothing else. There is
+- Links open Markdown files and headings, and in Rex, web pages.
+  Other files, such as pictures or source code, don't open. There is
   no stack to go forward again after going back.
 - Search takes plain text, not regular expressions, and keeps no
   history of what was searched for.

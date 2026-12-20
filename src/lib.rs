@@ -9,6 +9,7 @@ pub mod git;
 pub mod highlight;
 pub mod program_status;
 pub mod resume;
+pub mod rex;
 pub mod state;
 pub mod terdown;
 pub mod terminal;

@@ -72,7 +72,8 @@ terdown, a reader for Markdown, is in `src/terdown/`
 (`design/terdown.md`). It draws a document with
 `ui::markdown::document`, the renderer of commit messages with a few
 changes that documents need. Its loop is much simpler than tergi's:
-there is no background work besides watching the file.
+the only background work is watching the file and running Rex's
+command line for links (`src/rex.rs`).
 
 The rest of this section is about tergi.
 

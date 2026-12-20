@@ -141,6 +141,107 @@ fn follows_links_and_goes_back() {
     assert!(status.success(), "{status}");
 }
 
+/// What the `rex` that `fake_rex` made was run with, a line for each
+/// argument and a blank line after each run, once it has run `runs`
+/// times.
+fn rex_runs(log: &Path, runs: usize) -> String {
+    for _ in 0..500 {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.matches("\n\n").count() >= runs {
+            return text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!(
+        "rex didn't run {runs} times: {:?}",
+        std::fs::read_to_string(log)
+    );
+}
+
+/// A `rex` in `dir` that writes down how it was run in `dir/rex.log`,
+/// and fails as Rex does if `dir/fail` is there.
+fn fake_rex(dir: &Path) {
+    let rex = dir.join("rex");
+    std::fs::write(
+        &rex,
+        "#!/bin/sh\n\
+         dir=$(dirname \"$0\")\n\
+         printf '%s\\n' \"$@\" '' >> \"$dir/rex.log\"\n\
+         if [ -e \"$dir/fail\" ]; then echo 'Error: block not found' >&2; exit 3; fi\n",
+    )
+    .expect("write");
+    let mut perms = std::fs::metadata(&rex).expect("metadata").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&rex, perms).expect("chmod");
+}
+
+#[test]
+fn ctrl_click_opens_panes_in_rex() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin = tempfile::tempdir().expect("tempdir");
+    fake_rex(bin.path());
+    std::fs::create_dir(dir.path().join("docs")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("doc.md"),
+        "[Guide](docs/guide.md#usage) and [web](https://example.org)\n",
+    )
+    .expect("write");
+    std::fs::write(dir.path().join("docs/guide.md"), "# Guide\n").expect("write");
+    let mut t = Terminal::run(
+        &exe(),
+        &["terdown", "doc.md"],
+        dir.path(),
+        None,
+        |cmd: &mut Command, _: &Path| {
+            cmd.env("REX_BLOCK", "block:test")
+                .env("REX_BIN_DIR", bin.path());
+        },
+        Vec::new(),
+    );
+    t.wait_for("the document", |out| has(out, "Guide"), || {});
+    // Ctrl+click, in SGR's encoding, on "Guide" in the first line.
+    t.type_bytes(b"\x1b[<16;3;1M\x1b[<16;3;1m");
+    let log = bin.path().join("rex.log");
+    let cwd = dir.path().canonicalize().expect("canonicalize");
+    let pane = |side: &str| {
+        [
+            "--autostart=false",
+            "split",
+            "-b",
+            "block:test",
+            "--split",
+            side,
+            "--cwd",
+            cwd.to_str().expect("UTF-8"),
+            "--",
+            exe().to_str().expect("UTF-8"),
+            "terdown",
+            "--anchor=usage",
+            cwd.join("docs/guide.md").to_str().expect("UTF-8"),
+            "",
+        ]
+        .map(|a| format!("{a}\n"))
+        .concat()
+    };
+    assert_eq!(rex_runs(&log, 1), pane("right"));
+    // With Shift, below. Rex's errors show in the bar.
+    std::fs::write(bin.path().join("fail"), "").expect("write");
+    t.type_bytes(b"\x1b[<20;3;1M\x1b[<20;3;1m");
+    assert_eq!(rex_runs(&log, 2), pane("right") + &pane("below"));
+    t.wait_for("the error", |out| has(out, "rex: block not found"), || {});
+    std::fs::remove_file(bin.path().join("fail")).expect("remove");
+    // A click on a web link opens it on the computer that shows Rex.
+    t.type_bytes(b"\x1b[<0;35;1M\x1b[<0;35;1m");
+    assert!(
+        rex_runs(&log, 3).ends_with("--autostart=false\nopen\n--\nhttps://example.org\n\n"),
+        "{}",
+        rex_runs(&log, 3)
+    );
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
+}
+
 #[test]
 fn copies_what_the_mouse_selects() {
     let dir = tempfile::tempdir().expect("tempdir");

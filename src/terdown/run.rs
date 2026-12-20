@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
@@ -16,6 +16,7 @@ use super::link::{self, Target};
 use super::{How, Request, Viewer};
 use crate::config::{self, Config};
 use crate::resume::Reporter;
+use crate::rex::{self, Rex, Side};
 use crate::terminal::reader::Reader;
 use crate::terminal::{self, ANSWER_WAIT, Mouse, Took};
 use crate::theme::Theme;
@@ -56,6 +57,8 @@ enum Next {
     /// watching, since the viewer may show another file by now.
     File(u64, std::io::Result<Vec<u8>>),
     Config(Result<Config, String>),
+    /// What went wrong when `rex` was asked to open a link.
+    Failed(String),
 }
 
 /// The file's bytes as text. Markdown is text, but a file that isn't
@@ -133,6 +136,7 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
     };
 
     let mut shown = Shown::default();
+    let rex = Rex::from_env();
     let result = async {
         // Draw the first frame in the terminal's colors, if it answers in
         // time.
@@ -186,13 +190,18 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
                     viewer.message = Some((format!("Couldn't read the file again: {e}"), true));
                 }
                 Next::Config(Ok(cfg)) => viewer.set_config(cfg),
-                Next::Config(Err(e)) => viewer.message = Some((e, true)),
+                Next::Config(Err(e)) | Next::Failed(e) => viewer.message = Some((e, true)),
             }
             if viewer.quit {
                 break;
             }
             if let Some(Request::Open(target, how)) = viewer.request.take() {
-                open(&mut viewer, target, how).await;
+                let to = Opener {
+                    launch,
+                    rex: rex.as_ref(),
+                    tx: &tx,
+                };
+                to.open(&mut viewer, target, how).await;
             }
             if std::mem::take(&mut viewer.reload) {
                 match &viewer.path {
@@ -291,34 +300,94 @@ impl Shown {
     }
 }
 
-/// Open where a link goes, in place of the document.
-async fn open(viewer: &mut Viewer, target: Target, _how: How) {
-    match target {
-        Target::File {
-            path,
-            rooted,
-            anchor,
-        } => {
-            let file = match link::locate(&path, rooted, &viewer.dir()) {
-                Ok(file) => file,
-                Err(e) => {
-                    viewer.message = Some((e, true));
+/// What opens where links go.
+struct Opener<'a> {
+    launch: &'a Launch,
+    /// The Rex pane terdown runs in, if it runs in Rex.
+    rex: Option<&'a Rex>,
+    /// Where failures of `rex` go, since it runs in the background.
+    tx: &'a UnboundedSender<Next>,
+}
+
+impl Opener<'_> {
+    /// Open where a link goes: a file in place of the document, or in
+    /// Rex in a new pane, and in Rex an address on the computer that
+    /// shows it.
+    async fn open(&self, viewer: &mut Viewer, target: Target, how: How) {
+        match target {
+            Target::File {
+                path,
+                rooted,
+                anchor,
+            } => {
+                let file = match link::locate(&path, rooted, &viewer.dir()) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        viewer.message = Some((e, true));
+                        return;
+                    }
+                };
+                // Outside Rex, there's only here.
+                let side = match how {
+                    How::Here => None,
+                    How::Right => Some(Side::Right),
+                    How::Below => Some(Side::Below),
+                };
+                if let (Some(rex), Some(side)) = (self.rex, side) {
+                    let command = self.command(&file, anchor.as_deref());
+                    let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+                    self.run(rex.split(side, &dir, &command));
                     return;
                 }
-            };
-            match tokio::fs::read(&file).await {
-                Ok(bytes) => {
-                    let name = file.display().to_string();
-                    viewer.show(Some(file), name, text(bytes), anchor);
-                }
-                Err(e) => {
-                    viewer.message = Some((format!("Couldn't read {}: {e}", file.display()), true));
+                match tokio::fs::read(&file).await {
+                    Ok(bytes) => {
+                        let name = file.display().to_string();
+                        viewer.show(Some(file), name, text(bytes), anchor);
+                    }
+                    Err(e) => {
+                        viewer.message =
+                            Some((format!("Couldn't read {}: {e}", file.display()), true));
+                    }
                 }
             }
+            Target::Url(url) => match self.rex {
+                Some(rex) => self.run(rex.open(&url)),
+                None => viewer.message = Some((format!("Only Rex can open {url}"), true)),
+            },
+            // The viewer goes to headings in the document itself.
+            Target::Anchor(_) => {}
         }
-        Target::Url(url) => viewer.message = Some((format!("Not a file: {url}"), true)),
-        // The viewer goes to headings in the document itself.
-        Target::Anchor(_) => {}
+    }
+
+    /// The command that runs terdown on `file` in another pane, at the
+    /// heading that `anchor` names: this program, by a path that works
+    /// from anywhere, as `launch` ran it, and the file by its full path.
+    fn command(&self, file: &Path, anchor: Option<&str>) -> Vec<OsString> {
+        let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+        let anchor = anchor.map(|a| OsString::from(format!("--anchor={a}")));
+        let args: Vec<&std::ffi::OsStr> = anchor
+            .iter()
+            .map(OsString::as_os_str)
+            .chain([file.as_os_str()])
+            .collect();
+        let mut command: Vec<OsString> = self
+            .launch
+            .command(&args)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        command[0] = rex::program(&self.launch.argv0).into_os_string();
+        command
+    }
+
+    /// Run a `rex` command in the background, and show why if it fails.
+    fn run(&self, cmd: tokio::process::Command) {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = rex::run(cmd).await {
+                let _ = tx.send(Next::Failed(e));
+            }
+        });
     }
 }
 
