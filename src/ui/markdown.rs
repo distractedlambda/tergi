@@ -253,6 +253,28 @@ pub struct Rendered {
     pub blocks: Vec<usize>,
     /// The lines that headings start on, in order, with their levels.
     pub headings: Vec<(usize, u8)>,
+    /// For each line, how many columns at its start the quote bars, list
+    /// markers and heading marks take up, before its own text.
+    pub prefixes: Vec<usize>,
+    /// For each line, whether it goes on from the line before, which ran
+    /// out of room.
+    pub wrapped: Vec<Wrapped>,
+}
+
+/// Whether a line of a document goes on from the line before it, which
+/// ran out of room. Search joins such lines up again, so it finds words
+/// on both sides of a wrap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wrapped {
+    /// It starts a line of its own: the first line of a block, one after
+    /// a hard break, or a line of code or of a table.
+    #[default]
+    No,
+    /// The line wrapped where a space was, which the wrap took the place
+    /// of.
+    AtSpace,
+    /// The line wrapped inside a word too long for a line.
+    InWord,
 }
 
 /// A whole document, wrapped to `width` columns, or not wrapped if
@@ -284,6 +306,8 @@ pub fn document(text: &str, width: usize, theme: &Theme, identifiers: bool) -> R
         lines: r.out,
         blocks: r.blocks,
         headings: r.headings,
+        prefixes: r.prefixes,
+        wrapped: r.wrapped,
     }
 }
 
@@ -343,6 +367,11 @@ fn trailers_start(body: &str) -> Option<usize> {
     };
     (is_trailer(first) && lines.all(|l| l.starts_with([' ', '\t']) || is_trailer(l)))
         .then_some(start)
+}
+
+/// How many columns some spans take up.
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| width(&s.content, TAB)).sum()
 }
 
 /// Replace the tabs in `s` with spaces up to the next tab stop, counting
@@ -419,6 +448,10 @@ struct Renderer<'a> {
     blocks: Vec<usize>,
     /// The lines in `out` that headings start on, with their levels.
     headings: Vec<(usize, u8)>,
+    /// For each line in `out`, the width of what `prefix` put in front.
+    prefixes: Vec<usize>,
+    /// For each line in `out`, whether it goes on from the one before.
+    wrapped: Vec<Wrapped>,
     /// Whether the next block comes after a blank line even if the text
     /// has none, as one after a document's heading does.
     gap: bool,
@@ -445,6 +478,8 @@ impl<'a> Renderer<'a> {
             block: 0,
             blocks: Vec::new(),
             headings: Vec::new(),
+            prefixes: Vec::new(),
+            wrapped: Vec::new(),
             gap: false,
         }
     }
@@ -528,10 +563,17 @@ impl<'a> Renderer<'a> {
     }
 
     fn emit(&mut self, content: Vec<Span<'static>>) {
+        self.emit_wrapped(content, Wrapped::No);
+    }
+
+    /// Add a line, which may go on from the one before.
+    fn emit_wrapped(&mut self, content: Vec<Span<'static>>, wrapped: Wrapped) {
         let mut spans = self.prefix(true);
+        self.prefixes.push(spans_width(&spans));
         spans.extend(content);
         self.out.push(Line::from(spans));
         self.blocks.push(self.block);
+        self.wrapped.push(wrapped);
         self.last_blank = false;
     }
 
@@ -548,8 +590,10 @@ impl<'a> Renderer<'a> {
                 break;
             }
         }
+        self.prefixes.push(spans_width(&spans));
         self.out.push(Line::from(spans));
         self.blocks.push(self.block);
+        self.wrapped.push(Wrapped::No);
         self.last_blank = true;
     }
 
@@ -598,8 +642,10 @@ impl<'a> Renderer<'a> {
         }
         let pieces = std::mem::take(&mut self.pieces);
         let avail = self.avail();
-        let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+        // Each line, and how it goes on from the one before.
+        let mut lines: Vec<(Vec<Span<'static>>, Wrapped)> = Vec::new();
         let mut line: Vec<Span<'static>> = Vec::new();
+        let mut wrapped = Wrapped::No;
         let mut used = 0;
         let mut space: Option<Style> = None;
         let mut i = 0;
@@ -612,7 +658,8 @@ impl<'a> Renderer<'a> {
                     i += 1;
                 }
                 Piece::Break => {
-                    lines.push(std::mem::take(&mut line));
+                    lines.push((std::mem::take(&mut line), wrapped));
+                    wrapped = Wrapped::No;
                     used = 0;
                     space = None;
                     i += 1;
@@ -633,7 +680,8 @@ impl<'a> Renderer<'a> {
                     i = end;
                     let w: usize = word.iter().map(|(s, _)| width(s, TAB)).sum();
                     if used > 0 && used + 1 + w > avail {
-                        lines.push(std::mem::take(&mut line));
+                        lines.push((std::mem::take(&mut line), wrapped));
+                        wrapped = Wrapped::AtSpace;
                         used = 0;
                         space = None;
                     }
@@ -650,7 +698,8 @@ impl<'a> Renderer<'a> {
                                 if !chunk.is_empty() {
                                     line.push(Span::styled(std::mem::take(&mut chunk), st));
                                 }
-                                lines.push(std::mem::take(&mut line));
+                                lines.push((std::mem::take(&mut line), wrapped));
+                                wrapped = Wrapped::InWord;
                                 used = 0;
                             }
                             chunk.push_str(c.text);
@@ -663,9 +712,9 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        lines.push(line);
-        for l in lines {
-            self.emit(l);
+        lines.push((line, wrapped));
+        for (l, wrapped) in lines {
+            self.emit_wrapped(l, wrapped);
         }
     }
 
@@ -1302,6 +1351,15 @@ mod tests {
             let lines = body(&text, width, &theme, true);
             let doc = document(&text, width, &theme, true);
             proptest::prop_assert_eq!(doc.lines.len(), doc.blocks.len());
+            proptest::prop_assert_eq!(doc.lines.len(), doc.prefixes.len());
+            proptest::prop_assert_eq!(doc.lines.len(), doc.wrapped.len());
+            for (i, line) in doc.lines.iter().enumerate() {
+                proptest::prop_assert!(doc.prefixes[i] <= crate::ui::text::line_width(line));
+                // A line only goes on from the one before in its block.
+                if doc.wrapped[i] != Wrapped::No {
+                    proptest::prop_assert!(i > 0 && doc.blocks[i - 1] == doc.blocks[i]);
+                }
+            }
             proptest::prop_assert!(doc.headings.windows(2).all(|w| w[0].0 < w[1].0));
             let (subj, rest) = split_message(&text);
             subject(&subj, width, Style::default(), &theme);
@@ -1359,6 +1417,27 @@ mod tests {
         assert!(starts(0).starts_with("Para") && starts(1).starts_with("Para"));
         assert!(starts(3).starts_with("- item"), "{:?}", starts(3));
         assert!(starts(5).starts_with("```"));
+    }
+
+    #[test]
+    fn lines_know_how_they_wrap() {
+        let text = "- A list item that wraps, then abcdefghijklmnopqrstuvwxyz  \nafter a break.\n\n> Quoted";
+        let r = document(text, 20, &Theme::default(), false);
+        assert_eq!(
+            plain(&r.lines),
+            [
+                "• A list item that",
+                "  wraps, then",
+                "  abcdefghijklmnopqr",
+                "  stuvwxyz",
+                "  after a break.",
+                "",
+                "│ Quoted",
+            ]
+        );
+        use Wrapped::*;
+        assert_eq!(r.wrapped, [No, AtSpace, AtSpace, InWord, No, No, No]);
+        assert_eq!(r.prefixes, [2, 2, 2, 2, 2, 0, 2]);
     }
 
     #[test]
