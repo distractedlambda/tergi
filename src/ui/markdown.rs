@@ -1,4 +1,4 @@
-//! Commit messages drawn as Markdown.
+//! Commit messages and documents drawn as Markdown.
 //!
 //! The detail pane shows a commit's message the way Markdown would
 //! render it: paragraphs are joined and wrapped again to the width of
@@ -11,11 +11,17 @@
 //! `Signed-off-by:`, keep their lines. Link reference definitions, which
 //! Markdown would hide, are shown as written. So are tables, other than
 //! lining up their columns, and HTML.
+//!
+//! `document` draws whole documents the same way, for termark, with what
+//! documents need on top. It lists the differences.
 
 use std::ops::Range;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Modifier, Style};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, MetadataBlockKind,
+    Options, Parser, Tag, TagEnd,
+};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::highlight::Language;
@@ -57,6 +63,15 @@ pub fn split_message(message: &str) -> (String, &str) {
     (subject.join(" "), body)
 }
 
+/// What the text is, which changes a few things about how it's drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flavor {
+    /// A commit message, which was written to be read as text too.
+    Message,
+    /// A document, such as a README, which termark shows.
+    Document,
+}
+
 /// The styles that the parts of a message are drawn in.
 #[derive(Clone, Copy)]
 struct Styles<'a> {
@@ -66,10 +81,16 @@ struct Styles<'a> {
     link: Style,
     heading: Style,
     syntax: SyntaxColors<'a>,
+    theme: &'a Theme,
 }
 
 impl<'a> Styles<'a> {
-    fn new(theme: &'a Theme, identifiers: bool) -> Self {
+    fn new(theme: &'a Theme, identifiers: bool, flavor: Flavor) -> Self {
+        // A document's headings are its outline, so they get a color too.
+        let heading = match flavor {
+            Flavor::Message => theme.fg,
+            Flavor::Document => theme.accent,
+        };
         Styles {
             text: Style::default().fg(theme.fg),
             dim: Style::default().fg(theme.dim),
@@ -77,8 +98,21 @@ impl<'a> Styles<'a> {
             link: Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::UNDERLINED),
-            heading: Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            heading: Style::default().fg(heading).add_modifier(Modifier::BOLD),
             syntax: theme.syntax_colors(identifiers),
+            theme,
+        }
+    }
+
+    /// The color and the label of one of GitHub's alerts.
+    fn alert(&self, kind: BlockQuoteKind) -> (Color, &'static str) {
+        let t = self.theme;
+        match kind {
+            BlockQuoteKind::Note => (t.accent, "Note"),
+            BlockQuoteKind::Tip => (t.ok, "Tip"),
+            BlockQuoteKind::Important => (t.rename_fg, "Important"),
+            BlockQuoteKind::Warning => (t.warn, "Warning"),
+            BlockQuoteKind::Caution => (t.error, "Caution"),
         }
     }
 }
@@ -88,10 +122,10 @@ impl<'a> Styles<'a> {
 /// subject that Markdown would read as something else, such as a heading
 /// or a list item, is drawn as it is.
 pub fn subject(text: &str, width: usize, style: Style, theme: &Theme) -> Vec<Line<'static>> {
-    let st = Styles::new(theme, false);
-    let mut r = Renderer::new(text, width, st);
+    let st = Styles::new(theme, false, Flavor::Message);
+    let mut r = Renderer::new(text, width, st, Flavor::Message);
     r.base = style;
-    let events: Vec<Event> = Parser::new_ext(text, options()).collect();
+    let events: Vec<Event> = Parser::new_ext(text, options(Flavor::Message)).collect();
     let inline = matches!(events.first(), Some(Event::Start(Tag::Paragraph)))
         && matches!(events.last(), Some(Event::End(TagEnd::Paragraph)))
         && events[1..events.len() - 1].iter().all(|e| {
@@ -158,13 +192,13 @@ pub fn summary(text: &str, max: usize, style: Style, theme: &Theme) -> Line<'sta
 /// `width` is 0. `identifiers` says whether code gets colors for its
 /// names, as in diffs.
 pub fn body(text: &str, width: usize, theme: &Theme, identifiers: bool) -> Vec<Line<'static>> {
-    let st = Styles::new(theme, identifiers);
+    let st = Styles::new(theme, identifiers, Flavor::Message);
     let (text, trailers) = match trailers_start(text) {
         Some(at) => (&text[..at], &text[at..]),
         None => (text, ""),
     };
-    let mut r = Renderer::new(text, width, st);
-    let parser = Parser::new_ext(text, options());
+    let mut r = Renderer::new(text, width, st, Flavor::Message);
+    let parser = Parser::new_ext(text, options(Flavor::Message));
     let mut defs: Vec<Range<usize>> = parser
         .reference_definitions()
         .iter()
@@ -210,10 +244,78 @@ pub fn body(text: &str, width: usize, theme: &Theme, identifiers: bool) -> Vec<L
     r.out
 }
 
-fn options() -> Options {
-    // Strikethrough is left out: GitHub's single tildes would strike
-    // through the text between two paths such as `~/a` and `~/b`.
-    Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+/// A Markdown document drawn for reading, as termark shows it.
+#[derive(Debug, Default)]
+pub struct Rendered {
+    pub lines: Vec<Line<'static>>,
+    /// For each line, the byte of the text where the block it belongs to
+    /// starts, such as its paragraph or its list item.
+    pub blocks: Vec<usize>,
+    /// The lines that headings start on, in order, with their levels.
+    pub headings: Vec<(usize, u8)>,
+}
+
+/// A whole document, wrapped to `width` columns, or not wrapped if
+/// `width` is 0. `identifiers` says whether code gets colors for its
+/// names.
+///
+/// It's drawn as a message body is, except for what documents need:
+///
+/// - Headings are in the accent color, after `#` marks that give their
+///   level, and a blank line always comes before and after them. That's
+///   how a reader finds their way around a document, where a commit
+///   message rarely has headings at all.
+/// - Reference definitions are hidden, as Markdown hides them, so every
+///   link but an autolink is followed by its address.
+/// - `~~` strikes through, as on GitHub. A single `~` stays as it is.
+/// - GitHub's alerts, such as `> [!NOTE]`, get a label and a color.
+/// - Front matter, YAML between `---` lines or TOML between `+++`
+///   lines at the very start, is drawn as code.
+/// - HTML comments are hidden. Other HTML is still shown as written.
+/// - The last paragraph isn't read as trailers.
+pub fn document(text: &str, width: usize, theme: &Theme, identifiers: bool) -> Rendered {
+    let st = Styles::new(theme, identifiers, Flavor::Document);
+    let mut r = Renderer::new(text, width, st, Flavor::Document);
+    for (e, range) in Parser::new_ext(text, options(Flavor::Document)).into_offset_iter() {
+        r.event(e, range);
+    }
+    r.flush();
+    Rendered {
+        lines: r.out,
+        blocks: r.blocks,
+        headings: r.headings,
+    }
+}
+
+fn options(flavor: Flavor) -> Options {
+    let both = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    match flavor {
+        // Strikethrough is left out: GitHub's single tildes would strike
+        // through the text between two paths such as `~/a` and `~/b`.
+        Flavor::Message => both,
+        // With subscripts, single tildes make one instead, which is drawn
+        // as it was written, and only `~~` strikes through.
+        Flavor::Document => {
+            both | Options::ENABLE_STRIKETHROUGH
+                | Options::ENABLE_SUBSCRIPT
+                | Options::ENABLE_GFM
+                | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+                | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
+        }
+    }
+}
+
+/// Whether some HTML is only comments, which a document hides, as a
+/// browser would.
+fn only_comments(html: &str) -> bool {
+    let mut rest = html.trim();
+    while let Some(after) = rest.strip_prefix("<!--") {
+        let Some(end) = after.find("-->") else {
+            return false;
+        };
+        rest = after[end + 3..].trim_start();
+    }
+    rest.is_empty() && !html.trim().is_empty()
 }
 
 /// Where the trailers at the end of a message body start, if its last
@@ -274,7 +376,8 @@ enum Piece {
 /// their lines.
 #[derive(Debug)]
 enum Container {
-    Quote,
+    /// A quote, with the style of its bar.
+    Quote(Style),
     Item {
         /// The marker, until the item's first line takes it.
         marker: Option<String>,
@@ -292,6 +395,7 @@ struct Table {
 struct Renderer<'a> {
     width: usize,
     st: Styles<'a>,
+    flavor: Flavor,
     /// The style of paragraph text, which inline styles are patched onto.
     base: Style,
     out: Vec<Line<'static>>,
@@ -309,15 +413,25 @@ struct Renderer<'a> {
     code: Option<(Option<Language>, String)>,
     html: Option<String>,
     table: Option<Table>,
+    /// Where the block being drawn starts in the text.
+    block: usize,
+    /// For each line in `out`, where its block starts.
+    blocks: Vec<usize>,
+    /// The lines in `out` that headings start on, with their levels.
+    headings: Vec<(usize, u8)>,
+    /// Whether the next block comes after a blank line even if the text
+    /// has none, as one after a document's heading does.
+    gap: bool,
 }
 
 impl<'a> Renderer<'a> {
-    fn new(src: &'a str, width: usize, st: Styles<'a>) -> Self {
+    fn new(src: &'a str, width: usize, st: Styles<'a>, flavor: Flavor) -> Self {
         Renderer {
             src,
             last_blank: false,
             width,
             st,
+            flavor,
             base: st.text,
             out: Vec::new(),
             containers: Vec::new(),
@@ -328,6 +442,10 @@ impl<'a> Renderer<'a> {
             code: None,
             html: None,
             table: None,
+            block: 0,
+            blocks: Vec::new(),
+            headings: Vec::new(),
+            gap: false,
         }
     }
 
@@ -371,7 +489,7 @@ impl<'a> Renderer<'a> {
             .containers
             .iter()
             .map(|c| match c {
-                Container::Quote => 2,
+                Container::Quote(_) => 2,
                 Container::Item { width, .. } => *width,
             })
             .sum();
@@ -386,11 +504,11 @@ impl<'a> Renderer<'a> {
         let mut pad = String::new();
         for c in &mut self.containers {
             match c {
-                Container::Quote => {
+                Container::Quote(bar) => {
                     if !pad.is_empty() {
                         spans.push(Span::raw(std::mem::take(&mut pad)));
                     }
-                    spans.push(Span::styled("│ ", self.st.dim));
+                    spans.push(Span::styled("│ ", *bar));
                 }
                 Container::Item { marker, width, .. } => match marker.take_if(|_| takes) {
                     Some(m) => {
@@ -413,6 +531,7 @@ impl<'a> Renderer<'a> {
         let mut spans = self.prefix(true);
         spans.extend(content);
         self.out.push(Line::from(spans));
+        self.blocks.push(self.block);
         self.last_blank = false;
     }
 
@@ -430,6 +549,7 @@ impl<'a> Renderer<'a> {
             }
         }
         self.out.push(Line::from(spans));
+        self.blocks.push(self.block);
         self.last_blank = true;
     }
 
@@ -441,9 +561,11 @@ impl<'a> Renderer<'a> {
     /// line that introduces it should stay there.
     fn begin_block(&mut self, start: usize) {
         self.flush();
-        if !self.out.is_empty() && !self.last_blank && self.blank_before(start) {
+        let gap = std::mem::take(&mut self.gap) || self.blank_before(start);
+        if !self.out.is_empty() && !self.last_blank && gap {
             self.blank();
         }
+        self.block = start;
     }
 
     /// Whether the line before the one with byte `at` in it is blank, or
@@ -598,7 +720,7 @@ impl<'a> Renderer<'a> {
             }
             Event::Html(s) => match &mut self.html {
                 Some(h) => h.push_str(&s),
-                None => self.text(&s),
+                None => self.inline_event(Event::InlineHtml(s)),
             },
             Event::Rule => {
                 self.begin_block(range.start);
@@ -615,6 +737,8 @@ impl<'a> Renderer<'a> {
             // Only inline tags come here, which don't need their place.
             Event::Start(tag) => self.start(tag, 0),
             Event::End(tag) => self.end(tag),
+            Event::InlineHtml(s) | Event::Html(s)
+                if self.flavor == Flavor::Document && only_comments(&s) => {}
             Event::Text(s) | Event::InlineHtml(s) | Event::Html(s) => self.text(&s),
             Event::Code(s) => {
                 let st = self.style().patch(self.st.code);
@@ -638,14 +762,45 @@ impl<'a> Renderer<'a> {
     fn start(&mut self, tag: Tag, at: usize) {
         match tag {
             Tag::Paragraph => self.begin_block(at),
-            Tag::Heading { .. } => {
+            Tag::Heading { level, .. } => {
+                let document = self.flavor == Flavor::Document;
+                // A document's headings are apart from what's around them,
+                // and hang under `#` marks that say their level.
+                self.gap |= document;
                 self.begin_block(at);
+                if document {
+                    let level = heading_level(level);
+                    self.headings.push((self.out.len(), level));
+                    let marker = format!("{} ", "#".repeat(usize::from(level)));
+                    let width = width(&marker, TAB);
+                    self.containers.push(Container::Item {
+                        marker: Some(marker),
+                        width,
+                    });
+                }
                 let heading = self.st.heading;
                 self.push_style(|_| heading);
             }
-            Tag::BlockQuote(_) => {
+            Tag::BlockQuote(kind) => {
                 self.begin_block(at);
-                self.containers.push(Container::Quote);
+                match kind.map(|k| self.st.alert(k)) {
+                    Some((color, label)) => {
+                        let bar = Style::default().fg(color);
+                        self.containers.push(Container::Quote(bar));
+                        let st = bar.add_modifier(Modifier::BOLD);
+                        self.pieces.push(Piece::Text(label.into(), st));
+                        self.flush();
+                    }
+                    None => self.containers.push(Container::Quote(self.st.dim)),
+                }
+            }
+            Tag::MetadataBlock(kind) => {
+                self.begin_block(at);
+                let lang = match kind {
+                    MetadataBlockKind::YamlStyle => "yaml",
+                    MetadataBlockKind::PlusesStyle => "toml",
+                };
+                self.code = Some((crate::highlight::language_for_info(lang), String::new()));
             }
             Tag::CodeBlock(kind) => {
                 self.begin_block(at);
@@ -690,6 +845,10 @@ impl<'a> Renderer<'a> {
             Tag::Emphasis => self.push_style(|s| s.add_modifier(Modifier::ITALIC)),
             Tag::Strong => self.push_style(|s| s.add_modifier(Modifier::BOLD)),
             Tag::Strikethrough => self.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT)),
+            Tag::Subscript => {
+                self.pieces.push(Piece::Text("~".into(), self.style()));
+                self.push_style(|s| s);
+            }
             Tag::Link {
                 link_type,
                 dest_url,
@@ -708,6 +867,12 @@ impl<'a> Renderer<'a> {
                 // label, the way it was written, to go with it.
                 let after = match link_type {
                     LinkType::Inline if !dest_url.is_empty() => Some(format!("({dest_url})")),
+                    // A document hides its reference definitions, as
+                    // Markdown does, so its links show their addresses.
+                    LinkType::Autolink | LinkType::Email => None,
+                    _ if self.flavor == Flavor::Document => {
+                        (!dest_url.is_empty()).then(|| format!("({dest_url})"))
+                    }
                     LinkType::Shortcut | LinkType::Collapsed => {
                         self.pieces.push(Piece::Text("[".into(), self.st.dim));
                         Some("]".into())
@@ -729,18 +894,26 @@ impl<'a> Renderer<'a> {
             TagEnd::Heading(_) => {
                 self.flush();
                 self.styles.pop();
+                if self.flavor == Flavor::Document {
+                    self.containers.pop();
+                    self.gap = true;
+                }
             }
             TagEnd::BlockQuote(_) | TagEnd::Item => {
                 self.flush();
                 self.containers.pop();
             }
-            TagEnd::CodeBlock => {
+            TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => {
                 if let Some((lang, code)) = self.code.take() {
                     self.code_block(lang, &code);
                 }
             }
             TagEnd::HtmlBlock => {
-                if let Some(h) = self.html.take() {
+                if let Some(h) = self
+                    .html
+                    .take()
+                    .filter(|h| self.flavor == Flavor::Message || !only_comments(h))
+                {
                     for line in h.trim_end_matches('\n').split('\n') {
                         let mut col = 0;
                         let line = expand_tabs(line.trim_end_matches('\r'), &mut col);
@@ -756,6 +929,10 @@ impl<'a> Renderer<'a> {
                 if let Some(t) = self.table.take() {
                     self.draw_table(t);
                 }
+            }
+            TagEnd::Subscript => {
+                self.styles.pop();
+                self.pieces.push(Piece::Text("~".into(), self.style()));
             }
             TagEnd::Link | TagEnd::Image => {
                 self.styles.pop();
@@ -859,6 +1036,17 @@ impl<'a> Renderer<'a> {
         for l in lines {
             self.emit(l);
         }
+    }
+}
+
+fn heading_level(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
     }
 }
 
@@ -1013,7 +1201,7 @@ mod tests {
             .iter()
             .map(|s| (s.content.as_ref(), s.style))
             .collect();
-        let st = Styles::new(&theme, false);
+        let st = Styles::new(&theme, false, Flavor::Message);
         assert!(spans.contains(&("foo", st.text.patch(st.code))));
         assert!(spans.contains(&("this", st.text.add_modifier(Modifier::ITALIC))));
         assert!(spans.contains(&("that", st.text.add_modifier(Modifier::BOLD))));
@@ -1112,6 +1300,9 @@ mod tests {
         ) {
             let theme = Theme::default();
             let lines = body(&text, width, &theme, true);
+            let doc = document(&text, width, &theme, true);
+            proptest::prop_assert_eq!(doc.lines.len(), doc.blocks.len());
+            proptest::prop_assert!(doc.headings.windows(2).all(|w| w[0].0 < w[1].0));
             let (subj, rest) = split_message(&text);
             subject(&subj, width, Style::default(), &theme);
             summary(&subj, width, Style::default(), &theme);
@@ -1122,6 +1313,118 @@ mod tests {
             let drawn: usize = plain(&lines).iter().map(|l| words(l)).sum();
             proptest::prop_assert!(drawn <= words(&text));
         }
+    }
+
+    fn doc(text: &str, width: usize) -> Vec<String> {
+        plain(&document(text, width, &Theme::default(), false).lines)
+    }
+
+    #[test]
+    fn documents_set_headings_apart() {
+        let text = "# Title\nText right under it.\n## Second level heading\n- a\n- b\n\n### Third";
+        let r = document(text, 16, &Theme::default(), false);
+        assert_eq!(
+            plain(&r.lines),
+            [
+                "# Title",
+                "",
+                "Text right under",
+                "it.",
+                "",
+                "## Second level",
+                "   heading",
+                "",
+                "• a",
+                "• b",
+                "",
+                "### Third",
+            ]
+        );
+        assert_eq!(r.headings, [(0, 1), (5, 2), (11, 3)]);
+        let theme = Theme::default();
+        let title = &r.lines[0].spans;
+        assert_eq!(title[0].style.fg, Some(theme.dim));
+        assert_eq!(title[1].style.fg, Some(theme.accent));
+        assert!(title[1].style.add_modifier.contains(Modifier::BOLD));
+        // A message's heading has no marks.
+        assert_eq!(render("# Title\nText", 0), ["Title", "Text"]);
+    }
+
+    #[test]
+    fn lines_know_their_blocks() {
+        let text = "Para one\nwraps here.\n\n- item\n\n```\ncode\n```";
+        let r = document(text, 10, &Theme::default(), false);
+        assert_eq!(r.lines.len(), r.blocks.len());
+        let starts = |line: usize| &text[r.blocks[line]..];
+        assert!(starts(0).starts_with("Para") && starts(1).starts_with("Para"));
+        assert!(starts(3).starts_with("- item"), "{:?}", starts(3));
+        assert!(starts(5).starts_with("```"));
+    }
+
+    #[test]
+    fn documents_hide_reference_definitions() {
+        assert_eq!(
+            doc("[a], [b][] and [c][b].\n\n[a]: /a\n[b]: /b\n\nEnd.", 0),
+            ["a (/a), b (/b) and c (/b).", "", "End."]
+        );
+        assert_eq!(
+            doc("<https://y.org> and [x](https://x.org)", 0),
+            ["https://y.org and x (https://x.org)"]
+        );
+    }
+
+    #[test]
+    fn documents_strike_through_with_two_tildes() {
+        let lines = document("~~gone~~ and ~/a or ~/b", 0, &Theme::default(), false).lines;
+        assert_eq!(plain(&lines), ["gone and ~/a or ~/b"]);
+        let gone = &lines[0].spans[0];
+        assert_eq!(gone.content, "gone");
+        assert!(gone.style.add_modifier.contains(Modifier::CROSSED_OUT));
+        assert!(
+            lines[0].spans[1..]
+                .iter()
+                .all(|s| s.style.add_modifier.is_empty())
+        );
+    }
+
+    #[test]
+    fn documents_hide_html_comments() {
+        assert_eq!(
+            doc(
+                "a\n\n<!-- hidden\nlines -->\n\nb <!-- x --> c\n\n<!-- x --> <b>kept</b>",
+                0
+            ),
+            ["a", "", "b c", "", "<!-- x --> <b>kept</b>"]
+        );
+        assert_eq!(render("a <!-- x -->", 0), ["a <!-- x -->"]);
+        assert!(only_comments("<!-- a --> <!--b-->\n"));
+        assert!(!only_comments("<!-- a"));
+        assert!(!only_comments(""));
+    }
+
+    #[test]
+    fn alerts_get_their_colors() {
+        let text = "> [!WARNING]\n> Mind the gap.\n\n> plain";
+        let lines = document(text, 0, &Theme::default(), false).lines;
+        assert_eq!(
+            plain(&lines),
+            ["│ Warning", "│ Mind the gap.", "", "│ plain"]
+        );
+        let theme = Theme::default();
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme.warn));
+        assert_eq!(lines[1].spans[0].style.fg, Some(theme.warn));
+        assert_eq!(lines[3].spans[0].style.fg, Some(theme.dim));
+        // A message doesn't know them.
+        assert_eq!(render("> [!NOTE]\n> x", 0), ["│ [!NOTE] x"]);
+    }
+
+    #[test]
+    fn front_matter_is_code() {
+        assert_eq!(
+            doc("---\ntitle: x\n---\n\n# Doc", 0),
+            ["    title: x", "", "# Doc"]
+        );
+        assert_eq!(doc("+++\na = 1\n+++\nText", 0), ["    a = 1", "Text"]);
     }
 
     #[test]
