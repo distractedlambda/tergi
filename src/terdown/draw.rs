@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 
 use super::{MARGIN, Viewer};
 use crate::ui::text::{put, put_line, truncate, width};
@@ -28,22 +28,62 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
         let y = area.y + i as u16;
         put_line(buf, x, y, line, v.hscroll, cols);
     }
+    // Mark what the search found, keeping the colors of the text. The
+    // match the search is at is drawn in reverse, as less draws them all,
+    // which stands out from the others and keeps the text as readable
+    // as it was.
+    let shown = v.scroll..v.scroll + usize::from(rows);
+    for (line, range, current) in v.marks(shown) {
+        let from = range.start.max(v.hscroll) - v.hscroll;
+        let to = range
+            .end
+            .min(v.hscroll + usize::from(cols))
+            .saturating_sub(v.hscroll);
+        if from >= to {
+            continue;
+        }
+        let style = if current {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().bg(t.find)
+        };
+        // These are on screen, so they fit.
+        let y = area.y + (line - v.scroll) as u16;
+        buf.set_style(Rect::new(x + from as u16, y, (to - from) as u16, 1), style);
+    }
     if area.height > 0 {
         bar(v, f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
     }
 }
 
-/// The bar: the document's name, or a message, and where the view is.
-fn bar(v: &Viewer, f: &mut Frame, a: Rect) {
-    let t = &v.theme;
+/// The bar: the document's name, a message or the search being typed,
+/// how many matches the search found, and where the view is.
+fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     let buf = f.buffer_mut();
+    let t = &v.theme;
     buf.set_style(a, Style::default().bg(t.bar).fg(t.dim));
     let position = v.position();
     let right = width(&position, 1) as u16 + MARGIN;
-    let at = a.right().saturating_sub(right);
+    let mut at = a.right().saturating_sub(right);
     put(buf, at, a.y, &position, right, Style::default());
+    if let Some(count) = v.count() {
+        let found = v.search.as_ref().is_some_and(|s| !s.matches.is_empty());
+        let w = width(&count, 1) as u16 + 2;
+        at = at.saturating_sub(w);
+        let fg = if found { t.fg } else { t.error };
+        put(buf, at, a.y, &count, w, Style::default().fg(fg));
+    }
     let max = at.saturating_sub(a.x + 2 * MARGIN);
     let x = a.x + MARGIN;
+    if let Some(p) = &mut v.prompt {
+        let style = Style::default().bg(t.bar).fg(t.fg);
+        put(buf, x, a.y, if p.back { "?" } else { "/" }, max, style);
+        let field = Rect::new(x + 1, a.y, max.saturating_sub(1), 1);
+        let dim = style.fg(t.dim);
+        let cursor = p.field.render(buf, field, style, dim, None, dim);
+        f.set_cursor_position(cursor);
+        return;
+    }
     let (text, fg) = match &v.message {
         Some((text, true)) => (text, t.error),
         Some((text, false)) => (text, t.fg),
@@ -68,6 +108,52 @@ mod tests {
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
+    }
+
+    #[test]
+    fn draws_the_search() {
+        use crossterm::event::{Event, KeyCode, KeyEvent};
+        use ratatui::backend::Backend as _;
+
+        let text = "Find the word, and the word again.\n\nWord.";
+        let mut v = Viewer::new("a.md".into(), text.into(), Config::default());
+        let mut term = Terminal::new(TestBackend::new(24, 5)).unwrap();
+        term.draw(|f| draw(&mut v, f)).unwrap();
+        for c in "/word".chars() {
+            v.handle(&Event::Key(KeyEvent::from(KeyCode::Char(c))));
+        }
+        term.draw(|f| draw(&mut v, f)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> = (0..5)
+            .map(|y| (0..24).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                " Find the word, and the ",
+                " word again.            ",
+                "                        ",
+                " Word.                  ",
+                " /word         1/3  All ",
+            ]
+        );
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (6, 4));
+        let theme = &v.theme;
+        let reversed = |x: u16, y: u16| buf[(x, y)].modifier.contains(Modifier::REVERSED);
+        let found = |x: u16, y: u16| buf[(x, y)].bg == theme.find;
+        // The first match is the current one.
+        assert!((10..14).all(|x| reversed(x, 0)));
+        assert!(!reversed(9, 0) && !reversed(14, 0));
+        assert!((1..5).all(|x| found(x, 1) && !reversed(x, 1)));
+        assert!((1..5).all(|x| found(x, 3)));
+        assert!(!found(5, 1) && !found(0, 3));
+        // The text keeps its colors.
+        assert_eq!(buf[(10, 0)].fg, buf[(9, 0)].fg);
+
+        v.handle(&Event::Key(KeyEvent::from(KeyCode::Enter)));
+        let s = screen(&mut v, 24, 5);
+        assert_eq!(s[4], " a.md          1/3  All ");
     }
 
     #[test]

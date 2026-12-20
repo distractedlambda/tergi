@@ -142,8 +142,8 @@ and a hunk header's is halfway between the background and a surface
 shade.
 
 Palette accents are made to be text colors, so text drawn on top of them
-is often hard to read. Backgrounds for selections, word marks and ref
-labels go through `tint` instead. It mixes in up to some share of the
+is often hard to read. Backgrounds for selections, word marks, ref
+labels and terdown's search matches go through `tint` instead. It mixes in up to some share of the
 color, but less if the text would lose too much contrast compared with
 the plain background. It never goes below a floor, so the color still
 shows. Some palettes, such as Solarized, have little contrast to spare,

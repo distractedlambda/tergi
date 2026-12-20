@@ -7,8 +7,9 @@ it changes, so it can show a document beside the editor that changes
 it.
 
 The code is in `src/terdown/`: the state and the keys in `mod.rs`
-(`Viewer`), drawing in `draw.rs`, and the command line and the main
-loop in `run.rs`. The document is drawn by `ui::markdown::document`.
+(`Viewer`), drawing in `draw.rs`, searching in `search.rs`, and the
+command line and the main loop in `run.rs`. The document is drawn by
+`ui::markdown::document`.
 
 ## Drawing the document
 
@@ -43,7 +44,9 @@ what a document needs differently from a commit message:
 - **Trailers** aren't looked for.
 
 `Rendered` also says, for each line, where its block starts in the text,
-and which lines start headings.
+how wide the quote bars and markers in front of it are, and whether it
+goes on from the line before, which wrapped. It also lists the lines
+that start headings.
 
 ## Width and position
 
@@ -63,6 +66,44 @@ block, or at its last line if it got shorter.
 When the file changes, the text is different, so blocks start
 elsewhere. The view keeps its line number instead, since an edit is
 most likely where the reader is looking.
+
+## Searching
+
+`/` and `?` open a prompt in the bar, a single-line `TextArea`, to
+search down or up. Search looks through the drawn lines, not the
+Markdown (`search.rs`). That is what the reader sees and wants to find:
+a link's address, a word that was bold, a heading's text. It leaves out
+quote bars, list markers and heading marks, from `Rendered::prefixes`,
+so a search for `#` doesn't find every heading. Lines that wrapped are
+joined again, with a space where the wrap took the place of one
+(`Rendered::wrapped`), so a phrase is found wherever the wrap fell.
+That also makes the matches the same at any width, which is what lets
+the current match keep its number when the width changes. Lines that
+are apart in the text, such as the lines of code, aren't joined. A
+query is plain text, and it ignores case unless it has a capital
+letter, like vim's `smartcase`.
+
+The search runs again on each key, which is quick for any document
+someone reads in a terminal. The view follows the first match from
+where it was when the prompt opened: down from the top line of that
+screen, or up from its bottom line, so a match already on screen comes
+first. If there's none, the view goes back there, as it does on Esc,
+which also brings back the search from before. The place to go back to
+is kept across a new width the way the top line is.
+
+`n` and `N` go on from the current match if it's on screen, and
+otherwise from the screen, as the prompt does. A match comes into view
+in the middle of the screen if it isn't all on it, and sideways if it's
+in code past the edge. Going past an end goes on from the other, and
+says so in the bar, as vim does. When the file changes, the matches
+move, so there is no current match until the next `n`.
+
+Every match gets the theme's `find` background, a tint of the palette's
+yellow, and keeps its text colors. The current match is drawn in
+reverse, as less draws every match: that stands out from a tint in
+every palette, and its text keeps the contrast it had. A yellow strong
+enough to stand out would be too light under light text in a dark
+palette and too dark under dark text in a light one.
 
 ## Reading the file
 
@@ -112,15 +153,24 @@ program status, since it is never busy.
 - The unit tests in `src/terdown/mod.rs` check scrolling and its
   limits, the jumps between headings, sideways scrolling, wrapping to
   the text width, and keeping the place across new widths, settings
-  and text. `src/terdown/draw.rs` checks a drawn frame and its bar.
+  and text. They also type searches: following the first match,
+  cancelling, `n` and `N` in both directions, and the current match
+  across a new width. `src/terdown/draw.rs` checks a drawn frame, its
+  bar, and a search's marks and prompt.
+- The unit tests in `src/terdown/search.rs` check matches across
+  wraps, case, what's left out, wide letters, and where `n` goes from.
+  A property test checks that the width doesn't change the matches.
 - `tests/terdown.rs` runs the executable on a pseudo-terminal: it
   draws the file, leaves the mouse to the terminal and puts mode 1007
-  back, shows the file again after it's replaced, and reports the file
-  by its full path. Into a pipe, it prints plain text.
+  back, shows the file again after it's replaced, searches it, and
+  reports the file by its full path. Into a pipe, it prints plain
+  text.
 
 ## Known gaps
 
-- There is no search, and no way to follow a link.
+- There is no way to follow a link.
+- Search takes plain text, not regular expressions, and keeps no
+  history of what was searched for.
 - Images show their text and address, and HTML other than comments
   shows as written.
 - Footnotes, math and definition lists aren't parsed, so they show as

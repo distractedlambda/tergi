@@ -1,7 +1,7 @@
 //! terdown, run as the real executable on a pseudo-terminal
 //! (`src/terdown/`): it draws the document, follows changes to the file,
-//! tells the terminal how to bring it back, and leaves the mouse to the
-//! terminal.
+//! searches it, tells the terminal how to bring it back, and leaves the
+//! mouse to the terminal.
 
 use std::path::Path;
 use std::process::Command;
@@ -53,6 +53,39 @@ fn draws_the_document_and_follows_the_file() {
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");
     assert!(has(&out, "\x1b[?1007r"), "the mode is put back");
+}
+
+#[test]
+fn searches_the_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text: Vec<String> = (0..60)
+        .map(|i| match i {
+            45 => format!("Paragraph {i} has a needle in it."),
+            _ => format!("Paragraph {i} has some words in it."),
+        })
+        .collect();
+    std::fs::write(dir.path().join("doc.md"), text.join("\n\n")).expect("write");
+    let mut t = terdown(dir.path(), "doc.md", None);
+    t.wait_for("the document", |out| has(out, "Paragraph 0 "), || {});
+    assert!(!has(&t.output(), "Paragraph 45"));
+    t.type_bytes(b"/Needle");
+    t.wait_for("no matches", |out| has(out, "No matches"), || {});
+    // Backspace, as terminals send it, and Enter. The screen only gets
+    // what changed, so this looks for the match drawn in reverse, and
+    // for the file's name back in the bar.
+    let start = t.output().len();
+    t.type_bytes(b"\x7f\x7f\x7f\x7f\x7f\x7fneedle\r");
+    t.wait_for(
+        "the match",
+        |out| {
+            let new = &out[start..];
+            has(new, "\x1b[7m") && has(new, "doc.md")
+        },
+        || {},
+    );
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
 }
 
 #[test]

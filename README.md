@@ -630,8 +630,21 @@ and GitHub's alerts, such as `> [!NOTE]`, get a label and a color.
 | `}` / `{` | Go to the next or the previous heading |
 | `h` / `l`, left and right arrows | Scroll sideways, for wide code and tables |
 | `0` | Scroll all the way back to the left |
+| `/` / `?` | Search down or up |
+| `n` / `N` | Go to the next match, or the one before |
 | `r` | Read the file again |
-| `q`, Esc | Quit |
+| Esc | Clear the search, or quit if there's none |
+| `q` | Quit |
+
+A search looks through the text as it's drawn, so it finds a link's
+text and address but not the `*` around a word, and it finds a phrase
+even where a line wraps in the middle of it. It ignores case unless
+what you type has a capital letter. As you type, the view goes to the
+first match, every match gets a yellow background, and the bar counts
+them. Enter keeps the search, Esc goes back to where you were, and
+Enter with nothing typed searches for the last thing again. `n` goes
+on from the match it's at, or from the top of the screen if you've
+scrolled away from it.
 
 terdown leaves the mouse to the terminal, so you can select text in it
 to copy. The wheel scrolls in most terminals, which send arrow keys for

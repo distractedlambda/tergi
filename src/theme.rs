@@ -62,6 +62,8 @@ pub struct Theme {
     pub badge_fg: Color,
     pub tag_fg: Color,
     pub rename_fg: Color,
+    /// The background of the text a search found, in terdown.
+    pub find: Color,
     pub lanes: [Color; 8],
     /// The colors that identifiers get when the user turns that on. Each
     /// name always gets the same one (see `SyntaxColors`).
@@ -757,6 +759,7 @@ impl Theme {
             badge_fg: rgb(p.fg),
             tag_fg: rgb(p.yellow),
             rename_fg: rgb(p.magenta),
+            find: tint(p.yellow, 30, 15),
             lanes: p.lanes.map(rgb),
             identifiers,
         }
@@ -2094,6 +2097,7 @@ mod tests {
                 ("del_bg", t.del_bg),
                 ("del_emph", t.del_emph),
                 ("hover", t.hover),
+                ("find", t.find),
                 ("bar_hover", t.bar_hover),
                 ("file_hover", t.file_hover),
                 ("hunk_hover", t.hunk_hover),

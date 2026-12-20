@@ -7,6 +7,9 @@
 
 pub mod draw;
 pub mod run;
+pub mod search;
+
+use std::ops::Range;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -14,6 +17,8 @@ use crate::config::Config;
 use crate::theme::{TerminalColors, Theme};
 use crate::ui::markdown::{self, Rendered};
 use crate::ui::text::line_width;
+use crate::ui::textarea::{Outcome, TextArea};
+use search::Search;
 
 /// The blank columns on each side of the document.
 pub const MARGIN: u16 = 1;
@@ -48,6 +53,25 @@ pub struct Viewer {
     pub suspend: bool,
     /// Whether the user asked to read the file again.
     pub reload: bool,
+    /// The search whose matches are marked, if there is one.
+    pub search: Option<Search>,
+    /// The search being typed in the bar, after `/` or `?`.
+    pub prompt: Option<Prompt>,
+}
+
+/// A search being typed in the bar. The view follows the first match as
+/// the query changes, from where it was when the prompt opened.
+pub struct Prompt {
+    pub field: TextArea,
+    /// Whether it searches up the document, after `?`.
+    pub back: bool,
+    /// Where the view was, and the search before this one, which come
+    /// back if the prompt is cancelled.
+    scroll: usize,
+    hscroll: usize,
+    before: Option<Search>,
+    /// Whether the first match is only past an end of the document.
+    wrapped: bool,
 }
 
 impl Viewer {
@@ -69,6 +93,8 @@ impl Viewer {
             quit: false,
             suspend: false,
             reload: false,
+            search: None,
+            prompt: None,
         }
     }
 
@@ -89,6 +115,10 @@ impl Viewer {
             return;
         }
         self.text = text;
+        // The matches move, and the next search goes on from the view.
+        for s in self.searches() {
+            s.current = None;
+        }
         if let Some(w) = self.wrapped {
             self.render(w);
             self.clamp();
@@ -132,10 +162,19 @@ impl Viewer {
         self.view = (cols, rows);
         let w = self.wrap_width(cols);
         if self.wrapped != Some(w) {
-            let anchor = self.anchor();
+            // A search being typed keeps where the view was before it
+            // too, to go back to.
+            let anchor = self.anchor(self.scroll);
+            let before = self.prompt.as_ref().and_then(|p| self.anchor(p.scroll));
             self.render(w);
             if let Some((block, k)) = anchor {
                 self.scroll = self.line_in_block(block, k);
+            }
+            if let Some((block, k)) = before {
+                let line = self.line_in_block(block, k);
+                if let Some(p) = &mut self.prompt {
+                    p.scroll = line;
+                }
             }
         }
         self.clamp();
@@ -145,13 +184,24 @@ impl Viewer {
         self.doc = markdown::document(&self.text, width, &self.theme, self.cfg.rainbow_identifiers);
         self.widest = self.doc.lines.iter().map(line_width).max().unwrap_or(0);
         self.wrapped = Some(width);
+        let doc = std::mem::take(&mut self.doc);
+        for s in self.searches() {
+            s.find(&doc);
+        }
+        self.doc = doc;
     }
 
-    /// Where the top line is in the text: the start of its block, and how
-    /// many lines into it.
-    fn anchor(&self) -> Option<(usize, usize)> {
-        let block = *self.doc.blocks.get(self.scroll)?;
-        let before = self.doc.blocks[..self.scroll]
+    /// The search, and the one that a cancelled prompt brings back.
+    fn searches(&mut self) -> impl Iterator<Item = &mut Search> {
+        let before = self.prompt.as_mut().and_then(|p| p.before.as_mut());
+        self.search.iter_mut().chain(before)
+    }
+
+    /// Where a line, such as the top one, is in the text: the start of
+    /// its block, and how many lines into it.
+    fn anchor(&self, line: usize) -> Option<(usize, usize)> {
+        let block = *self.doc.blocks.get(line)?;
+        let before = self.doc.blocks[..line]
             .iter()
             .rev()
             .take_while(|&&b| b == block)
@@ -178,9 +228,13 @@ impl Viewer {
         self.doc.lines.len().saturating_sub(self.rows())
     }
 
+    /// The columns that the document has on screen.
+    fn room(&self) -> usize {
+        usize::from(self.view.0.saturating_sub(2 * MARGIN))
+    }
+
     fn max_hscroll(&self) -> usize {
-        let room = usize::from(self.view.0.saturating_sub(2 * MARGIN));
-        self.widest.saturating_sub(room)
+        self.widest.saturating_sub(self.room())
     }
 
     fn clamp(&mut self) {
@@ -226,15 +280,24 @@ impl Viewer {
     }
 
     pub fn handle(&mut self, e: &Event) {
-        if let Event::Key(k) = e
-            && k.kind != KeyEventKind::Release
-        {
-            self.key(*k);
+        match e {
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.key(*k),
+            Event::Paste(s) => {
+                if let Some(p) = &mut self.prompt {
+                    p.field.paste(s);
+                    self.typed();
+                }
+            }
+            _ => {}
         }
     }
 
     fn key(&mut self, k: KeyEvent) {
         self.message = None;
+        if self.prompt.is_some() {
+            self.prompt_key(k);
+            return;
+        }
         let rows = isize::try_from(self.rows()).unwrap_or(isize::MAX).max(1);
         let half = (rows / 2).max(1);
         if k.modifiers.contains(KeyModifiers::CONTROL) {
@@ -254,6 +317,12 @@ impl Viewer {
             return;
         }
         match k.code {
+            KeyCode::Char('/') => self.open_prompt(false),
+            KeyCode::Char('?') => self.open_prompt(true),
+            KeyCode::Char('n') => self.next_match(false),
+            KeyCode::Char('N') => self.next_match(true),
+            // Esc takes away the marks of a search before it quits.
+            KeyCode::Esc if self.search.is_some() => self.search = None,
             KeyCode::Char('q' | 'Q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Enter => self.scroll_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_by(-1),
@@ -273,6 +342,190 @@ impl Viewer {
         }
     }
 
+    /// Start typing a search, which goes up the document if `back`.
+    fn open_prompt(&mut self, back: bool) {
+        self.prompt = Some(Prompt {
+            field: TextArea::new(false),
+            back,
+            scroll: self.scroll,
+            hscroll: self.hscroll,
+            before: self.search.take(),
+            wrapped: false,
+        });
+    }
+
+    fn prompt_key(&mut self, k: KeyEvent) {
+        let Some(p) = &mut self.prompt else {
+            return;
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let outcome = match k.code {
+            KeyCode::Char('c') if ctrl => Outcome::Cancel,
+            KeyCode::Char('z') if ctrl => {
+                self.suspend = true;
+                Outcome::Ignored
+            }
+            // As in vim and less, deleting past the start gives up.
+            KeyCode::Backspace if p.field.text().is_empty() => Outcome::Cancel,
+            _ => p.field.handle_key(k),
+        };
+        match outcome {
+            Outcome::Handled => self.typed(),
+            Outcome::Submit => self.submit(),
+            Outcome::Cancel => self.cancel(),
+            Outcome::Ignored => {}
+        }
+    }
+
+    /// Search for the query as typed so far, and show its first match
+    /// from where the view was when the prompt opened, or show that view
+    /// again if there's none.
+    fn typed(&mut self) {
+        let Some(p) = &self.prompt else {
+            return;
+        };
+        let query = p.field.text();
+        if self.search.as_ref().map(|s| s.query.as_str()) == Some(query.as_str()) {
+            return;
+        }
+        let (scroll, back) = (p.scroll, p.back);
+        self.scroll = scroll;
+        self.hscroll = p.hscroll;
+        self.search = None;
+        let mut wrapped = false;
+        if !query.is_empty() {
+            let mut s = Search::new(query, back);
+            s.find(&self.doc);
+            let next = s.next(back, scroll..scroll + self.rows());
+            self.search = Some(s);
+            if let Some((i, w)) = next {
+                wrapped = w;
+                self.go(i);
+            }
+        }
+        if let Some(p) = &mut self.prompt {
+            p.wrapped = wrapped;
+        }
+    }
+
+    /// Keep the search typed in the prompt. With nothing typed, search
+    /// again for what was searched for before, in the prompt's direction,
+    /// as vim and less do.
+    fn submit(&mut self) {
+        let Some(p) = self.prompt.take() else {
+            return;
+        };
+        if p.field.text().is_empty() {
+            self.search = p.before.map(|s| Search { back: p.back, ..s });
+            self.next_match(false);
+            return;
+        }
+        match &self.search {
+            Some(s) if s.matches.is_empty() => {
+                self.message = Some((format!("Not found: {}", s.query), true));
+            }
+            Some(_) if p.wrapped => self.message = Some((wrapped_message(p.back), false)),
+            _ => {}
+        }
+    }
+
+    /// Put the view and the search back as they were before the prompt.
+    fn cancel(&mut self) {
+        let Some(p) = self.prompt.take() else {
+            return;
+        };
+        self.scroll = p.scroll;
+        self.hscroll = p.hscroll;
+        self.search = p.before;
+        self.clamp();
+    }
+
+    /// Go to the next match, in the search's direction or with `reverse`
+    /// the other way.
+    fn next_match(&mut self, reverse: bool) {
+        let Some(s) = &self.search else {
+            self.message = Some(("Nothing to search for yet: type / first".into(), false));
+            return;
+        };
+        let back = s.back != reverse;
+        match s.next(back, self.scroll..self.scroll + self.rows()) {
+            Some((i, wrapped)) => {
+                self.go(i);
+                if wrapped {
+                    self.message = Some((wrapped_message(back), false));
+                }
+            }
+            None => self.message = Some((format!("Not found: {}", s.query), true)),
+        }
+    }
+
+    /// Make match `i` the current one, and bring it into view if it isn't
+    /// all on screen, in the middle of it.
+    fn go(&mut self, i: usize) {
+        let Some(s) = &mut self.search else {
+            return;
+        };
+        let Some(&m) = s.matches.get(i) else {
+            return;
+        };
+        s.current = Some(i);
+        let rows = self.rows();
+        if m.start.line < self.scroll || m.end.line >= self.scroll + rows {
+            let tall = m.end.line - m.start.line + 1;
+            self.scroll = m.start.line.saturating_sub(rows.saturating_sub(tall) / 2);
+        }
+        // A match on more than one line is in a paragraph, which fits the
+        // view unless it's very narrow, so its first line is enough.
+        let room = self.room();
+        let (from, to) = (m.start.col, m.end.col.max(m.start.col));
+        if from < self.hscroll || to > self.hscroll + room {
+            self.hscroll = if to <= room {
+                0
+            } else {
+                from.saturating_sub(room.saturating_sub(to - from) / 2)
+            };
+        }
+        self.clamp();
+    }
+
+    /// The parts of matches on `lines` to mark: each one's line, its
+    /// columns, and whether it's the current match.
+    pub fn marks(&self, lines: Range<usize>) -> Vec<(usize, Range<usize>, bool)> {
+        let mut out = Vec::new();
+        let Some(s) = self.search.as_ref().filter(|_| !lines.is_empty()) else {
+            return out;
+        };
+        let first = s.matches.partition_point(|m| m.end.line < lines.start);
+        for (i, m) in s.matches.iter().enumerate().skip(first) {
+            if m.start.line >= lines.end {
+                break;
+            }
+            for line in m.start.line.max(lines.start)..=m.end.line.min(lines.end - 1) {
+                let Some(l) = self.doc.lines.get(line) else {
+                    break;
+                };
+                let prefix = self.doc.prefixes.get(line).copied().unwrap_or(0);
+                if let Some(cols) = m.cols(line, prefix, line_width(l)) {
+                    out.push((line, cols, s.current == Some(i)));
+                }
+            }
+        }
+        out
+    }
+
+    /// How many matches the search found, for the bar: which one it's
+    /// at, if it's at one.
+    pub fn count(&self) -> Option<String> {
+        let s = self.search.as_ref()?;
+        Some(match (s.current, s.matches.len()) {
+            (_, 0) if self.prompt.is_some() => "No matches".into(),
+            (_, 0) => return None,
+            (Some(i), n) => format!("{}/{n}", i + 1),
+            (None, 1) => "1 match".into(),
+            (None, n) => format!("{n} matches"),
+        })
+    }
+
     /// The terminal's title: terdown and the file's name.
     pub fn title(&self) -> Option<String> {
         if !self.cfg.terminal_title {
@@ -282,6 +535,15 @@ impl Viewer {
             .file_name()
             .map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned());
         Some(crate::util::one_line(&format!("terdown: {name}"), 200))
+    }
+}
+
+/// What to say when a search goes on past an end of the document.
+fn wrapped_message(back: bool) -> String {
+    if back {
+        "Hit the top, went on from the bottom".into()
+    } else {
+        "Hit the bottom, went on from the top".into()
     }
 }
 
@@ -440,6 +702,204 @@ mod tests {
         assert_eq!(v.scroll, keep(&v));
         assert!(v.lines().iter().all(|l| line_width(l) <= 20));
         assert_eq!(v.theme.id, "dracula");
+    }
+
+    fn typed(v: &mut Viewer, s: &str) {
+        for c in s.chars() {
+            press(v, KeyCode::Char(c));
+        }
+    }
+
+    /// 40 paragraphs, with a needle in the 6th and the 31st.
+    fn haystack() -> String {
+        (0..40)
+            .map(|i| match i {
+                5 | 30 => format!("Paragraph {i} has a needle in it."),
+                _ => format!("Paragraph {i} has some words in it."),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The line that the current match starts on.
+    fn current_line(v: &Viewer) -> usize {
+        let s = v.search.as_ref().unwrap();
+        s.matches[s.current.unwrap()].start.line
+    }
+
+    #[test]
+    fn searches_as_the_query_is_typed() {
+        let mut v = viewer(&haystack());
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "need");
+        // The 6th paragraph is on line 10, which comes to the middle.
+        assert_eq!(current_line(&v), 10);
+        assert_eq!(v.scroll, 6);
+        assert_eq!(v.count().as_deref(), Some("1/2"));
+        typed(&mut v, "x");
+        assert_eq!(v.scroll, 0, "with no matches, the view goes back");
+        assert_eq!(v.count().as_deref(), Some("No matches"));
+        press(&mut v, KeyCode::Backspace);
+        press(&mut v, KeyCode::Enter);
+        assert!(v.prompt.is_none());
+        assert_eq!((v.scroll, v.message.as_ref()), (6, None));
+
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(current_line(&v), 60);
+        assert_eq!(v.count().as_deref(), Some("2/2"));
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(current_line(&v), 10);
+        assert_eq!(
+            v.message.as_ref().map(|m| m.0.as_str()),
+            Some("Hit the bottom, went on from the top")
+        );
+        press(&mut v, KeyCode::Char('N'));
+        assert_eq!(current_line(&v), 60);
+        assert!(v.message.as_ref().unwrap().0.starts_with("Hit the top"));
+
+        // Scrolled away from the current match, `n` goes on from the
+        // top of the screen.
+        press(&mut v, KeyCode::Char('g'));
+        assert_eq!(v.count().as_deref(), Some("2/2"));
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(current_line(&v), 10);
+
+        // Esc takes the marks away first, and then quits.
+        press(&mut v, KeyCode::Esc);
+        assert!(v.search.is_none() && !v.quit);
+        assert_eq!(v.count(), None);
+        press(&mut v, KeyCode::Esc);
+        assert!(v.quit);
+    }
+
+    #[test]
+    fn cancelling_brings_back_the_view_and_the_search() {
+        let mut v = viewer(&haystack());
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "needle");
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Char('G'));
+        let bottom = v.scroll;
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "paragraph 1 ");
+        assert_eq!(v.scroll, 0);
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(v.scroll, bottom);
+        assert_eq!(v.search.as_ref().unwrap().query, "needle");
+        assert!(!v.quit);
+        // So does deleting past the start, and Ctrl+C.
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "w");
+        press(&mut v, KeyCode::Backspace);
+        assert!(v.prompt.is_some());
+        press(&mut v, KeyCode::Backspace);
+        assert!(v.prompt.is_none());
+        assert_eq!(v.search.as_ref().unwrap().query, "needle");
+        // A new width while typing keeps the place to go back to.
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "needle");
+        v.layout(20, 10);
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(v.lines()[v.scroll - 1].to_string(), "Paragraph 34 has");
+        v.layout(80, 10);
+        assert_eq!(v.scroll, bottom);
+        press(&mut v, KeyCode::Char('/'));
+        v.handle(&Event::Paste("some\nwords".into()));
+        assert_eq!(v.search.as_ref().unwrap().query, "some words");
+        v.handle(&Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(v.prompt.is_none() && !v.quit);
+        assert_eq!(v.search.as_ref().unwrap().query, "needle");
+    }
+
+    #[test]
+    fn searches_up_and_again() {
+        let mut v = viewer(&haystack());
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('G'));
+        press(&mut v, KeyCode::Char('?'));
+        typed(&mut v, "needle");
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(current_line(&v), 60);
+        // `n` goes on up, and `N` down.
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(current_line(&v), 10);
+        assert_eq!(v.message, None);
+        press(&mut v, KeyCode::Char('N'));
+        assert_eq!(current_line(&v), 60);
+        // `/` and Enter search down for the same thing.
+        press(&mut v, KeyCode::Char('/'));
+        press(&mut v, KeyCode::Enter);
+        assert!(!v.search.as_ref().unwrap().back);
+        assert_eq!(current_line(&v), 10);
+        assert!(v.message.is_some(), "it went on from the top");
+    }
+
+    #[test]
+    fn says_when_nothing_is_found() {
+        let mut v = viewer(&haystack());
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(
+            v.message,
+            Some(("Nothing to search for yet: type / first".into(), false))
+        );
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "Needle");
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(v.message, Some(("Not found: Needle".into(), true)));
+        assert_eq!(v.count(), None);
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(v.message, Some(("Not found: Needle".into(), true)));
+        // The file may come to have it.
+        v.set_text(haystack().replace("a needle", "a Needle"));
+        assert_eq!(v.count().as_deref(), Some("2 matches"));
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(current_line(&v), 10);
+    }
+
+    #[test]
+    fn the_current_match_stays_at_any_width() {
+        let mut v = viewer(&haystack());
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "a needle");
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Char('n'));
+        v.layout(20, 10);
+        let s = v.search.as_ref().unwrap();
+        assert_eq!(s.current, Some(1));
+        // The paragraph wraps between "a" and "needle".
+        let m = s.matches[1];
+        assert_eq!(v.lines()[m.start.line].to_string(), "Paragraph 30 has a");
+        assert_eq!(m.end.line, m.start.line + 1);
+        assert_eq!(
+            v.marks(m.start.line..m.start.line + 2),
+            [(m.start.line, 17..18, true), (m.end.line, 0..6, true)]
+        );
+        assert_eq!(v.marks(m.end.line..m.end.line + 1).len(), 1);
+        assert!(v.marks(0..0).is_empty());
+    }
+
+    #[test]
+    fn brings_matches_in_wide_code_into_view() {
+        let code = format!("{}needle{}", "x".repeat(150), "x".repeat(150));
+        let text = format!("Text.\n\n```\n{code}\n```\n\nA needle at the end.");
+        let mut v = viewer(&text);
+        v.layout(42, 10);
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "needle");
+        // The code is indented by 4, and the view has 40 columns, so the
+        // match comes to their middle.
+        assert_eq!(current_line(&v), 2);
+        assert_eq!(v.hscroll, 4 + 150 - 17);
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Char('n'));
+        assert_eq!(v.hscroll, 0);
     }
 
     #[test]
