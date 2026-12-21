@@ -34,6 +34,7 @@ mod scala;
 mod sh;
 mod shrubbery;
 mod swift;
+mod tex;
 mod toml;
 mod verilog;
 mod vhdl;
@@ -150,6 +151,11 @@ pub enum Language {
     JavaScript,
     Json,
     Kotlin,
+    /// LaTeX documents, and plain TeX, which reads the same way.
+    Latex,
+    /// LaTeX's packages and classes, which LaTeX reads with `@` as a
+    /// letter.
+    LatexPackage,
     LlvmIr,
     Lua,
     Makefile,
@@ -284,6 +290,12 @@ impl Language {
             }
             // Scripts, such as `build.gradle.kts`, are Kotlin too.
             "kt" | "kts" => Some(Language::Kotlin),
+            // LaTeX's kernel is in `.ltx` files, and docstrip's installers
+            // in `.ins` files.
+            "tex" | "ltx" | "latex" | "ins" => Some(Language::Latex),
+            // Packages, classes, the options of classes such as
+            // `size10.clo`, and the font definitions that NFSS reads.
+            "sty" | "cls" | "clo" | "fd" => Some(Language::LatexPackage),
             "ll" => Some(Language::LlvmIr),
             // LuaRocks describes packages in Lua.
             "lua" | "rockspec" => Some(Language::Lua),
@@ -452,6 +464,7 @@ impl Language {
             }
             Language::Json => json::lex(text, &mut out),
             Language::Kotlin => kotlin::lex(text, &mut out),
+            Language::Latex | Language::LatexPackage => tex::lex(text, self, &mut out),
             Language::LlvmIr => llvm::lex(text, &mut out),
             Language::Lua => lua::lex(text, &mut out),
             Language::Makefile => makefile::lex(text, &mut out),
@@ -713,6 +726,8 @@ mod tests {
         "a.ts",
         "a.json",
         "a.kt",
+        "a.tex",
+        "a.sty",
         "a.ll",
         "a.lua",
         "Makefile",
@@ -1303,6 +1318,55 @@ mod tests {
             "<iframe>",
             "<xmp>",
         ]);
+        // Pieces of TeX and LaTeX, such as control sequences, `^^`
+        // sequences, text that LaTeX reads verbatim, and the commands that
+        // change the categories of characters.
+        pieces.extend([
+            "\\",
+            "\\foo",
+            "\\@",
+            "\\a@b",
+            "%",
+            "^^M",
+            "^^5c",
+            "^^^^00e9",
+            "^^",
+            "#1",
+            "##",
+            "$",
+            "&",
+            "~",
+            "\\verb|",
+            "\\verb*",
+            "\\begin{verbatim}",
+            "\\end{verbatim}",
+            "\\begin{comment}",
+            "\\end{comment}",
+            "\\begin{lstlisting}[language=Python]",
+            "\\end{lstlisting}",
+            "\\begin{minted}{rust}",
+            "\\end{minted}",
+            "\\begin{Verbatim}",
+            "\\end{Verbatim}",
+            "\\begin{filecontents}{a}",
+            "\\end{filecontents}",
+            "\\makeatletter",
+            "\\makeatother",
+            "\\ExplSyntaxOn",
+            "\\ExplSyntaxOff",
+            "\\cs_new:Npn",
+            "\\catcode`\\%=12 ",
+            "\\catcode`\\{=12 ",
+            "\\catcode 92=12 ",
+            "\\url{",
+            "\\href{",
+            "\\lstinline|",
+            "\\mintinline{python}{",
+            "\\begingroup",
+            "\\endgroup",
+            "\\def\\verb",
+            "\\let\\a",
+        ]);
         // Pieces of gitignore patterns.
         pieces.extend(["!", "**/", "?", "[!a-]", "[[:alpha:]]", "\\#"]);
         // Lines that choose how the rest of a Racket file is read.
@@ -1439,6 +1503,17 @@ mod tests {
             Some(Language::Java)
         );
         assert_eq!(Language::for_path("a/B.kt"), Some(Language::Kotlin));
+        assert_eq!(Language::for_path("paper/main.tex"), Some(Language::Latex));
+        assert_eq!(Language::for_path("base/latex.ltx"), Some(Language::Latex));
+        assert_eq!(Language::for_path("x/a.ins"), Some(Language::Latex));
+        assert_eq!(Language::for_path("a.sty"), Some(Language::LatexPackage));
+        assert_eq!(Language::for_path("x/b.cls"), Some(Language::LatexPackage));
+        assert_eq!(
+            Language::for_path("size10.clo"),
+            Some(Language::LatexPackage)
+        );
+        assert_eq!(Language::for_path("t1cmr.fd"), Some(Language::LatexPackage));
+        assert_eq!(Language::for_path("a.dtx"), None);
         assert_eq!(
             Language::for_path("x/build.gradle.kts"),
             Some(Language::Kotlin)
@@ -1911,7 +1986,7 @@ mod tests {
 mod reference {
     use super::Language;
 
-    const LANGUAGES: [Language; 35] = [
+    const LANGUAGES: [Language; 37] = [
         Language::C,
         Language::Cmake,
         Language::Cpp,
@@ -1927,6 +2002,8 @@ mod reference {
         Language::JavaScript,
         Language::Json,
         Language::Kotlin,
+        Language::Latex,
+        Language::LatexPackage,
         Language::LlvmIr,
         Language::Lua,
         Language::Makefile,

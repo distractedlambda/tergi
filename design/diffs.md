@@ -728,8 +728,8 @@ Racket and Scribble, `shrubbery.rs` for Rhombus, `elisp.rs` for Emacs
 Lisp, `sh.rs` for shell
 scripts, `fish.rs` for fish scripts, `dockerfile.rs` for Dockerfiles, `toml.rs` for TOML, `yaml.rs` for YAML, `zig.rs` for Zig,
 `llvm.rs` for LLVM IR, `lua.rs` for Lua, `makefile.rs` for Makefiles, `verilog.rs` for Verilog and SystemVerilog,
-`vhdl.rs` for VHDL, `xml.rs` for XML and XML DTDs,
-`markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
+`vhdl.rs` for VHDL, `xml.rs` for XML and XML DTDs, `tex.rs` for TeX and
+LaTeX, `markdown.rs` for Markdown, and `gitignore.rs` for `.gitignore` files.
 A lexer turns text into `Tokens`: byte ranges, each with a `Kind` such as `Comment`,
 `Keyword` or `Escape`. Plain text has no token. An identifier that gets
 no other color is an `Identifier` token, which gets a color from its
@@ -2941,6 +2941,134 @@ isn't what the script sees, so it's colored as any other value. The
 tokenizer drops the second attribute with the same name, so only the
 first `onclick` of a tag is a handler.
 
+### TeX and LaTeX
+
+`tex.rs` reads a file the way TeX does, following the tokenizer of
+LuaTeX 1.18, `get_next` in `textoken.c`. Files ending in `.tex`,
+`.ltx`, `.latex` or docstrip's `.ins` are LaTeX documents, and plain
+TeX reads the same way. Files ending in `.sty`, `.cls`, `.clo` or
+`.fd` are LaTeX's packages, classes, class options and font
+definitions, which LaTeX reads with `@` as a letter. Markdown code
+blocks marked `latex` or `tex` get colors too.
+
+TeX reads a line at a time. A line ends at a line feed, a carriage
+return or both, as in web2c's `input_line`. TeX takes the spaces off
+its end, but not tabs, and puts the end-of-line character in their
+place, which is a carriage return unless `\endlinechar` says
+otherwise. Then it turns the characters into tokens by their
+categories, which `\catcode` sets:
+
+- A `\` starts a control sequence. A control word, a run of letters
+  such as `\section`, gets the keyword color. A control symbol, one
+  other character such as `\%` or `\\`, gets the escape color, and so
+  does an active character, such as `~`. A `\` at the end of a line is
+  a control symbol for the end-of-line character.
+- `{` and `}` get the punctuation color, and `$`, `&`, `^` and `_` the
+  operator color. `#` gets the lifetime color, with the digit or `#`
+  after it, as in `#1` and `##`.
+- `%` starts a comment, which runs to the end of the line. An
+  end-of-line character in the middle of a line ends it there, and TeX
+  skips the rest, which gets the comment color too.
+- `^^` and a character or two hex digits stand for another character,
+  as in `^^M` and `^^5c`, and `^^^^` and `^^^^^^` take four and six.
+  The character has its own category, so `^^5cfoo` is a control word
+  and `^^25` starts a comment. Otherwise a character written this way
+  gets the escape color. In a control sequence's name, TeX replaces
+  the sequence with its character and reads the name again, so
+  `\caf^^^^00e9` is one word. A `^^` at the end of a line takes the
+  end-of-line character and makes an `M`.
+- Letters, other characters and spaces get no color. Spaces and ends
+  of lines after a control word, at the start of a line and after
+  another space are skipped, and an empty line is a `\par`.
+
+The categories are LuaLaTeX's. Most control characters are invalid,
+the form feed and the soft hyphen are active, and the byte order mark
+is ignored. LuaLaTeX and XeLaTeX make the letters and marks of
+Unicode letters, and `char::is_alphabetic` is close to that.
+
+The categories change as TeX reads, and the rest of a file reads
+differently after they do. The lexer can't run TeX's macros, but
+documents and packages mostly change the categories in a few ways that
+it follows:
+
+- An assignment to `\catcode`, as in ``\catcode`\@=11`` or
+  `\catcode 37=12`. The number can be a character, as in `` `\@ ``,
+  decimal, octal after `'`, hex after `"`, or one of LaTeX's
+  constants, such as `\active` and `\@ne`. TeX reads the tokens of a
+  number up to the first one that isn't a digit, before it makes the
+  assignment, so the `%` in ``\catcode`\%=12%`` is still a comment.
+  Where the number comes from a macro or a register, we can't know it,
+  and nothing changes. `\endlinechar` and `\@makeother` are followed
+  the same way.
+- `\makeatletter` and `\makeatother`, and expl3's `\ExplSyntaxOn` and
+  `\ExplSyntaxOff`. expl3's syntax ignores spaces, tabs and the ends
+  of lines, makes `_` and `:` letters and makes `~` a space.
+  `\ProvidesExplPackage`, `\ProvidesExplClass` and `\ProvidesExplFile`
+  turn it on after their four arguments.
+- The end of a group undoes the changes made in it, unless they were
+  `\global`. A group is a pair of braces, `\bgroup` and `\egroup`,
+  `\begingroup` and `\endgroup`, or an environment's `\begin` and
+  `\end`. expl3's syntax is local too.
+
+A definition is in braces, but the assignments in it only happen when
+the macro runs, and the lexer can't tell a definition from a group.
+Most of what an assignment in a definition does stops at its `}`, so
+that is mostly harmless. But one that makes a brace or an escape
+something else, as in ``\def\x{\catcode`\{=12 }``, changes what the
+`}` is and the rest of the file with it. So inside braces, assignments
+that make a character an escape or a brace, or stop it from being one,
+change nothing. A control sequence that `\def`, `\let`,
+`\newcommand`, expl3's `\cs_new:Npn` and the like name isn't run
+either, so `\def\verb` doesn't start verbatim text.
+
+LaTeX reads some text verbatim, where every character is an other
+character, so it can hold `\`, `%` and braces. That text gets the
+string color, and so do its delimiters. Each command and environment
+decides where the text starts and ends, and the lexer follows them:
+
+- `\verb` takes the first character after it, after any spaces, as its
+  delimiter, unless it's a `*`, which makes `\verb*`. The text ends at
+  the next one or at the end of the line. A `\verb` at the end of a
+  line takes the end of the line as its delimiter, and the whole next
+  line as its text.
+- The kernel's `verbatim` and `verbatim*` start right after the
+  `\begin{...}`, and end at the first `\end{verbatim}`, in the middle of
+  a line too. The rest of that line is read as usual.
+- listings reads the options of `lstlisting` in brackets only on the
+  line of the `\begin`, and drops the rest of that line. The body ends
+  at the first `\end{lstlisting}` from the next line on.
+- fancyvrb's `Verbatim`, `BVerbatim` and `LVerbatim` read their options
+  the same way. The body ends at a line whose first `\end{` ends the
+  environment, and the text before and after it on that line is
+  dropped. minted's `minted` reads its options and language as usual,
+  and its body the same way.
+- The comment package drops the rest of the line of
+  `\begin{comment}`, and the body ends at a line that holds
+  `\end{comment}` and nothing else. The body gets the comment color.
+- `filecontents` and `filecontents*` read their options and the file's
+  name as usual, and drop the rest of the line. The body ends at the
+  first `\end{filecontents}` in a line, and the rest of that line is
+  dropped.
+- hyperref reads the URL of `\url`, `\nolinkurl` and `\href` with `%`,
+  `#`, `_` and the end of the line active, and `&` and `:` other
+  characters, so that a URL can hold them. Braces still nest, and `\`
+  still starts a control sequence. The URL gets the attribute color,
+  as a link's destination does in Markdown. The text of `\href` is
+  read the same way but colored as usual.
+- `\lstinline`, `\mintinline` and `\mint` take their code between two
+  of the same character or in braces, and it ends at the end of the
+  line.
+
+Dropped text gets the comment color. The code of `lstlisting` and
+`\lstinline` with a `language` option that tergi knows, such as
+`language=Python`, and of `minted`, `\mintinline` and `\mint` in a
+language that tergi knows, is lexed in that language. Its delimiters
+then get the punctuation color.
+
+Names of environments in `\begin{...}` and `\end{...}` are
+identifiers, so an environment's `\begin` and `\end` have the same
+color.
+
 ### Rainbow identifiers
 
 With `rainbow_identifiers` on, which is the default, each `Identifier`
@@ -2955,7 +3083,8 @@ The C, C++, CMake, Groovy, Java, JavaScript, HipHop.js, TypeScript, Kotlin, Pyth
 Lua, Verilog, SystemVerilog, VHDL, Racket, Scribble, Rhombus and Emacs Lisp lexers mark identifiers. The XML lexer
 marks the names in the declarations of DTDs, but not in tags. The Dockerfile
 lexer marks variables, the names that `ARG`, `ENV` and `LABEL` set,
-and images and stages. The TOML, YAML and JSON
+and images and stages. The TeX lexer marks the names of LaTeX's
+environments. The TOML, YAML and JSON
 lexers mark the names in keys, so each key in a config file has the
 same color everywhere it appears. Markdown and gitignore have nothing
 that is really a name, so their lexers don't mark anything.
@@ -3623,7 +3752,7 @@ as the cells go by, and `draw_code` uses it too.
   doesn't fit in what the files above it left of the 1 MiB.
 - Only C, C++, CMake, Groovy, HTML, Java, JavaScript, HipHop.js, TypeScript, JSON, Kotlin, Python, Rust, Scala, Swift, shell scripts,
   fish scripts, Dockerfiles, Makefiles, Zig, LLVM IR, Lua, Verilog, SystemVerilog,
-  VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TOML, YAML, XML, XML DTDs, Markdown and `.gitignore`
+  VHDL, Racket, Rhombus, Scribble, Emacs Lisp, TeX, LaTeX, TOML, YAML, XML, XML DTDs, Markdown and `.gitignore`
   files are highlighted. That leaves out CSS, JSX, and
   so `.jsx` and `.tsx` files, zsh, and Luau, whose `.luau` files have
   types and strings that Lua doesn't.
