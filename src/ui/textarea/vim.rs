@@ -781,6 +781,15 @@ impl Ed<'_> {
         }
     }
 
+    /// Vim's `u_save` for the rows from `top` through `bottom`: undo
+    /// counts all of them as changed, even the ones that stay the same.
+    fn save_rows(&mut self, top: usize, bottom: usize) {
+        let after = self.last_row().saturating_sub(bottom);
+        if let Some(c) = self.t.vim.undo.last_mut() {
+            c.range = Some((top, after));
+        }
+    }
+
     fn sync_undo(&mut self) {
         let v = &mut self.t.vim;
         if !v.open {
@@ -2153,10 +2162,7 @@ impl Ed<'_> {
         // saves all the lines for it.
         self.set(cursor_start);
         self.begin_change();
-        let after = self.last_row() - end;
-        if let Some(c) = self.t.vim.undo.last_mut() {
-            c.range = Some((start, after));
-        }
+        self.save_rows(start, end);
         let mut saved = keep.then_some(cursor_start);
         self.t.row = start;
         self.t.col = 0;
@@ -2674,6 +2680,7 @@ impl Ed<'_> {
     fn visual_case(&mut self, case: Case) {
         let (start, end, oap) = self.visual_region(false, false);
         self.begin_change();
+        self.save_rows(start.row, end.row);
         let (from, to) = self.char_region(start, end, &oap);
         self.map_graphemes(from, to, |g| {
             let mut chars = g.chars();
@@ -2690,6 +2697,7 @@ impl Ed<'_> {
             return;
         }
         self.begin_change();
+        self.save_rows(start.row, end.row);
         let (from, to) = self.char_region(start, end, &oap);
         self.map_graphemes(from, to, |_| c.to_string());
         self.set(from);
@@ -3058,6 +3066,20 @@ mod tests {
         assert_eq!(t.text(), "straße");
         send(&mut t, &mut reg, "4l~");
         assert_eq!(t.text(), "straẞe");
+    }
+
+    #[test]
+    fn undoing_visual_case_and_replace_goes_back_to_the_first_row() {
+        // Vim saves every row of the selection for undo, so the cursor
+        // goes back to the first one even when only the last changed.
+        for keys in ["ve~", "veU", "verx"] {
+            let (mut t, mut reg) = normal("\n\né", 0, 0);
+            send(&mut t, &mut reg, keys);
+            assert_ne!(t.text(), "\n\né", "{keys}");
+            send(&mut t, &mut reg, "u");
+            assert_eq!(t.text(), "\n\né");
+            assert_eq!(t.cursor(), (0, 0), "{keys}");
+        }
     }
 
     #[test]
