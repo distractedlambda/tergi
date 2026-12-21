@@ -54,6 +54,8 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
         expl: None,
         naming: 0,
         global: false,
+        short_verbs: HashMap::new(),
+        skipping: None,
     };
     while let Some(t) = lexer.next() {
         lexer.token(&t);
@@ -292,10 +294,12 @@ impl<'a> Input<'a> {
                 self.state = State::NewLine;
                 continue;
             }
-            let start = self.buf[self.loc].start;
+            let Unit { ch, start, end } = self.buf[self.loc];
             self.loc += 1;
-            let mut ch = self.buf[self.loc - 1].ch;
-            let mut reduced = false;
+            let mut ch = ch;
+            // A unit can be a `^^` sequence that TeX replaced while it
+            // read a control sequence's name before it.
+            let mut reduced = end - start > ch.len_utf8();
             let what = loop {
                 let c = cat.get(ch);
                 match c {
@@ -580,6 +584,12 @@ struct Lexer<'a, 'o> {
     naming: u8,
     /// Whether the last control sequence was `\global`.
     global: bool,
+    /// The characters that `\MakeShortVerb` made short forms of `\verb`,
+    /// with the categories they had before.
+    short_verbs: HashMap<char, u8>,
+    /// How many conditionals deep we are in the text that an `\iffalse`
+    /// skips, while it does.
+    skipping: Option<u32>,
 }
 
 impl Lexer<'_, '_> {
@@ -612,6 +622,21 @@ impl Lexer<'_, '_> {
 
     /// Color a token and do what it does to the categories.
     fn token(&mut self, t: &Tok) {
+        if let Some(depth) = self.skipping {
+            self.color(t);
+            self.skip(t, depth);
+            return;
+        }
+        if let What::Char { ch, cat: ACTIVE } = t.what
+            && self.naming == 0
+            && self.short_verbs.contains_key(&ch)
+        {
+            // Read the text as `\verb` would, from this delimiter on.
+            self.pushed.push(t.clone());
+            self.rewind();
+            self.delimited(self.input.loc, Kind::String, None);
+            return;
+        }
         self.color(t);
         let named = self.naming > 0;
         match &t.what {
@@ -619,6 +644,13 @@ impl Lexer<'_, '_> {
                 let global = std::mem::replace(&mut self.global, name == "global");
                 if named {
                     self.naming -= 1;
+                } else if name == "iffalse" && self.starts_line(t) {
+                    // An `\iffalse` that starts a line comments out what
+                    // follows. Elsewhere, it's mostly in a definition or a
+                    // trick with braces, as in `\iffalse{\fi`, or names a
+                    // conditional's value, as in
+                    // `\expandafter\let\csname ifx\endcsname\iffalse`.
+                    self.skipping = Some(0);
                 } else {
                     self.command(name, global);
                 }
@@ -636,6 +668,37 @@ impl Lexer<'_, '_> {
         }
     }
 
+    /// Whether only spaces and tabs come before a token on its line.
+    fn starts_line(&self, t: &Tok) -> bool {
+        let start = self.input.line_start;
+        start <= t.start
+            && self.text[start..t.start]
+                .trim_matches([' ', '\t'])
+                .is_empty()
+    }
+
+    /// Follow the conditionals in the text that an `\iffalse` skips, `depth`
+    /// of them deep, as TeX does: it reads the tokens without running
+    /// them, braces too, until the `\fi` or `\else` of the `\iffalse`.
+    /// Only TeX's own conditionals count, and LaTeX's internal ones from
+    /// `\newif`, whose names have an `@`. Other names that start with
+    /// `if` can be macros, such as `\ifthenelse`.
+    fn skip(&mut self, t: &Tok, depth: u32) {
+        let What::Cs { name, .. } = &t.what else {
+            return;
+        };
+        self.skipping = match name.as_str() {
+            "fi" | "else" if depth == 0 => None,
+            "fi" => Some(depth - 1),
+            "if" | "ifcat" | "ifnum" | "ifdim" | "ifodd" | "ifvmode" | "ifhmode" | "ifmmode"
+            | "ifinner" | "ifvoid" | "ifhbox" | "ifvbox" | "ifx" | "ifeof" | "iftrue"
+            | "iffalse" | "ifcase" | "ifdefined" | "ifcsname" | "iffontchar" | "ifincsname"
+            | "ifprimitive" | "ifabsnum" | "ifabsdim" | "ifcondition" => Some(depth + 1),
+            n if n.starts_with("if") && n.contains('@') => Some(depth + 1),
+            _ => Some(depth),
+        };
+    }
+
     /// A parameter such as `#1` in a definition, or `##` for a `#` in
     /// one, is colored as one token.
     fn parameter(&mut self, t: &Tok) {
@@ -643,6 +706,7 @@ impl Lexer<'_, '_> {
             return;
         };
         let joins = n.start == t.end
+            && !n.reduced
             && match n.what {
                 What::Char { ch, cat: OTHER } => ch.is_ascii_digit(),
                 What::Char { cat: PARAMETER, .. } => true,
@@ -697,6 +761,8 @@ impl Lexer<'_, '_> {
                 }
             }
             "verb" => self.verb(),
+            "MakeShortVerb" | "DefineShortVerb" => self.short_verb(true),
+            "DeleteShortVerb" | "UndefineShortVerb" => self.short_verb(false),
             "url" | "nolinkurl" => self.url(false),
             "href" => self.url(true),
             "lstinline" => self.inline_code(false),
@@ -856,6 +922,29 @@ impl Lexer<'_, '_> {
         }
     }
 
+    /// Read the next token that isn't a space with `^^M` active, as
+    /// LaTeX does when it looks for the options of an environment that
+    /// reads its body verbatim, so that they must be on the same line.
+    /// Where the end-of-line character isn't `^^M`, as in expl3's syntax,
+    /// they needn't.
+    fn next_on_line(&mut self) -> Option<Tok> {
+        let old = self.cat.get('\r');
+        self.cat.set('\r', ACTIVE);
+        let t = self.next_nonspace();
+        self.cat.set('\r', old);
+        t
+    }
+
+    /// Color the tokens that were read ahead as they are. A verbatim
+    /// environment's `\@ifnextchar[` reads the token after it before it
+    /// changes the categories, so TeX reads that one as usual, though the
+    /// environment drops it.
+    fn keep_read_ahead(&mut self) {
+        for t in std::mem::take(&mut self.pushed) {
+            self.color(&t);
+        }
+    }
+
     /// Read an undelimited argument, a group in braces or a single token,
     /// and color it without running it. Returns the range of the text
     /// inside the braces.
@@ -890,15 +979,11 @@ impl Lexer<'_, '_> {
     /// while looking for the `[`, as fancyvrb and listings do, so that
     /// the brackets must start on the same line.
     fn optional(&mut self, same_line: bool) -> Option<Range<usize>> {
-        let eol = self.input.end_line_char;
-        let old = eol.map(|c| self.cat.get(c));
-        if let Some(c) = eol.filter(|_| same_line) {
-            self.cat.set(c, ACTIVE);
-        }
-        let open = self.next_nonspace();
-        if let (Some(c), Some(cat)) = (eol, old) {
-            self.cat.set(c, cat);
-        }
+        let open = if same_line {
+            self.next_on_line()
+        } else {
+            self.next_nonspace()
+        };
         let open = open?;
         if !open.is_char('[', OTHER) {
             self.pushed.push(open);
@@ -984,13 +1069,21 @@ impl Lexer<'_, '_> {
             "verbatim" | "verbatim*" => self.raw_body(&name, EndRule::Verbatim, None),
             "comment" => self.raw_body(&name, EndRule::WholeLine, None),
             "lstlisting" => {
-                let lang = self
-                    .optional(true)
-                    .and_then(|r| listings_language(&self.text[r]));
+                // listings looks for a token after the options too.
+                let options = self.optional(true);
+                if options.is_some()
+                    && let Some(t) = self.next_on_line()
+                {
+                    self.pushed.push(t);
+                }
+                self.keep_read_ahead();
+                let lang = options.and_then(|r| listings_language(&self.text[r]));
                 self.raw_body(&name, EndRule::Listings, lang);
             }
             "Verbatim" | "Verbatim*" | "BVerbatim" | "BVerbatim*" | "LVerbatim" | "LVerbatim*" => {
-                self.optional(true);
+                if self.optional(true).is_none() {
+                    self.keep_read_ahead();
+                }
                 self.raw_body(&name, EndRule::FancyVerb, None);
             }
             "minted" => {
@@ -1184,6 +1277,61 @@ impl Lexer<'_, '_> {
         self.delimited(i, Kind::String, None);
     }
 
+    /// Make a character a short form of `\verb`, as `\MakeShortVerb{\|}`,
+    /// `\MakeShortVerb*` and fancyvrb's `\DefineShortVerb` do, or stop
+    /// it from being one, as `\DeleteShortVerb` does. The character
+    /// becomes active, and its old category comes back when it stops.
+    fn short_verb(&mut self, on: bool) {
+        let mut t = self.next_nonspace();
+        // The `*` of `\MakeShortVerb*` and the options of
+        // `\DefineShortVerb` change how the text looks, not where it ends.
+        if let Some(star) = t.take_if(|t| t.is_char('*', OTHER)) {
+            self.color(&star);
+            t = self.next_nonspace();
+        }
+        if let Some(open) = t.take_if(|t| t.is_char('[', OTHER)) {
+            self.pushed.push(open);
+            self.optional(false);
+            t = self.next_nonspace();
+        }
+        let Some(mut t) = t else {
+            return;
+        };
+        let braced = t.cat() == Some(BEGIN_GROUP);
+        if braced {
+            self.color(&t);
+            let Some(inner) = self.next_nonspace() else {
+                return;
+            };
+            t = inner;
+        }
+        let c = match &t.what {
+            What::Cs { name, .. } if name.chars().count() == 1 => name.chars().next(),
+            _ => None,
+        };
+        let Some(c) = c else {
+            self.pushed.push(t);
+            return;
+        };
+        self.color(&t);
+        if braced && let Some(close) = self.next_nonspace() {
+            if close.cat() == Some(END_GROUP) {
+                self.color(&close);
+            } else {
+                self.pushed.push(close);
+            }
+        }
+        if on {
+            let old = self.cat.get(c);
+            if old != ACTIVE {
+                self.short_verbs.insert(c, old);
+                self.assign(c, ACTIVE, false);
+            }
+        } else if let Some(old) = self.short_verbs.remove(&c) {
+            self.assign(c, old, false);
+        }
+    }
+
     /// Color text that starts with the delimiter at unit `i` and ends at
     /// the next one or at the end of the line. Text in a language we know
     /// is lexed in it, and its delimiters are punctuation.
@@ -1215,10 +1363,10 @@ impl Lexer<'_, '_> {
         }
     }
 
-    /// Read the arguments of `\url{...}` or `\href{...}{...}` as hyperref
-    /// does, with `%`, `#`, `_` and the end of the line active and `&`
-    /// other, so that a URL can hold them. The URL gets the attribute
-    /// color. `\href`'s text is read the same way, but colored as usual.
+    /// Read the URL of `\url{...}` or `\href{...}{...}` as hyperref does,
+    /// with `%`, `#`, `_` and `^^M` active and `&` and `:` other, so that
+    /// it can hold them, and give it the attribute color. `\href`'s text
+    /// comes after that and is read as usual.
     fn url(&mut self, href: bool) {
         if href {
             self.optional(false);
@@ -1238,9 +1386,7 @@ impl Lexer<'_, '_> {
         for c in ['&', ':'] {
             self.assign(c, OTHER, false);
         }
-        if let Some(c) = self.input.end_line_char {
-            self.assign(c, ACTIVE, false);
-        }
+        self.assign('\r', ACTIVE, false);
         let mut depth = 1;
         while let Some(t) = self.next() {
             match t.cat() {
@@ -1253,9 +1399,6 @@ impl Lexer<'_, '_> {
                 break;
             }
             self.push(t.start..t.end, Kind::Attribute);
-        }
-        if href {
-            self.argument();
         }
         self.end_group(GroupKind::Semi);
     }
@@ -1608,8 +1751,47 @@ mod tests {
         // Characters that TeX ignores or rejects get a color only when
         // they're written as `^^` sequences.
         assert_eq!(tokens("a\u{1}b^^01c\u{feff}"), [("^^01", Escape)]);
+        // A sequence right after a control word's name is replaced while
+        // TeX reads the name.
+        assert_eq!(
+            tokens("\\relax^^J"),
+            [("\\relax", Keyword), ("^^J", Escape)]
+        );
         // A `^` that doesn't start a sequence is a superscript.
         assert_eq!(tokens("x^^é"), [("^^", Operator)]);
+    }
+
+    #[test]
+    fn short_verbs() {
+        let text = "\\MakeShortVerb{\\|} |a%b| x |c\n\\DeleteShortVerb\\| |x|";
+        assert_eq!(
+            tokens(text),
+            [
+                ("\\MakeShortVerb", Keyword),
+                ("{", Punctuation),
+                ("\\|", Escape),
+                ("}", Punctuation),
+                ("|a%b|", String),
+                ("|c", String),
+                ("\\DeleteShortVerb", Keyword),
+                ("\\|", Escape),
+            ]
+        );
+        // Only while the character is active.
+        assert_eq!(
+            tokens("{\\MakeShortVerb*\\+}+x+ {\\MakeShortVerb\\+ +%+}"),
+            [
+                ("{", Punctuation),
+                ("\\MakeShortVerb", Keyword),
+                ("\\+", Escape),
+                ("}", Punctuation),
+                ("{", Punctuation),
+                ("\\MakeShortVerb", Keyword),
+                ("\\+", Escape),
+                ("+%+", String),
+                ("}", Punctuation),
+            ]
+        );
     }
 
     #[test]
@@ -1721,7 +1903,9 @@ mod tests {
     #[test]
     fn listings() {
         // The options must be on the line of the `\begin`, and the rest of
-        // it is dropped. The body is lexed in the language they name.
+        // it is dropped, but for a token that LaTeX reads before listings
+        // changes the categories, after the options or the `\begin`. The
+        // body is lexed in the language they name.
         let text = "\\begin{lstlisting}[language=Python] gone\ndef f(): # c\n    pass \\end{lstlisting} \\x";
         assert_eq!(
             tokens(text),
@@ -1729,7 +1913,7 @@ mod tests {
                 ("\\begin", Keyword),
                 ("{", Punctuation),
                 ("}", Punctuation),
-                (" gone", Comment),
+                ("one", Comment),
                 ("def", Keyword),
                 ("():", Punctuation),
                 ("# c", Comment),
@@ -1738,6 +1922,65 @@ mod tests {
                 ("{", Punctuation),
                 ("}", Punctuation),
                 ("\\x", Keyword),
+            ]
+        );
+    }
+
+    #[test]
+    fn iffalse() {
+        // An `\iffalse` that starts a line skips the text up to its `\fi`
+        // without running it, braces included, and counts the
+        // conditionals in it. One elsewhere does nothing.
+        let text = "\\iffalse { \\makeatletter\n\\ifx\\verb|\\fi|\\a@b\n\\fi}\\a@b \\verb|x|\n\
+                    \\let\\y\\iffalse\\verb|x|";
+        assert_eq!(
+            tokens(text),
+            [
+                ("\\iffalse", Keyword),
+                ("{", Punctuation),
+                ("\\makeatletter", Keyword),
+                ("\\ifx\\verb", Keyword),
+                ("\\fi", Keyword),
+                ("\\a", Keyword),
+                ("\\fi", Keyword),
+                ("}", Punctuation),
+                ("\\a", Keyword),
+                ("\\verb", Keyword),
+                ("|x|", String),
+                ("\\let\\y\\iffalse\\verb", Keyword),
+                ("|x|", String),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_after_listings_begin() {
+        // A comment takes the end of the line, so the token that LaTeX
+        // reads ahead comes from the next line, and the rest of that one
+        // is dropped too.
+        let text = "\\begin{lstlisting} % c\n$oo\nbar\n\\end{lstlisting}\n\
+                    \\begin{Verbatim}[frame=single] % c\nfoo\n\\end{Verbatim}";
+        assert_eq!(
+            tokens(text),
+            [
+                ("\\begin", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
+                ("% c", Comment),
+                ("$", Operator),
+                ("oo", Comment),
+                ("bar\n", String),
+                ("\\end", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
+                ("\\begin", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
+                (" % c", Comment),
+                ("foo\n", String),
+                ("\\end", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
             ]
         );
     }
@@ -1965,8 +2208,8 @@ mod tests {
 
     #[test]
     fn urls() {
-        // A URL can hold `%`, `#`, `_` and `&`, and `\href`'s text is read
-        // the same way.
+        // A URL can hold `%`, `#`, `_` and `&`, but `\href`'s text is read
+        // as usual.
         let text = "\\url{http://a.b/c%20d#e_f&g}%x\n\\href{http://x.y/?a=1&b=2}{50% off_now}%y";
         assert_eq!(
             tokens(text),
@@ -1980,10 +2223,7 @@ mod tests {
                 ("{", Punctuation),
                 ("http://x.y/?a=1&b=2", Attribute),
                 ("}{", Punctuation),
-                ("%", Escape),
-                ("_", Escape),
-                ("}", Punctuation),
-                ("%y", Comment),
+                ("% off_now}%y", Comment),
             ]
         );
     }

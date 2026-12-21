@@ -2983,8 +2983,8 @@ categories, which `\catcode` sets:
 
 The categories are LuaLaTeX's. Most control characters are invalid,
 the form feed and the soft hyphen are active, and the byte order mark
-is ignored. LuaLaTeX and XeLaTeX make the letters and marks of
-Unicode letters, and `char::is_alphabetic` is close to that.
+is ignored. LuaLaTeX and XeLaTeX make Unicode's letters and marks
+letters, and `char::is_alphabetic` is close to that.
 
 The categories change as TeX reads, and the rest of a file reads
 differently after they do. The lexer can't run TeX's macros, but
@@ -3021,6 +3021,19 @@ change nothing. A control sequence that `\def`, `\let`,
 `\newcommand`, expl3's `\cs_new:Npn` and the like name isn't run
 either, so `\def\verb` doesn't start verbatim text.
 
+TeX skips the text after an `\iffalse` up to its `\fi` or `\else`,
+reading it without running it. An `\iffalse` that starts a line, as in
+a block of text that is commented out, makes the lexer do the same: it
+colors the text as usual, but doesn't follow the commands in it, and
+braces there don't make groups. Like TeX, it counts the conditionals in
+between, so that a `\fi` ends the right one. Those are TeX's own, such
+as `\ifx` and `\ifnum`, and LaTeX's internal ones from `\newif`, which
+have an `@` in their names, but not other names that start with `if`,
+which can be macros, such as `\ifthenelse`. An `\iffalse` elsewhere on
+a line is mostly in a definition, or a trick with braces such as
+`\iffalse{\fi`, so the lexer doesn't skip anything after it. Nor can it
+tell which other conditionals are false.
+
 LaTeX reads some text verbatim, where every character is an other
 character, so it can hold `\`, `%` and braces. That text gets the
 string color, and so do its delimiters. Each command and environment
@@ -3036,12 +3049,18 @@ decides where the text starts and ends, and the lexer follows them:
   a line too. The rest of that line is read as usual.
 - listings reads the options of `lstlisting` in brackets only on the
   line of the `\begin`, and drops the rest of that line. The body ends
-  at the first `\end{lstlisting}` from the next line on.
+  at the first `\end{lstlisting}` from the next line on. Looking for
+  the `[` of the options, LaTeX reads the token after `\begin{...}`
+  with the usual categories, but the end of the line active. listings
+  reads one more token that way after the options. Those tokens keep
+  their colors, though listings drops them. A comment there takes the
+  end of the line, so the token comes from the next line, and listings
+  drops the rest of that line too.
 - fancyvrb's `Verbatim`, `BVerbatim` and `LVerbatim` read their options
-  the same way. The body ends at a line whose first `\end{` ends the
-  environment, and the text before and after it on that line is
-  dropped. minted's `minted` reads its options and language as usual,
-  and its body the same way.
+  the same way, but for the token after them. The body ends at a line
+  whose first `\end{` ends the environment, and the text before and
+  after it on that line is dropped. minted's `minted` reads its
+  options and language as usual, and its body the same way.
 - The comment package drops the rest of the line of
   `\begin{comment}`, and the body ends at a line that holds
   `\end{comment}` and nothing else. The body gets the comment color.
@@ -3054,10 +3073,14 @@ decides where the text starts and ends, and the lexer follows them:
   characters, so that a URL can hold them. Braces still nest, and `\`
   still starts a control sequence. The URL gets the attribute color,
   as a link's destination does in Markdown. The text of `\href` is
-  read the same way but colored as usual.
+  read as usual.
 - `\lstinline`, `\mintinline` and `\mint` take their code between two
   of the same character or in braces, and it ends at the end of the
   line.
+- shortvrb's and fancyvrb's `\MakeShortVerb{\|}` and `\DefineShortVerb`
+  make a character active and start `\verb` with it, so that `|...|`
+  is verbatim text, until `\DeleteShortVerb` and
+  `\UndefineShortVerb` give the character its category back.
 
 Dropped text gets the comment color. The code of `lstlisting` and
 `\lstinline` with a `language` option that tergi knows, such as
@@ -3900,6 +3923,34 @@ as the cells go by, and `draw_code` uses it too.
   `#lang datalog`, are lexed the way the file's name suggests. In a
   `.rkt` file, that's the default reader. `#reader scribble/reader`
   always gets the default reader.
+- The TeX lexer doesn't run macros, so it only follows the changes to
+  the categories that a file makes itself, in the ways that the TeX
+  section lists. It doesn't see a class or package that makes a
+  character a short form of `\verb`, as `ltxdoc` makes `|`, nor an
+  environment that reads its body verbatim and that a document defines
+  itself, as with listings' `\lstnewenvironment` or fancyvrb's
+  `\DefineVerbatimEnvironment`. It can't tell which conditionals are
+  false but for an `\iffalse` that starts a line, and it lexes the text
+  after `\end{document}` or `\endinput`, which TeX never reads.
+- A command that reads text verbatim, such as `\verb` or `\url`, only
+  does so where TeX runs it as it reads the text. In another command's
+  argument or in a definition, TeX has already read the text as usual,
+  but the TeX lexer reads it verbatim anyway.
+- `\url` reads as hyperref's does. Without hyperref, url.sty's `\url`
+  reads `\` as another character too, and the lexer doesn't follow its
+  `\path` or the commands that `\urldef` and `\DeclareUrlCommand` make.
+- LuaLaTeX makes Unicode's combining marks letters, such as the
+  combining acute accent, but `char::is_alphabetic` leaves most of them
+  out, so one ends a control word for the TeX lexer.
+- LuaTeX reads a `^^` before a character past ASCII in a control
+  sequence's name as a `^^` sequence for the character's first byte,
+  which breaks its UTF-8. The TeX lexer takes the whole character.
+- In listings' languages whose strings take escapes, such as Python's,
+  a `\` right before `\end{lstlisting}` keeps the listing from ending
+  there. The TeX lexer ends it.
+- Docstrip's `.dtx` files aren't highlighted. LaTeX typesets them with
+  `%` ignored, as their text is in comments that docstrip takes out
+  when it makes the package.
 - Rainbow identifiers only look at the name. Two different variables
   with the same name get the same color. With 16 colors or fewer, two
   different names often share one too.
