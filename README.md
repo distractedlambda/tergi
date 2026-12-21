@@ -132,19 +132,21 @@ for any command by name.
 ### The detail pane
 
 The detail pane has three levels. At first, `j` and `k` move between
-files, and the commit message and details at the top. `l` or Enter goes
-into the selected file's hunks, where `j` and `k` move from hunk to
-hunk, on into the next file. Another `l` or Enter goes into the hunk's
-lines, where `j` and `k` go on into the next hunk too, unless you are
-selecting lines. `h` or Esc goes back out one level, and `h` from the files goes
-back to the history.
+files, and the commit message and details at the top. `l`, the right
+arrow or Enter goes into the selected file's hunks, where `j` and `k`
+move from hunk to hunk, on into the next file. Another press goes into
+the hunk's lines, where `j` and `k` go on into the next hunk too, unless
+you are selecting lines. `h`, the left arrow or Esc goes back out one
+level, and `h` or the left arrow from the files goes back to the
+history.
 
 | Key | What it does |
 | --- | --- |
 | Space | Fold or unfold the file |
 | `Z` | Fold or unfold all files |
 | `v` | Start selecting lines. Esc ends the selection. |
-| Shift+arrows | Select lines |
+| Shift+Up / Shift+Down | Select lines |
+| Shift+Left / Shift+Right | Scroll the file or commit message sideways |
 | `]` `[` / `}` `{` | Next and previous file or hunk |
 | `K` / `J` | Move the hunk's top edge up or down |
 | Ctrl+J / Ctrl+K | Move the hunk's bottom edge down or up |

@@ -300,14 +300,23 @@ impl App {
                 }
                 true
             }
-            (Focus::Detail, KeyCode::Left) => {
+            // Shift with the arrows scrolls the cursor's file sideways, as
+            // Shift with the wheel does the one under the pointer.
+            (Focus::Detail, KeyCode::Left | KeyCode::Right)
+                if k.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                let by = if k.code == KeyCode::Left { -8 } else { 8 };
                 self.detail
-                    .hscroll_by(self.detail.cursor, -8, self.areas.doc.width);
+                    .hscroll_by(self.detail.cursor, by, self.areas.doc.width);
+                true
+            }
+            // Without it, they go out and in a level, like `h` and `l`.
+            (Focus::Detail, KeyCode::Left) => {
+                self.ascend();
                 true
             }
             (Focus::Detail, KeyCode::Right) => {
-                self.detail
-                    .hscroll_by(self.detail.cursor, 8, self.areas.doc.width);
+                self.descend(false);
                 true
             }
             // Esc finishes a line selection, then backs out a level.

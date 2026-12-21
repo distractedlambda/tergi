@@ -448,6 +448,12 @@ row keeps the level that row has. `level_target` finds where a move
 ends up at the cursor's level, and `first_inside` and `parent_row`
 find the rows that `l` and `h` go to.
 
+The right and left arrows go in and out as `l` and `h` do, so that the
+arrows lead out of the pane to the history as they lead into it from
+there. With Shift, they scroll the file or message at the cursor
+sideways instead, as Shift with the wheel scrolls the one under the
+pointer (`Detail::hscroll_by`).
+
 Moving by hunks or lines with j and k unfolds folded files on the
 way, so that it can read a whole diff hunk by hunk or line by line.
 `App::step_level` does this. When the search for the next stop meets a

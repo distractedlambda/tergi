@@ -195,6 +195,8 @@ fn key() -> impl Strategy<Value = (KeyCode, KeyModifiers)> {
         (KeyCode::Char('s'), alt),
         (KeyCode::Down, shift),
         (KeyCode::Up, shift),
+        (KeyCode::Left, shift),
+        (KeyCode::Right, shift),
         (KeyCode::Tab, shift),
         (KeyCode::F(10), shift),
     ];

@@ -4362,6 +4362,85 @@ fn the_detail_pane_moves_by_file_then_hunk_then_line() {
     assert_eq!(ui.app.focus, tergi::app::Focus::History);
 }
 
+/// The arrows do in the detail pane what `h` and `l` do, so the left
+/// arrow leads back to the history, as the right one leads in from it.
+#[test]
+fn the_arrows_go_out_and_in_like_h_and_l() {
+    let (_s, mut ui) = two_files_two_hunks();
+    let file = Row::File {
+        sec: Section::Commit,
+        file: 0,
+    };
+    let hunk = Row::Hunk {
+        sec: Section::Commit,
+        file: 0,
+        hunk: 0,
+    };
+    while cursor_row(&ui) != file {
+        ui.key(KeyCode::Char('j'));
+    }
+    ui.key(KeyCode::Right);
+    assert_eq!(cursor_row(&ui), hunk);
+    ui.key(KeyCode::Right);
+    assert!(matches!(
+        cursor_row(&ui),
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            ..
+        }
+    ));
+    ui.key(KeyCode::Left);
+    assert_eq!(cursor_row(&ui), hunk);
+    ui.key(KeyCode::Left);
+    assert_eq!(cursor_row(&ui), file);
+    ui.key(KeyCode::Left);
+    assert_eq!(ui.app.focus, Focus::History);
+    ui.key(KeyCode::Right);
+    assert_eq!(ui.app.focus, Focus::Detail);
+    assert_eq!(cursor_row(&ui), file);
+}
+
+/// Shift with the arrows scrolls the file at the cursor sideways, as
+/// Shift with the wheel does the one under the pointer.
+#[test]
+fn shift_and_the_arrows_scroll_sideways() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.write("b.txt", "b\n");
+    s.commit_all("init");
+    let long = |end: &str| format!("{}{end}\n", "word ".repeat(40));
+    s.write("a.txt", &long("end of a"));
+    s.write("b.txt", &long("end of b"));
+    s.commit_all("long lines");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('3'));
+    while !matches!(cursor_row(&ui), Row::File { file: 1, .. }) {
+        ui.key(KeyCode::Char('j'));
+    }
+    ui.key(KeyCode::Char('l'));
+    ui.key(KeyCode::Char('l'));
+    let at = cursor_row(&ui);
+    assert!(matches!(at, Row::Line { file: 1, .. }), "{at:?}");
+    for _ in 0..40 {
+        ui.key_with(KeyCode::Right, KeyModifiers::SHIFT);
+    }
+    let screen = ui.screen();
+    assert!(screen.contains("end of b"), "{screen}");
+    assert!(!screen.contains("end of a"), "{screen}");
+    // The cursor stays where it was.
+    assert_eq!(ui.app.focus, Focus::Detail);
+    assert_eq!(cursor_row(&ui), at);
+    for _ in 0..40 {
+        ui.key_with(KeyCode::Left, KeyModifiers::SHIFT);
+    }
+    assert!(!ui.screen().contains("end of b"));
+    assert_eq!(ui.app.focus, Focus::Detail);
+    assert_eq!(cursor_row(&ui), at);
+}
+
 #[test]
 fn moving_to_a_file_shows_the_whole_file() {
     let s = Scratch::new();
