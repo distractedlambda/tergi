@@ -3052,8 +3052,9 @@ decides where the text starts and ends, and the lexer follows them:
   at the first `\end{lstlisting}` from the next line on. Looking for
   the `[` of the options, LaTeX reads the token after `\begin{...}`
   with the usual categories, but the end of the line active. listings
-  reads one more token that way after the options. Those tokens keep
-  their colors, though listings drops them. A comment there takes the
+  reads one more token that way after the options, and it reads them
+  and the options with `@` as a letter. Those tokens keep their colors,
+  though listings drops them. A comment there takes the
   end of the line, so the token comes from the next line, and listings
   drops the rest of that line too.
 - fancyvrb's `Verbatim`, `BVerbatim` and `LVerbatim` read their options

@@ -1069,7 +1069,11 @@ impl Lexer<'_, '_> {
             "verbatim" | "verbatim*" => self.raw_body(&name, EndRule::Verbatim, None),
             "comment" => self.raw_body(&name, EndRule::WholeLine, None),
             "lstlisting" => {
-                // listings looks for a token after the options too.
+                // listings reads its options, and the tokens after them
+                // and after the `\begin`, with `@` a letter. It looks for a
+                // token after the options too.
+                let at = self.cat.get('@');
+                self.cat.set('@', LETTER);
                 let options = self.optional(true);
                 if options.is_some()
                     && let Some(t) = self.next_on_line()
@@ -1077,6 +1081,7 @@ impl Lexer<'_, '_> {
                     self.pushed.push(t);
                 }
                 self.keep_read_ahead();
+                self.cat.set('@', at);
                 let lang = options.and_then(|r| listings_language(&self.text[r]));
                 self.raw_body(&name, EndRule::Listings, lang);
             }
@@ -1949,6 +1954,25 @@ mod tests {
                 ("|x|", String),
                 ("\\let\\y\\iffalse\\verb", Keyword),
                 ("|x|", String),
+            ]
+        );
+    }
+
+    #[test]
+    fn listings_read_ahead_with_at_as_a_letter() {
+        let text = "\\begin{lstlisting}\\a@b\nx\n\\end{lstlisting}\\a@b";
+        assert_eq!(
+            tokens(text),
+            [
+                ("\\begin", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
+                ("\\a@b", Keyword),
+                ("x\n", String),
+                ("\\end", Keyword),
+                ("{", Punctuation),
+                ("}", Punctuation),
+                ("\\a", Keyword),
             ]
         );
     }
