@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Checks tergi's TeX lexer against the tokens that LuaTeX read.
+
+prepare ran LuaLaTeX, patched by instrument.py, over the files, and it
+logged where each token that it read from a file starts and ends, and
+which comments, ignored characters and skipped text it passed over.
+Only the first time that TeX reads a file counts. For each of those:
+
+- A control word gets the keyword color, and a control symbol and an
+  active character the escape color.
+- A character gets the color of its category: punctuation for braces,
+  operators for `$`, `&`, `^` and `_`, and the lifetime color for `#`,
+  with the digit or `#` after it. Letters, other characters and spaces
+  get none, or the identifier color for an environment's name. A
+  character that TeX read as a `^^` sequence gets the escape color.
+- A comment, and the rest of a line that an end-of-line character
+  skips, get the comment color.
+- Where TeX read the text verbatim, which the categories of `\\` and
+  `a` say, the text gets the string, comment or attribute color, or
+  none. The `\\end{...}` that ends a verbatim environment can be colored
+  as usual, and the body of one that tergi lexes in another language,
+  such as `lstlisting` with `language=Python`, can have any colors. A
+  `}` that ends verbatim text, as in `\\lstinline{...}`, can be
+  punctuation, and a character that TeX read as usual right before
+  verbatim text, which delimits it, as in `\\lstinline[]|...|`, can be
+  a string or punctuation.
+- Where hyperref reads a URL, with `%` active, the text can get the
+  attribute color.
+
+The random texts and documents must agree everywhere. Real documents
+use macros that tergi can't see, which change the categories, read text
+verbatim or skip text in conditionals that tergi can't tell are false.
+Some use a command that reads text verbatim where TeX has already read
+the text, as in another command's argument or a definition, so that
+TeX reads it as usual and tergi verbatim. Where the colors differ in
+those places, they count as known differences, which don't fail the
+check:
+
+- TeX read a token while it skipped the text of a false conditional.
+- TeX read it verbatim, or with a category that LaTeX doesn't give its
+  character at the start, such as an active `|` that a class made a
+  short form of `\\verb`.
+- TeX read it as usual, and tergi colored it as a string, a comment or
+  a URL.
+
+Usage: compare <work>
+"""
+
+import collections
+import os
+import pathlib
+import re
+import sys
+
+SHOW = 15
+
+work = pathlib.Path(sys.argv[1])
+# Each line is a path, after the language to lex it in if its name
+# doesn't say.
+listed = [l.split("\t") for l in (work / "files.txt").read_text().splitlines()]
+paths = [pathlib.Path(l[-1]) for l in listed]
+index = {str(p): n for n, p in enumerate(paths)}
+
+OPERATOR = {3, 4, 7, 8}
+RAW = {"String", "Comment", "Attribute", None}
+END = re.compile(rb"\\end\{[^{}\r\n]*\}")
+NESTED = re.compile(rb"\\begin\{lstlisting\}[ \t]*\[[^\]\r\n]*language[^\]\r\n]*\]|"
+                    rb"\\begin\{minted\}|\\lstinline[ \t]*\[[^\]\r\n]*language|\\mint(?:inline)?\b")
+
+
+def usual(ch, package):
+    """The category that LaTeX gives a character at the start."""
+    if ch == "@":
+        return 11 if package else 12
+    if ch.isalpha():
+        return 11
+    return {"\\": 0, "{": 1, "}": 2, "$": 3, "&": 4, "\r": 5, "#": 6, "^": 7, "_": 8,
+            "\0": 9, " ": 10, "\t": 10, "~": 13, "\x0c": 13, "\xad": 13, "%": 14,
+            "\x7f": 15}.get(ch, 12)
+
+
+class File:
+    """A file that TeX reads, with what tergi made of it."""
+
+    def __init__(self, n):
+        self.n = n
+        self.real = not paths[n].is_relative_to(work / "random")
+        self.package = listed[n][0] == "LatexPackage" if len(listed[n]) > 1 \
+            else paths[n].suffix in (".sty", ".cls", ".clo", ".fd")
+        self.data = data = paths[n].read_bytes()
+        # Where each line starts, and its length without the spaces at its
+        # end, as TeX reads it.
+        self.lines = []
+        end = 0
+        for m in re.finditer(rb"([^\r\n]*)(\r\n|\r|\n)", data):
+            self.lines.append((m.start(), len(m.group(1).rstrip(b" "))))
+            end = m.end()
+        if end < len(data):
+            self.lines.append((end, len(data[end:].rstrip(b" "))))
+        self.kinds = [None] * (len(data) + 1)
+        # tergi only lexes UTF-8, so a file in another encoding has no
+        # tokens, and it's skipped.
+        tok = work / "tokens" / f"{n}.tok"
+        self.ok = tok.exists()
+        if self.ok:
+            for line in tok.read_text().splitlines():
+                s, e, k = line.split()
+                self.kinds[int(s):int(e)] = [k] * (int(e) - int(s))
+        self.ends = [False] * (len(data) + 1)
+        for m in END.finditer(data):
+            self.ends[m.start():m.end()] = [True] * (m.end() - m.start())
+        self.nested = [False] * (len(data) + 1)
+        for m in NESTED.finditer(data):
+            if m.group().startswith(b"\\begin"):
+                env = re.match(rb"\\begin\{(\w+)\}", m.group()).group(1)
+                stop = data.find(b"\\end{" + env + b"}", m.end())
+            else:
+                stop = data.find(b"\n", m.end())
+            stop = len(data) if stop < 0 else stop
+            self.nested[m.start():stop] = [True] * (stop - m.start())
+        self.found = []
+        self.known = collections.Counter()
+
+    def pos(self, line, p, reductions):
+        """The offset in the file of offset p in TeX's buffer for a line."""
+        for s, u, length in reversed(reductions):
+            if p >= s + u:
+                p += length - u
+        start, size = self.lines[line - 1]
+        return start + min(p, size)
+
+    def check(self, what, s, e, want, raw, also=frozenset(), reason=None):
+        if s >= e:
+            return
+        if raw:
+            if all(self.nested[s:e]):
+                return
+            want = RAW | also
+            if all(self.ends[s:e]):
+                want |= {"Keyword", "Punctuation", "Identifier"}
+        got = set(self.kinds[s:e])
+        if got <= want:
+            return
+        # A real document can change the categories, or read text
+        # verbatim, with macros that tergi doesn't see, and skip text in a
+        # conditional that tergi can't tell is false. It can also use a
+        # command that reads text verbatim where TeX has already read it,
+        # as in an argument or a definition, where tergi reads it
+        # verbatim anyway.
+        if self.real and reason:
+            self.known[reason] += 1
+        elif self.real and got - want <= {"String", "Comment", "Attribute"}:
+            self.known["tergi read text verbatim that TeX read as usual"] += 1
+        else:
+            piece = self.data[s:e].decode(errors="replace")
+            self.found.append((what, s, f"TeX read {piece[:40]!r}, tergi colors it "
+                               f"{' '.join(sorted(str(k) for k in got))}"))
+
+
+files = {}
+skipped = set()
+counts = collections.Counter()
+for log in (work / "runs.txt").read_text().splitlines():
+    current = {}  # depth -> File, or None
+    lines = {}  # depth -> (line, reductions)
+    last = {}  # depth -> (end, category, char) of the last character token
+    # depth -> (check, when) for a token whose colors depend on the next
+    # token that TeX reads: check(also) checks it, and when(raw, start)
+    # says whether the next token allows its other colors.
+    pending = {}
+    with open(log, "rb") as f:
+        for raw_line in f:
+            fields = raw_line.rstrip(b"\n").split(b" ")
+            what = fields[0]
+            if what == b"F":
+                name = os.fsdecode(raw_line[2:].rstrip(b"\n").split(b" ", 1)[1])
+                n = index.get(name)
+                depth = int(fields[1])
+                if depth in pending:
+                    pending.pop(depth)[0](set())
+                if n is None or n in files or n in skipped:
+                    current[depth] = None
+                    continue
+                file = File(n)
+                if not file.ok:
+                    skipped.add(n)
+                    current[depth] = None
+                    continue
+                files[n] = current[depth] = file
+                lines.pop(depth, None)
+                last.pop(depth, None)
+                continue
+            depth, line = int(fields[1]), int(fields[2])
+            file = current.get(depth)
+            if file is None:
+                continue
+            if lines.get(depth, (None,))[0] != line:
+                lines[depth] = (line, [])
+            reductions = lines[depth][1]
+            if what == b"R":
+                reductions.append((int(fields[3]), int(fields[4]), int(fields[5])))
+                continue
+            s = file.pos(line, int(fields[3]), reductions)
+            e = file.pos(line, int(fields[4]), reductions)
+            if what == b"T":
+                kind = fields[5].decode()
+                cat, char = int(fields[6]), int(fields[7])
+                rest = fields[8:]
+            else:
+                kind, cat, char = what.decode(), None, int(fields[5])
+                rest = fields[6:]
+            bs, pc, letter = (int(f) for f in rest[:3])
+            skipping = rest[3] == b"1"
+            # Text that LaTeX reads verbatim has `\` as another character,
+            # or letters as active characters in listings.
+            raw = bs != 0 or letter != 11
+            extra = {"Attribute"} if pc == 13 else set()
+            if what == b"T" and depth in pending:
+                check, when = pending.pop(depth)
+                check(when(raw, s))
+            # Whether TeX read the token as a `^^` sequence. The \par of an
+            # empty line covers no text unless it's `^^M`.
+            if kind == "p":
+                reduced = e > s
+            else:
+                reduced = kind in "cD" and e - s > len(chr(char).encode())
+            if kind == "w":
+                name, want = "control word", {"Keyword"}
+            elif kind == "s":
+                name, want = "control symbol", {"Escape"}
+            elif kind == "a":
+                name, want = "active character", {"Escape"}
+            elif kind in "CS":
+                name, want, extra = "comment" if kind == "C" else "skipped text", {"Comment"}, set()
+            elif reduced:
+                name, want = "^^ sequence", {"Escape"}
+            elif kind == "c":
+                name = f"character of category {cat}"
+                if cat in (1, 2):
+                    want = {"Punctuation"}
+                elif cat in OPERATOR:
+                    want = {"Operator"}
+                elif cat == 6:
+                    want = {"Lifetime"}
+                else:
+                    want = {None, "Identifier"}
+                    # The digit or `#` after a parameter character.
+                    prev = last.get(depth)
+                    if prev and prev[0] == s and prev[1] == 6 and (cat == 6 or chr(char).isdigit()):
+                        want.add("Lifetime")
+            else:
+                # The \par of an empty line, and characters that TeX ignores.
+                name, want = "ignored character", {None}
+            if kind == "c":
+                last[depth] = (e, cat, char)
+            else:
+                last.pop(depth, None)
+            # Why TeX might have read the token differently in a real
+            # document: it skipped it, or read it with a category that LaTeX
+            # doesn't give its character at the start.
+            if skipping:
+                reason = "TeX skipped the text of a false conditional"
+            elif raw or (kind == "c" and cat != usual(chr(char), file.package)) \
+                    or (kind == "a" and file.data[s:e] not in (b"~", b"\x0c", "\xad".encode())):
+                reason = "TeX read text with categories that macros changed"
+            else:
+                reason = None
+            check = lambda also, a=(file, name, s, e, want | extra, raw, reason): \
+                a[0].check(*a[1:4], a[4] | also, a[5], also, a[6])
+            if what != b"T":
+                check(set())
+            elif raw and file.data[s:e] == b"}":
+                # A `}` that ends verbatim text, as in `\lstinline{...}`,
+                # can be colored as punctuation.
+                pending[depth] = (check, lambda raw, s: set() if raw else {"Punctuation"})
+            elif not raw and cat in (11, 12):
+                # So can the character before verbatim text, which opens
+                # it, as in `\lstinline[...]|...|`, or as a string.
+                pending[depth] = (check, lambda raw, s, e=e:
+                                  {"String", "Punctuation"} if raw and s == e else set())
+            else:
+                check(set())
+    for check, _ in pending.values():
+        check(set())
+
+shown = 0
+known = collections.Counter()
+for n, file in sorted(files.items()):
+    known.update(file.known)
+    for what, s, msg in file.found:
+        counts[what] += 1
+        if shown < SHOW:
+            shown += 1
+            line = file.data[:s].count(b"\n") + 1
+            print(f"{paths[n]}:{line}: {what}: {msg}")
+
+total = sum(counts.values())
+print(f"{len(files)} files checked, {len(paths) - len(files)} skipped, {total} disagreements"
+      + "".join(f", {n} {k}" for k, n in counts.most_common()))
+if known:
+    print("Known differences in real documents: "
+          + ", ".join(f"{n} where {k}" for k, n in known.most_common()))
+sys.exit(1 if total else 0)

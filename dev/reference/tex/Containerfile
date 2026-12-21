@@ -1,0 +1,68 @@
+# LuaTeX 1.18.0 from TeX Live 2024, the version in Debian trixie, patched
+# by instrument.py so that it reports where the tokens it reads from files
+# are, with the LaTeX of Debian's TeX Live. The documents it reads are the
+# sources of LaTeX's guides and news, the Not So Short Introduction to
+# LaTeX, the manuals of amsmath and hyperref, beamer's user guide and
+# l2tabu, all from TeX Live 2024's final archive.
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl g++ gcc libc6-dev \
+        libcairo2-dev libgmp-dev libkpathsea-dev libmpfi-dev libmpfr-dev libpixman-1-dev libpng-dev \
+        libzzip-dev make pkg-config python3 xz-utils zlib1g-dev \
+        lmodern texlive-fonts-recommended texlive-latex-base texlive-latex-extra \
+        texlive-latex-recommended texlive-luatex texlive-pictures \
+    && rm -rf /var/lib/apt/lists/*
+
+# The source of Debian's texlive-bin 2024.20240313.70630, which builds its
+# LuaTeX.
+ARG TEXLIVE_SHA256=b1ae2cc15232790f506f551ceb7d58455383a5322d3f8c7c6f761d57e82fa299
+RUN curl -fsSL --retry 5 -o /opt/texlive-bin.tar.xz \
+        https://deb.debian.org/debian/pool/main/t/texlive-bin/texlive-bin_2024.20240313.70630+ds.orig.tar.xz \
+    && echo "$TEXLIVE_SHA256  /opt/texlive-bin.tar.xz" | sha256sum -c -
+
+# The documentation of a few packages, with the sources of their manuals.
+RUN mkdir /opt/docs && cd /opt/docs \
+    && base=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2024/tlnet-final/archive \
+    && for p in \
+        amsmath.doc:2457d93f1d1d93b772d32f1123c92eabb26d6b1f34be983f2d67a81ab9c48204 \
+        beamer.doc:0123a3c4e8ce67cc1bb6f4cee9b64b89d42caa4dc260c68d10c57837a66e0800 \
+        hyperref.doc:e188649cb01297d611e5e1b7c614b9e7e1d426dd27c76ab031edd2b6d09d15b3 \
+        l2tabu-english.doc:66b8f2c3f877be0c4a86f77c4d30766fd7af8746c62b0655b45827579bfe7bdb \
+        latex.doc:9b5786b089571ca29f5ccce7eaf4c4fcb83db851a2d1919dee761d15122fef52 \
+        lshort-english.doc:576f442f177ca4e13cab144e06f28d8503cc8c0d6d7a1bf82e383375a1ba42b4; do \
+        curl -fsSL --retry 5 -o "${p%%:*}.tar.xz" "$base/${p%%:*}.tar.xz" \
+        && echo "${p#*:}  ${p%%:*}.tar.xz" | sha256sum -c - || exit 1; \
+    done
+
+# LuaTeX alone, without HarfBuzz, against Debian's libraries. Its format
+# for LaTeX is made again, as fmtutil makes lualatex's.
+COPY instrument.py /build/
+RUN mkdir -p /build/src /build/work \
+    && tar xJf /opt/texlive-bin.tar.xz -C /build/src --strip-components=1 \
+    && python3 /build/instrument.py /build/src \
+    && cd /build/work \
+    && { ../src/configure --disable-all-pkgs --enable-web2c --enable-luatex --disable-luajittex \
+            --disable-luahbtex --disable-luajithbtex --disable-mflua --disable-mfluajit \
+            --disable-xetex --disable-shared --without-x --enable-missing \
+            --disable-native-texlive-build \
+            --with-system-kpathsea --with-system-zlib --with-system-libpng \
+            --with-system-zziplib --with-system-mpfr --with-system-mpfi --with-system-gmp \
+            --with-system-cairo --with-system-pixman \
+        && make -j"$(nproc)" && make -C texk/web2c -j"$(nproc)" luatex; } \
+        >/build/log 2>&1 || { tail -80 /build/log; exit 1; } \
+    && cp texk/web2c/luatex /usr/local/bin/luatex-tokens \
+    && rm -rf /build \
+    && mkdir /opt/fmt && cd /opt/fmt \
+    && luatex-tokens -ini -jobname=lualatex -progname=lualatex \
+        -interaction=batchmode lualatex.ini >/dev/null \
+    && test -f lualatex.fmt
+
+# The first run of LuaLaTeX makes luaotfload's database of fonts, which
+# takes a while, so the image keeps it.
+RUN mkdir /tmp/first && cd /tmp/first \
+    && printf '%s\n' '\documentclass{article}' '\begin{document}' 'x' '\end{document}' > first.tex \
+    && luatex-tokens --fmt=/opt/fmt/lualatex.fmt --progname=lualatex \
+        --interaction=batchmode first.tex >/dev/null \
+    && grep -q 'Output written' first.log \
+    && cd / && rm -rf /tmp/first

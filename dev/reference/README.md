@@ -102,6 +102,12 @@ that each check runs in a minute or two once its image is built.
   Alamofire and SwiftLint, and its lexer on random texts. It also
   checks where Swift's contextual words, such as `get` and `some`, are
   keywords.
+- `tex`: LuaTeX 1.18, patched to report where the tokens it reads from
+  files are, on random texts that a Lua loop reads without running
+  them, on random LaTeX documents that use LaTeX's, listings',
+  fancyvrb's, hyperref's and comment's verbatim text, and on the
+  manuals of LaTeX, amsmath, beamer and hyperref, `lshort` and
+  `l2tabu`, all run with LuaLaTeX from TeX Live 2024.
 - `typescript`: the parser of the TypeScript compiler 6.0.3 on the
   TypeScript files of a few npm packages, such as effect, rxjs, zod
   and type-fest. It also checks where TypeScript's own words, such as

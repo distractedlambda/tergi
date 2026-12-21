@@ -3693,6 +3693,33 @@ as the cells go by, and `draw_code` uses it too.
   string, that a tab doesn't count as a space before the closing `/`
   of a regex literal, that `#if_x` is a `#` and a name, and that a
   `#!` after a NUL is a shebang line.
+- `src/highlight/tex.rs` has examples for each kind of TeX token,
+  such as control sequences, `^^` sequences, comments and parameters,
+  for each way that the categories change that the lexer follows, and
+  for each kind of verbatim text. `dev/reference/tex` builds LuaTeX
+  1.18 from TeX Live 2024, patched to report each token that it reads
+  from a file, where it starts and ends, and what TeX skips. It reads
+  random texts with the categories of a document, of a package and of
+  expl3's syntax, in a loop in Lua that takes the tokens without
+  running them. It also runs LuaLaTeX over random documents, which
+  change the categories and hold the verbatim text of LaTeX, listings,
+  fancyvrb, hyperref and the comment package, and over the sources of
+  the manuals of LaTeX, amsmath, hyperref and beamer, `lshort` and
+  `l2tabu`, 115 files with the ones they read. It checks the color of
+  each byte that TeX read against the token that TeX made of it. In
+  the real documents, macros that the lexer can't see make about 31,000
+  tokens read differently, and those count as known differences, as
+  `compare` explains. Nine of the real files are in Latin-1, which the
+  check leaves out. When we added the check, it found that LaTeX reads
+  the token after `\begin{lstlisting}` and `\begin{Verbatim}` before
+  they change the categories, and listings with `@` as a letter, that
+  only the URL of `\href` is read as a URL, that a `^^` sequence that
+  TeX replaced in the name of a control sequence keeps the escape color
+  after it, and that a digit written as one doesn't make a parameter.
+  LaTeX's own newsletters comment out text that makes `@` a letter
+  with `\iffalse`. After fixing those, it agreed on all of the random
+  texts and documents with seed 1, and on 20,000 texts and 2,000
+  documents with seed 7.
 - `src/highlight/json.rs` has examples for each kind of JSON token,
   such as keys, escapes, comments and words that only start like
   values. Its property test builds random valid documents, with

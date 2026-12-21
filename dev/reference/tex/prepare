@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Runs LuaLaTeX over the files that the lexer is checked on.
+
+There are three kinds:
+
+- Real documents: the sources of LaTeX's guides and news, the Not So
+  Short Introduction to LaTeX, the manuals of amsmath and hyperref,
+  beamer's user guide and l2tabu, with the local packages and the
+  chapters that they read.
+- Random documents, made of pieces that change how LaTeX reads the
+  text after them, such as `\\verb`, `verbatim`, `lstlisting`,
+  `Verbatim`, `comment`, `\\url`, assignments to `\\catcode`, expl3's
+  syntax and `\\iffalse`, with random text in and between them. The
+  pieces stay out of what tergi can't follow, such as an argument that
+  doesn't end, as the comments say.
+- Random texts of pieces that are tricky for TeX's tokenizer, such as
+  `^^` sequences, the ends of lines and control sequences. LuaLaTeX
+  reads them with a loop in Lua that takes each token and throws it
+  away, so that nothing they hold runs, and the categories stay those
+  of a document, a package (with `@` a letter) or expl3's syntax. Each
+  starts with a line that starts the loop. The pieces don't change the
+  categories when they're run either, so that tergi reads them the same
+  way.
+
+LuaTeX, patched by instrument.py, reports the tokens it reads in a log
+for each run, which compare reads. The files that TeX read and that
+are in the corpus go to files.txt. CASES sets how many random texts to
+make (3,000 by default, a third in each set of categories) and how
+many random documents (a tenth of that), and SEED makes them
+different.
+
+Usage: prepare <work>
+"""
+
+import concurrent.futures
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+import tarfile
+
+work = pathlib.Path(sys.argv[1]).resolve()
+seed = int(os.environ.get("SEED") or 1)
+cases = int(os.environ.get("CASES") or 3000)
+
+TEX = ["luatex-tokens", "--fmt=/opt/fmt/lualatex.fmt", "--progname=lualatex",
+       "--interaction=batchmode", "--draftmode"]
+
+runs = work / "runs"
+shutil.rmtree(runs, ignore_errors=True)
+runs.mkdir(parents=True)
+
+
+def run(path, name, cwd=None, timeout=600):
+    """Run LuaLaTeX on a file, logging its tokens to runs/<name>.log.
+    Returns the log, or None if TeX didn't finish."""
+    log = runs / f"{name}.log"
+    env = dict(os.environ, TERGI_TOKENS=str(log))
+    try:
+        subprocess.run(TEX + [str(path)], cwd=cwd or path.parent, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    return log
+
+
+# Real documents.
+
+docs = work / "corpus"
+if not docs.exists():
+    tmp = work / "corpus.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for archive in sorted(pathlib.Path("/opt/docs").glob("*.tar.xz")):
+        with tarfile.open(archive) as t:
+            t.extractall(tmp, filter="data")
+    # lshort's sources are in a tarball of their own.
+    lshort = tmp / "doc/latex/lshort-english"
+    for inner in lshort.glob("*.src.tar.gz"):
+        with tarfile.open(inner) as t:
+            t.extractall(lshort / "src", filter="data")
+    tmp.rename(docs)
+
+# The documents to run are the files with a \documentclass, but not the
+# ones that typeset the code of LaTeX's kernel from its .dtx files.
+mains = []
+for p in sorted(docs.rglob("*.tex")):
+    head = p.read_bytes()[:20000]
+    if b"\\documentclass" not in head or p.name == "source2e.tex" \
+            or p.name.endswith("-code.tex") or p.name.startswith("ltx3info"):
+        continue
+    mains.append(p)
+
+# Random documents.
+
+URL = list("abcxyz019/:.?=&%#_~-") + ["%20", "#a", "{b}", "\\x", " "]
+# Groups in them are whole, because TeX and tergi end the wrong ones
+# differently, and so is math, which is a group to TeX. Comments end the
+# line, so that they don't take the end of a group. `\\` has its optional
+# argument, so that it doesn't take a `[` that comes later.
+TEXT = [
+    "a", "word", "x", "é", " ", " ", "  ", "\t", "\n", "\n", "\n\n", "\\foo", "\\x@y",
+    "\\@", "\\\\[1pt]", "\\ ", "\\%", "\\&", "\\{", "\\}", "\\#", "$x^2_i$", "&", "#",
+    "~", "{\\bf b}", "{}", "% comment\n", "%\n", "^^M\n", "^^5cfoo", "^^41", "^^25\n",
+    "\\relax", "\\par", "[", "]", "*", "\\textbf{x}", "@", "\\\n", "\r\n",
+]
+RAW = list("abc \\{}%#^&~$_@*[]|+!") + ["\t", "  ", "\\end", "\\end{", "\\foo",
+                                         "^^M", "^^5c", "\\end {verbatim}", "end{verbatim}"]
+LANGS = ["Python", "C", "{[Sharp]C}", "Java", "Fortran", "Rust"]
+
+
+def text(r, n=6):
+    return "".join(r.choice(TEXT) for _ in range(r.randint(0, n)))
+
+
+def raw(r, n=8, newlines=True):
+    s = "".join(r.choice(RAW) for _ in range(r.randint(0, n)))
+    return s if newlines else s.replace("\n", "")
+
+
+def rest(r):
+    """The rest of the line of `\\begin{lstlisting}` or `\\begin{Verbatim}`.
+    LaTeX reads the first token in it as an argument, so it isn't a brace,
+    or a `[` that would start the options."""
+    while True:
+        s = raw(r, 3)
+        if s.lstrip(" \t")[:1] not in ("{", "}", "["):
+            return s
+
+
+def lines(r):
+    return "\n".join(raw(r) for _ in range(r.randint(0, 4)))
+
+
+def delimiter(r, avoid=""):
+    while True:
+        d = r.choice("|+!/\"'-=.:;0Xx@(")
+        if d not in avoid:
+            return d
+
+
+def construct(r, k, n):
+    """One piece of a random document. k numbers it, for file names."""
+    c = r.randrange(24)
+    if c == 0:
+        d = delimiter(r)
+        return f"\\verb{r.choice(['', '*', ' ', '  '])}{d}{raw(r).replace(d, '').replace(chr(10), '')}{d}"
+    if c == 1:
+        # A letter after `\verb` would make another control word. The text
+        # takes the rest of the line.
+        d = delimiter(r, "Xx")
+        return f"\\verb{d}{raw(r).replace(d, '').replace(chr(10), '')}\n"
+    if c == 2:
+        return f"\\verb\n{raw(r).replace(chr(10), '')}\n"
+    if c == 3:
+        star = r.choice(["", "*"])
+        return f"\\begin{{verbatim{star}}}{raw(r)}\n{lines(r)}\n{raw(r, 3)}\\end{{verbatim{star}}}{text(r, 3)}"
+    if c == 4:
+        return f"\\begin{{comment}}{raw(r, 4)}\n{lines(r)}\n\\end{{comment}}\n"
+    if c == 5:
+        opts = r.choice(["", "[]", f"[language={r.choice(LANGS)}]", "[numbers=left]", "\n[x]"])
+        # In a language whose strings take escapes, as Python's do, a `\`
+        # takes the `\` of the `\end{lstlisting}` after it.
+        last = raw(r, 3).rstrip("\\")
+        return (f"\\begin{{lstlisting}}{opts}{rest(r)}\n{lines(r)}\n{last}\\end{{lstlisting}}"
+                f"{text(r, 3)}")
+    if c == 6:
+        opts = r.choice(["", "[]", "[numbers=left]", "\n[x]", " [frame=single]"])
+        return f"\\begin{{Verbatim}}{opts}{rest(r)}\n{lines(r)}\n{raw(r, 3)}\\end{{Verbatim}}{raw(r, 3)}\n"
+    if c == 7:
+        return (f"\\begin{{filecontents*}}[overwrite]{{tmp-{n}-{k}.txt}}{raw(r, 3)}\n{lines(r)}\n"
+                f"{raw(r, 3)}\\end{{filecontents*}}{raw(r, 3)}\n")
+    if c == 8:
+        # `^` and `$` stay as they are outside the group, or a later
+        # `\catcode`\^^M` or math goes wrong, and so do comment
+        # characters. Inside it, the text doesn't hold a character that
+        # stops being a math shift or becomes a comment character, which
+        # would leave it out of balance.
+        global_ = r.choice(["", "", "\\global"])
+        ch = r.choice("%&#_~@!" if global_ else "%$&#^_~@!")
+        cat = r.choice(["12", "11", "13", "\\active", "\"D", "\"C", "'14", "6"]
+                       + ([] if global_ else ["14"]))
+        inner = text(r)
+        if ch == "$" or cat == "14":
+            inner = inner.replace(ch, "")
+        return f"{{{global_}\\catcode`\\{ch}={cat} {inner}}}{text(r, 3)}"
+    if c == 9:
+        return f"\\makeatletter {text(r)}\\a@b{text(r)}\\makeatother {text(r, 2)}"
+    if c == 10:
+        # The line of `\ExplSyntaxOff` ends in a space, as TeX read it
+        # with expl3's syntax.
+        return (f"\\ExplSyntaxOn {text(r)} \\tl_set:Nn \\l_tmpa_tl {{ a~b {text(r)} }} "
+                f"\\ExplSyntaxOff\n{text(r, 2)}")
+    if c == 11:
+        url = "".join(r.choice(URL) for _ in range(r.randint(0, 10)))
+        return f"\\url{{{url}}}{text(r, 2)}"
+    if c == 12:
+        url = "".join(r.choice(URL) for _ in range(r.randint(0, 10)))
+        return f"\\href{{{url}}}{{{text(r, 4)} 50\\% off}}{text(r, 2)}"
+    if c == 13:
+        opts = r.choice(["", f"[language={r.choice(LANGS)}]", "[]"])
+        d = delimiter(r, "@" if opts else "@Xx")
+        return f"\\lstinline{opts}{d}{raw(r).replace(d, '').replace(chr(10), '')}{d}"
+    if c == 14:
+        body = raw(r).replace("{", "").replace("}", "").replace("\n", "")
+        return f"\\lstinline{{{body}}}"
+    if c == 15:
+        return f"\\begingroup\\catcode`\\%=12 {text(r)}\\endgroup {text(r, 2)}"
+    if c == 16:
+        return f"\\begin{{center}}\\makeatletter {text(r)}\\end{{center}}\\a@b"
+    if c == 17:
+        return "\\catcode`\\^^M=13 \\def^^M{\\par}x\ny\n\\catcode`\\^^M=5 "
+    if c == 18:
+        # The `\fi` in the `\verb` ends the `\ifx`.
+        return (f"\n\\iffalse{r.choice(['', ' % c'])}\n{{ {text(r)}\\makeatletter {text(r)}"
+                f"\\ifx\\verb|\\fi|\n\\fi \\a@b{text(r, 2)}")
+    return text(r, 10)
+
+
+def document(r, n):
+    body = "".join(construct(r, k, n) + r.choice(["", " ", "\n", "\n\n"])
+                   for k in range(r.randint(1, 12)))
+    return ("\\documentclass{article}\n\\usepackage{hyperref}\n\\usepackage{listings}\n"
+            "\\usepackage{fancyvrb}\n\\usepackage{comment}\n\\begin{document}\n"
+            f"{body}\n\\end{{document}}\n")
+
+
+# Random texts. They mustn't change the categories when they're run,
+# since tergi follows the ones that change them, so they don't hold
+# `\verb`, `\begin{verbatim}`, `\catcode`, `\url` and the like.
+
+PIECES = [
+    " ", " ", "  ", "\t", "\n", "\n", "\n", "\n\n", "\r\n", "\r", "a", "b", "xy", "é",
+    "ß", "α", "中", "1", "2", "@", "_", ":", "~", "^", "$", "&", "#", "#1", "##", "{",
+    "}", "[", "]", "%", "% c", "\\", "\\a", "\\x", "\\foo", "\\é", "\\@", "\\@x",
+    "\\a@b", "\\_", "\\:", "\\ ", "\\\\", "\\%", "\\{", "\\^", "\\\t", "\\😀", "^^M",
+    "^^J", "^^I", "^^@", "^^?", "^^5c", "^^41", "^^25", "^^7b", "^^7d", "^^20", "^^0d",
+    "^^00", "^^ad", "^^e9", "^^^^00e9", "^^^^feff", "^^^^^^01f600", "^^^^zz", "^^^",
+    "^^", "^^z", "^^5", "\x00", "\x01", "\x0b", "\x0c", "\x7f", "\u00ad", "\ufeff",
+    "😀", "\\begin{x}", "\\end{x}", "\\def\\a", "\\let", "\\par", "\\relax",
+]
+
+PREFIX = {"doc": "\\directlua{tergi_loop()}\n",
+          "pkg": "\\directlua{tergi_loop()}\n",
+          "expl": "\\ExplSyntaxOn\\directlua{tergi_loop()}\n"}
+SETUP = {"doc": "", "pkg": "\\makeatletter\n", "expl": "\\ExplSyntaxOn\n"}
+LANGUAGE = {"doc": "Latex", "pkg": "LatexPackage", "expl": "Latex"}
+
+
+def random_text(r):
+    while True:
+        t = "".join(r.choice(PIECES) for _ in range(r.randint(1, 30)))
+        # LuaTeX breaks the UTF-8 of a character past ASCII after `^^` in a
+        # control sequence's name, which tergi doesn't follow.
+        if not any(t[i:i + 2] == "^^" and ord(t[i + 2]) > 127 for i in range(len(t) - 2)):
+            return t
+
+
+randoms = work / "random"
+shutil.rmtree(randoms, ignore_errors=True)
+r = random.Random(f"tex {seed}")
+jobs = []  # (path to run, name of its log, cwd)
+listed = []  # (language, path) for the random files
+for mode in ["doc", "pkg", "expl"]:
+    d = randoms / mode
+    d.mkdir(parents=True)
+    # TeX only keeps the name of a control sequence that has a meaning.
+    driver = ["\\directlua{function tergi_loop() while true do "
+              "if token.get_next().csname == 'tergiSTOP' then return end end end}",
+              "\\let\\tergiSTOP\\relax",
+              "\\makeatletter\\let\\tergiinput\\@@input\\makeatother", SETUP[mode]]
+    for i in range(cases // 3):
+        p = d / f"{i}.tex"
+        p.write_bytes((PREFIX[mode] + random_text(r)).encode())
+        driver.append(f"\\tergiinput{{{p}}}\\tergiSTOP")
+        listed.append((LANGUAGE[mode], p))
+    driver.append("\\csname @@end\\endcsname")
+    p = randoms / f"driver-{mode}.tex"
+    p.write_text("\n".join(driver) + "\n")
+    jobs.append((p, f"driver-{mode}", randoms))
+
+d = randoms / "docs"
+d.mkdir()
+for i in range(cases // 10):
+    p = d / f"{i}.tex"
+    p.write_bytes(document(r, i).encode())
+    jobs.append((p, f"doc-{i}", d))
+    listed.append(("Latex", p))
+
+for i, p in enumerate(mains):
+    jobs.append((p, f"main-{i}", p.parent))
+
+
+def go(job):
+    p, name, cwd = job
+    return name, run(p, name, cwd)
+
+
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+    logs = list(pool.map(go, jobs))
+
+# The files that each run read, and where it ran. A file that a run
+# didn't finish isn't checked.
+(work / "runs.txt").write_text("".join(f"{log}\n" for _, log in logs if log is not None))
+read = set()
+for _, log in logs:
+    if log is None:
+        continue
+    for line in log.read_bytes().splitlines():
+        if line.startswith(b"F "):
+            read.add(os.fsdecode(line.split(b" ", 2)[2]))
+seen = set()
+files = []
+for lang, p in listed:
+    if str(p) in read:
+        files.append(f"{lang}\t{p}\n")
+        seen.add(str(p))
+# The corpus's files that the documents read, as their names say.
+for name in sorted(read):
+    p = pathlib.Path(name)
+    if name not in seen and p.is_absolute() and p.is_relative_to(docs) \
+            and p.suffix in (".tex", ".ltx", ".sty", ".cls"):
+        files.append(f"{p}\n")
+        seen.add(name)
+(work / "files.txt").write_text("".join(files))
+done = sum(log is not None for _, log in logs)
+print(f"{len(files)} files from {done} of {len(logs)} runs, with seed {seed}")
