@@ -650,10 +650,9 @@ impl<'a> Lexed<'a> {
     }
 
     /// The colors of the line numbered `no`, counting from 1, which the
-    /// diff shows as `shown`. The text needn't be what the diff was made
-    /// from, because an unstaged file can change on disk between the
-    /// diff and its texts. So a line that reads differently gets no
-    /// colors.
+    /// diff shows as `shown`. The text comes from the same blobs and
+    /// diff as the lines, but if a line reads differently anyway, it
+    /// gets no colors rather than another line's.
     fn colors(&self, no: Option<u32>, shown: &str) -> Option<LineSpans> {
         let (start, line) = self.line((no? as usize).checked_sub(1)?)?;
         if line != shown {
@@ -1923,10 +1922,9 @@ mod tests {
             }
         }
 
-        /// The texts can differ from the ones the diff was made from,
-        /// such as when a file changes on disk in between. Then a line
-        /// only gets colors where its side's text reads the same, and the
-        /// colors stay inside the line.
+        /// If the texts differed from the ones the diff was made from,
+        /// a line would only get colors where its side's text reads the
+        /// same, and the colors would stay inside the line.
         #[test]
         fn texts_that_differ_from_the_diff(
             path in prop::sample::select(PATHS),

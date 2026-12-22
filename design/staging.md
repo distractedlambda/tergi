@@ -31,18 +31,17 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
 5. `git diff --numstat` for the staged or unstaged files whose contents
    didn't change, if there are any, to find out which are binary (see
    "Limits").
-6. The full text of both sides of each staged and unstaged file, for
-   syntax highlighting and for moving the edges of hunks (see
-   `diffs.md`). The staged texts come from `git cat-file --batch`, and
-   the unstaged ones from the unstaged `git diff` run again with every
-   line of each file in it.
+6. `git cat-file --batch` for the old side of each staged and unstaged
+   file. Its full texts, for syntax highlighting and for moving the
+   edges of hunks, are that old side and the old side with the diff's
+   hunks applied (see `diffs.md`).
 
 Both diffs use `--no-ext-diff`, `--no-textconv`, `--no-color` and
 `--full-index`. A textconv driver, which the `diff` attribute can name,
 would print its own text in place of the file's lines, such as each
 line with a number in front, and a patch made of those lines wouldn't
 apply. `git add -p` doesn't run them either. The full blob ids are for
-reading the staged texts in step 6. `Git` also sets `color.ui=false`
+reading the old sides in step 6. `Git` also sets `color.ui=false`
 and `core.quotepath=false` on every command. They also
 pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
 `diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that
@@ -74,7 +73,8 @@ Some changes are too big to show at once.
   diffed. The rest are listed without contents.
 
 The detail pane shows a notice for such files. Pressing Enter on it runs
-`load_full`, which loads that one file again without the limits. When the
+`load_full`, which loads that one file again without the limits, with
+its texts. When the
 result comes back, `put_full_diff` finds the file again by its paths,
 because the status may have reloaded in the meantime.
 

@@ -764,10 +764,14 @@ async fn a_large_staged_rename_in_full() {
     let wd = Workdir::load(&s.git, 3, 2).await.expect("load");
     let f = &wd.staged[0];
     assert!(f.too_large);
-    let full = load_full_diff(&s.git, f, true, 3)
+    let (full, texts) = load_full_diff(&s.git, f, true, 3)
         .await
         .expect("load")
         .expect("the file");
+    assert_eq!(
+        texts.new.as_deref(),
+        Some(text.replace("5\n", "five\n").as_str())
+    );
     assert_eq!(full.status, FileStatus::Renamed);
     assert_eq!(full.display_path(), "old.txt → new.txt");
     assert!(!full.too_large);

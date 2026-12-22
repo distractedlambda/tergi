@@ -10,7 +10,6 @@ use bstr::{BStr, BString, ByteSlice as _};
 
 use super::cli::{Git, RunOpts};
 use super::commit::{FileTexts, is_binary};
-use super::context::Side;
 use super::diff::{FileDiff, FileStatus, LineKind, parse_unified};
 use super::status::{Entry, Status};
 use crate::git::ObjectId;
@@ -55,11 +54,6 @@ const DIFF: &[&str] = &[
 /// file's text, which can't apply to the empty entry.
 const UNSTAGED: &str = "--no-renames";
 
-/// The context of the unstaged diff that the texts come from: more lines
-/// than any file has, so that each file's diff is one hunk with every
-/// line of the file in it.
-const FULL_CONTEXT: u32 = 1_000_000_000;
-
 /// Only this many untracked files get diffed and shown.
 const MAX_UNTRACKED_DIFFS: usize = 200;
 
@@ -80,19 +74,6 @@ impl Workdir {
             args.extend(["--full-index", &u]);
             let out = git.read(&args).await?;
             Some(out.stdout)
-        } else {
-            None
-        };
-        // The texts of the unstaged files, for syntax highlighting and for
-        // moving the edges of hunks. The new side is the file as git sees
-        // it, after its clean filters, which only git can give us. So we
-        // ask for the same diff again with every line in it. Without it,
-        // the files just have no texts.
-        let unstaged_full = if unstaged_diff.is_some() {
-            let mut args = [DIFF, unstaged_side].concat();
-            let full = format!("-U{FULL_CONTEXT}");
-            args.push(&full);
-            git.read(&args).await.ok().map(|out| out.stdout)
         } else {
             None
         };
@@ -132,7 +113,6 @@ impl Workdir {
                     conflicted_file(e.path(), new_files.remove(e.path()))
                 })
                 .unzip();
-            let unstaged_texts = unstaged_texts(unstaged_full.as_deref(), &unstaged);
 
             let (untracked, untracked_texts): (Vec<_>, Vec<_>) = status
                 .untracked()
@@ -156,7 +136,7 @@ impl Workdir {
                 staged: arcs(staged),
                 untracked: arcs(untracked),
                 conflicted: arcs(conflicted),
-                unstaged_texts,
+                unstaged_texts: Vec::new(),
                 staged_texts: Vec::new(),
                 untracked_texts,
                 conflicted_texts,
@@ -167,22 +147,30 @@ impl Workdir {
         mark_unchanged_binaries(git, staged_side, &mut wd.staged).await;
         mark_unchanged_binaries(git, unstaged_side, &mut wd.unstaged).await;
 
-        // The old side of a staged file is in HEAD, and its new side is in
-        // the index. `--full-index` gives us their ids, so we never have to
-        // name a blob by its path.
-        let blob = |f: &FileDiff, id: Option<ObjectId>| id.filter(|id| !f.binary && !id.is_null());
-        let mut ids = Vec::new();
-        for f in &wd.staged {
-            ids.push(blob(f, f.old_id));
-            ids.push(blob(f, f.new_id));
-        }
-        let mut blobs = read_blobs(git, &ids).await.into_iter();
-        for _ in &wd.staged {
-            let old = blobs.next().flatten();
-            let new = blobs.next().flatten();
-            wd.staged_texts.push(FileTexts { old, new });
-        }
-        Ok(wd)
+        // The old side of a staged file is in HEAD, and the old side of an
+        // unstaged one is in the index. `--full-index` gives us their ids,
+        // so we never have to name a blob by its path. The new sides come
+        // from the old ones and the diffs (`file_texts`).
+        let ids: Vec<_> = wd
+            .staged
+            .iter()
+            .chain(&wd.unstaged)
+            .map(|f| old_id(f))
+            .collect();
+        let blobs = read_blobs(git, &ids).await;
+        Ok(crate::util::blocking(move || {
+            let mut blobs = blobs.into_iter();
+            for f in &wd.staged {
+                let texts = file_texts(f, blobs.next().flatten().as_deref());
+                wd.staged_texts.push(texts);
+            }
+            for f in &wd.unstaged {
+                let texts = file_texts(f, blobs.next().flatten().as_deref());
+                wd.unstaged_texts.push(texts);
+            }
+            wd
+        })
+        .await)
     }
 
     pub fn change_count(&self) -> usize {
@@ -258,14 +246,14 @@ fn binary_paths(numstat: &[u8]) -> HashSet<BString> {
     binary
 }
 
-/// Read the text of each blob. Ids that aren't there or aren't blobs, and
-/// blobs that are binary, give `None`. If git fails, every id does.
+/// Read each blob. Ids that aren't there or aren't blobs, and blobs that
+/// are binary, give `None`. If git fails, every id does.
 ///
 /// The ids come from the diff's `index` lines. The caller leaves out the
 /// files that git's diff calls binary, so we don't read those. The id of
 /// a submodule names a commit in the submodule, which usually isn't
 /// here.
-async fn read_blobs(git: &Git, ids: &[Option<ObjectId>]) -> Vec<Option<Arc<str>>> {
+async fn read_blobs(git: &Git, ids: &[Option<ObjectId>]) -> Vec<Option<Vec<u8>>> {
     let mut texts = vec![None; ids.len()];
     let asked: Vec<(usize, String)> = ids
         .iter()
@@ -308,7 +296,7 @@ async fn read_blobs(git: &Git, ids: &[Option<ObjectId>]) -> Vec<Option<Arc<str>>
             break;
         }
         if kind == "blob" && !is_binary(data) {
-            texts[i] = Some(String::from_utf8_lossy(data).into());
+            texts[i] = Some(data.to_vec());
         }
     }
     texts
@@ -410,8 +398,8 @@ fn untracked_file(path: &BStr, diff: Option<FileDiff>, line_limit: usize) -> (Fi
         f.too_large = true;
         f.hunks.clear();
     }
-    let new = side_text(&f, Side::New);
-    (f, FileTexts { old: None, new })
+    let texts = file_texts(&f, None);
+    (f, texts)
 }
 
 /// A conflicted file and its text, from its diff as a new file, which
@@ -422,67 +410,81 @@ fn conflicted_file(path: &BStr, diff: Option<FileDiff>) -> (FileDiff, FileTexts)
     let mut f = FileDiff::new(FileStatus::Conflicted, path.clone(), path);
     let mut texts = FileTexts::default();
     if let Some(d) = diff {
-        texts.new = side_text(&d, Side::New);
+        texts = file_texts(&d, None);
         f.hunks = d.hunks;
         f.binary = d.binary;
     }
     (f, texts)
 }
 
-/// The texts of both sides of each of `files`, from `full`, the same diff
-/// with `FULL_CONTEXT`. Indexed like `files`.
-fn unstaged_texts(full: Option<&[u8]>, files: &[FileDiff]) -> Vec<FileTexts> {
-    // The unstaged diff finds no renames, but a file whose type changed
-    // shows up twice under its path, once deleted and once added.
-    let key = |f: &FileDiff| (f.old_path.clone(), f.new_path.clone());
-    let mut texts: HashMap<_, _> = full
-        .map(|d| parse_unified(d, usize::MAX))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|f| {
-            let old = side_text(&f, Side::Old);
-            let new = side_text(&f, Side::New);
-            (key(&f), FileTexts { old, new })
-        })
-        .collect();
-    files
-        .iter()
-        .map(|f| texts.remove(&key(f)).unwrap_or_default())
-        .collect()
+/// The id of the blob that holds the old side of `f`, if `file_texts`
+/// can use it.
+fn old_id(f: &FileDiff) -> Option<ObjectId> {
+    f.old_id
+        .filter(|id| !f.binary && !f.too_large && !id.is_null())
 }
 
-/// One side of a file, put together from the lines of its diff. That
-/// takes a diff with every line of the file in one hunk, such as the diff
-/// of a new file, or one with `FULL_CONTEXT`. A binary file has no text,
-/// and neither does the old side of a new file or the new side of a
-/// deleted one.
-fn side_text(f: &FileDiff, side: Side) -> Option<Arc<str>> {
-    let (gone, only, other) = match side {
-        Side::Old => (f.is_new(), f.is_deleted(), LineKind::Add),
-        Side::New => (f.is_deleted(), f.is_new(), LineKind::Del),
-    };
-    if f.binary || f.too_large || gone {
+/// The texts of both sides of `f`, for syntax highlighting and for moving
+/// the edges of hunks. `old` is the old side, the blob that the diff's
+/// `index` line names. A new file's old side is empty, so it needs none.
+///
+/// The new side is `old` with the diff's hunks applied. That's the file
+/// as git diffed it, after any clean filters and conversions, without
+/// running git again, and it always agrees with the diff.
+fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
+    let old = if f.is_new() { Some(&b""[..]) } else { old };
+    let new = old.and_then(|o| new_side(f, o));
+    let lossy = |t: &[u8]| Arc::from(String::from_utf8_lossy(t));
+    FileTexts {
+        old: old.filter(|_| !f.is_new()).map(lossy),
+        new: new.as_deref().map(lossy),
+    }
+}
+
+/// The new side of `f`: `old` with its hunks applied. A binary file, a
+/// deleted one and a submodule have none, and neither does a diff whose
+/// lines don't match `old`, which would be a bug.
+fn new_side(f: &FileDiff, old: &[u8]) -> Option<Vec<u8>> {
+    if f.binary || f.too_large || f.is_deleted() || f.new_mode.as_deref() == Some("160000") {
         return None;
     }
-    if f.hunks.is_empty() {
-        // A new or deleted file without hunks is empty. Any other diff
-        // without hunks, such as one that only changes the mode, doesn't
-        // say what's in the file.
-        return only.then(|| Arc::from(""));
-    }
-    if f.hunks.len() != 1 {
-        return None;
-    }
-    let mut text = Vec::new();
-    for line in f.hunks.iter().flat_map(|h| &h.lines) {
-        if line.kind != other {
-            text.extend_from_slice(line.bytes());
-            if !line.no_eol {
-                text.push(b'\n');
+    let mut lines = old.split_inclusive(|&b| b == b'\n');
+    let mut text = Vec::with_capacity(old.len());
+    // The number of the next line of `old`.
+    let mut next = 1;
+    for h in &f.hunks {
+        // A header gives the line before an empty range.
+        let first = if h.old_len == 0 {
+            h.old_start + 1
+        } else {
+            h.old_start
+        };
+        while next < first {
+            text.extend_from_slice(lines.next()?);
+            next += 1;
+        }
+        for line in &h.lines {
+            if line.kind == LineKind::Add {
+                text.extend_from_slice(line.bytes());
+                if !line.no_eol {
+                    text.push(b'\n');
+                }
+                continue;
+            }
+            let o = lines.next()?;
+            if o.strip_suffix(b"\n").unwrap_or(o) != line.bytes()
+                || o.ends_with(b"\n") == line.no_eol
+            {
+                return None;
+            }
+            next += 1;
+            if line.kind == LineKind::Context {
+                text.extend_from_slice(o);
             }
         }
     }
-    Some(String::from_utf8_lossy(&text).into())
+    lines.for_each(|l| text.extend_from_slice(l));
+    Some(text)
 }
 
 /// Load an untracked file's diff without the line limit, for "show
@@ -497,17 +499,18 @@ pub async fn load_full_untracked(git: &Git, path: &BStr, context: u32) -> (FileD
     .await
 }
 
-/// Load the diff of `file` again without the line limit, for "show anyway".
+/// Load the diff of `file` again without the line limit, and its texts,
+/// for "show anyway".
 pub async fn load_full_diff(
     git: &Git,
     file: &FileDiff,
     staged: bool,
     context: u32,
-) -> Result<Option<FileDiff>> {
+) -> Result<Option<(FileDiff, FileTexts)>> {
     let u = format!("-U{context}");
     let mut args: Vec<OsString> = DIFF
         .iter()
-        .chain([&u.as_str()])
+        .chain([&"--full-index", &u.as_str()])
         .map(OsString::from)
         .collect();
     args.push(if staged { "--cached" } else { UNSTAGED }.into());
@@ -524,12 +527,23 @@ pub async fn load_full_diff(
     // deleted and once added. A copy of a file that git also renamed to
     // another path comes back as a rename, because that path isn't in the
     // pathspec, and then nothing matches.
-    Ok(crate::util::blocking(move || {
+    let Some(full) = crate::util::blocking(move || {
         parse_unified(&out.stdout, usize::MAX)
             .into_iter()
             .find(|d| d.old_path == old_path && d.new_path == new_path && d.status == status)
     })
-    .await)
+    .await
+    else {
+        return Ok(None);
+    };
+    let old = read_blobs(git, &[old_id(&full)]).await.pop().flatten();
+    Ok(Some(
+        crate::util::blocking(move || {
+            let texts = file_texts(&full, old.as_deref());
+            (full, texts)
+        })
+        .await,
+    ))
 }
 
 #[cfg(test)]

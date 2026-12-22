@@ -3695,7 +3695,7 @@ impl App {
                             .await
                     },
                     move |app, full| match full {
-                        Ok(Some(full)) => app.put_full_diff(sec, full, None),
+                        Ok(Some((full, texts))) => app.put_full_diff(sec, full, texts),
                         Ok(None) => {}
                         Err(e) => app.show_error("Loading the diff failed", &e),
                     },
@@ -3707,7 +3707,7 @@ impl App {
                     move |r| async move {
                         crate::git::workdir::load_full_untracked(&r.git, path.as_bstr(), ctx).await
                     },
-                    move |app, (full, texts)| app.put_full_diff(sec, full, Some(texts)),
+                    move |app, (full, texts)| app.put_full_diff(sec, full, texts),
                 );
             }
             // terdiff loads everything again, and from then on shows
@@ -3758,12 +3758,12 @@ impl App {
     /// shortened one. The status may have reloaded while git worked, so
     /// look the file up again by its paths. If it's gone, or no longer cut
     /// short, leave it alone.
-    fn put_full_diff(&mut self, sec: Section, full: FileDiff, texts: Option<FileTexts>) {
+    fn put_full_diff(&mut self, sec: Section, full: FileDiff, texts: FileTexts) {
         let Some(w) = &mut self.workdir else { return };
-        let list = match sec {
-            Section::Staged => &mut w.staged,
-            Section::Unstaged => &mut w.unstaged,
-            Section::Untracked => &mut w.untracked,
+        let (list, all_texts) = match sec {
+            Section::Staged => (&mut w.staged, &mut w.staged_texts),
+            Section::Unstaged => (&mut w.unstaged, &mut w.unstaged_texts),
+            Section::Untracked => (&mut w.untracked, &mut w.untracked_texts),
             Section::Commit | Section::Conflicted => return,
         };
         let Some(i) = list.iter().position(|f| {
@@ -3772,9 +3772,7 @@ impl App {
             return;
         };
         list[i] = Arc::new(full);
-        if let Some(texts) = texts
-            && let Some(t) = w.untracked_texts.get_mut(i)
-        {
+        if let Some(t) = all_texts.get_mut(i) {
             *t = texts;
         }
         if self.detail.source == Source::Workdir {
