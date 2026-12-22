@@ -93,6 +93,26 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// Cut a string to at most `max` columns from its start, putting an
+/// ellipsis in front if it was cut, for paths, whose ends say the most.
+/// It measures tabs the way `put` draws them.
+pub fn truncate_start(s: &str, max: usize) -> String {
+    if width(s, PUT_TAB) <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    // A tab's width depends on where it starts, so each end is measured
+    // after the ellipsis, where it would be drawn. An end can only get
+    // narrower as it loses graphemes, tabs and all, so the longest one
+    // that fits can be searched for.
+    let ends: Vec<usize> = cells(s, PUT_TAB).map(|c| c.byte).collect();
+    let cut = |b: usize| format!("…{}", &s[b..]);
+    let i = ends.partition_point(|&b| width(&cut(b), PUT_TAB) > max);
+    ends.get(i).map_or_else(|| "…".into(), |&b| cut(b))
+}
+
 /// The tab width for labels, names and messages, as opposed to file
 /// contents, which use the configured tab width.
 const PUT_TAB: usize = 4;
@@ -358,6 +378,26 @@ mod tests {
             }
             let want = drawn.last().map_or(0, |c| c.col - skip + c.width);
             prop_assert!(drawn.is_empty() || usize::from(end) == want, "end {} but cells end at {}", end, want);
+        }
+
+        #[test]
+        fn truncate_start_fits(s in "[ab \t日é👍🏽]{0,20}", max in 0usize..25) {
+            let t = truncate_start(&s, max);
+            prop_assert!(width(&t, 4) <= max, "{:?} is wider than {}", t, max);
+            if width(&s, 4) <= max {
+                prop_assert_eq!(t, s);
+            } else if max > 0 {
+                let kept = t.strip_prefix('…');
+                prop_assert!(kept.is_some_and(|k| s.ends_with(k)), "{:?} from {:?}", t, s);
+                // It keeps as much as fits.
+                let longer = cells(&s, 4)
+                    .map(|c| &s[c.byte..])
+                    .take_while(|e| e.len() > kept.map_or(0, str::len))
+                    .last();
+                if let Some(e) = longer {
+                    prop_assert!(width(&format!("…{e}"), 4) > max, "{:?} would fit {}", e, max);
+                }
+            }
         }
 
         #[test]

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 087dfbb8055497754071a21eeac3644ea26edb23d8c1d52d605efd09d7769f22 # shrinks to s = "aé\t", skip = 0
+cc a63790cc2d7a033d5b68a4bcde9e6901b55d38a6ecfad474abcdd8b5ae5946ff # shrinks to s = "é   \ta日aé🏽aa ", max = 14
