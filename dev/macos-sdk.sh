@@ -25,10 +25,12 @@
 #   same CPU.
 # - The others are written here. The libc crate links libiconv but uses
 #   none of its symbols. notify's FSEvents watcher calls CoreFoundation
-#   and CoreServices, so their stubs list the symbols that it uses. If
-#   the link fails because one is undefined, a newer notify uses
-#   something else: add it to the stub of the framework that exports it
-#   (CF* to CoreFoundation, FSEvent* to CoreServices).
+#   and CoreServices, so their stubs list every symbol that it can use,
+#   both to watch a path and to stop watching one, and not only the
+#   ones that terkit's code reaches now. If the link fails because one
+#   is undefined, a newer notify uses something else: add it to the
+#   stub of the framework that exports it (CF* to CoreFoundation,
+#   FSEvent* to CoreServices).
 
 set -eu
 
@@ -127,12 +129,14 @@ stub System/Library/Frameworks/CoreFoundation.framework/CoreFoundation.tbd \
     CFArrayGetCount \
     CFArrayGetValueAtIndex \
     CFArrayInsertValueAtIndex \
+    CFArrayRemoveValueAtIndex \
     CFRelease \
     CFRetain \
     CFRunLoopGetCurrent \
     CFRunLoopIsWaiting \
     CFRunLoopRun \
     CFRunLoopStop \
+    CFStringCompare \
     CFURLCopyAbsoluteURL \
     CFURLCopyFileSystemPath \
     CFURLCopyLastPathComponent \
