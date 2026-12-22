@@ -637,35 +637,47 @@ fn files_of(
 
         let old_data = c.old.as_ref().map(|s| blob_data(s, blobs));
         let new_data = c.new.as_ref().map(|s| blob_data(s, blobs));
-        let binary = old_data.as_ref().is_some_and(|t| t.is_none())
-            || new_data.as_ref().is_some_and(|t| t.is_none());
-        let old_data = old_data.flatten();
-        let new_data = new_data.flatten();
-        if binary {
-            f.binary = true;
-            texts.push(FileTexts::default());
-        } else {
-            // Diff the bytes rather than the text, so that lines that
-            // aren't UTF-8 keep their bytes, which a patch of them needs.
-            f.hunks = diff_texts(
-                old_data.as_deref().unwrap_or_default(),
-                new_data.as_deref().unwrap_or_default(),
-                context,
-            );
-            f.hunks.iter_mut().for_each(super::align::realign);
-            if f.line_count() > line_limit {
-                f.too_large = true;
-                f.hunks.clear();
-            }
-            let text = |d: Option<Cow<[u8]>>| d.map(|d| Arc::from(String::from_utf8_lossy(&d)));
-            texts.push(FileTexts {
-                old: text(old_data),
-                new: text(new_data),
-            });
-        }
+        texts.push(diff_contents(
+            &mut f,
+            old_data.as_deref(),
+            new_data.as_deref(),
+            context,
+            line_limit,
+        ));
         files.push(f);
     }
     sort_by_path(files, texts)
+}
+
+/// Diff the contents of the two sides of `f` into its hunks, and give
+/// back their texts for highlighting. A side is `None` when `f` doesn't
+/// have it, because it was added or deleted. When either side looks
+/// binary, `f` is marked binary instead, and when its diff has more than
+/// `line_limit` lines, too large.
+pub fn diff_contents(
+    f: &mut FileDiff,
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+    context: u32,
+    line_limit: usize,
+) -> FileTexts {
+    if old.is_some_and(is_binary) || new.is_some_and(is_binary) {
+        f.binary = true;
+        return FileTexts::default();
+    }
+    // Diff the bytes rather than the text, so that lines that aren't
+    // UTF-8 keep their bytes, which a patch of them needs.
+    f.hunks = diff_texts(old.unwrap_or_default(), new.unwrap_or_default(), context);
+    f.hunks.iter_mut().for_each(super::align::realign);
+    if f.line_count() > line_limit {
+        f.too_large = true;
+        f.hunks.clear();
+    }
+    let text = |d: Option<&[u8]>| d.map(|d| Arc::from(String::from_utf8_lossy(d)));
+    FileTexts {
+        old: text(old),
+        new: text(new),
+    }
 }
 
 /// Sort the files by path, keeping `texts` in the same order as `files`.
@@ -675,21 +687,15 @@ fn sort_by_path(files: Vec<FileDiff>, texts: Vec<FileTexts>) -> (Vec<FileDiff>, 
     paired.into_iter().unzip()
 }
 
-/// The contents of one side of a change, or `None` if it looks binary.
-/// Submodule entries are shown the way git shows them.
-fn blob_data<'a>(side: &Side, blobs: &'a HashMap<ObjectId, Vec<u8>>) -> Option<Cow<'a, [u8]>> {
+/// The contents of one side of a change. Submodule entries are shown the
+/// way git shows them.
+fn blob_data<'a>(side: &Side, blobs: &'a HashMap<ObjectId, Vec<u8>>) -> Cow<'a, [u8]> {
     if side.mode == "160000" {
-        return Some(
-            format!("Subproject commit {}\n", side.id)
-                .into_bytes()
-                .into(),
-        );
+        return format!("Subproject commit {}\n", side.id)
+            .into_bytes()
+            .into();
     }
-    let data = blobs.get(&side.id).map_or(&[][..], Vec::as_slice);
-    if is_binary(data) {
-        return None;
-    }
-    Some(data.into())
+    blobs.get(&side.id).map_or(&[][..], Vec::as_slice).into()
 }
 
 /// How many bytes at the start of a file `is_binary` looks at, as git
