@@ -9,16 +9,36 @@ store it", but it reads the raw bytes. It doesn't apply `core.autocrlf`,
 the `text` and `eol` attributes, `working-tree-encoding`, `ident` or
 filter drivers such as git-lfs. `git diff` compares the index with the
 filtered file, so the new side of an unstaged diff and its text can
-disagree.
+disagree. Only what the detail pane shows goes wrong. Staging and
+discarding apply git's hunks, not the text.
 
 With `core.autocrlf = input` and a file with CRLF line endings, every
 line of the text ends in a carriage return, but the index lines don't.
-`view` in `src/git/context.rs` then finds no lines that both sides
-share, so the edges of the file's unstaged hunks can't move out past
-git's context. Highlighting checks each line against the diff and
-allows the extra carriage return, but with other filters, the lines that
-differ get no colors. This was found by reading the code and hasn't been
-reproduced yet.
+The same happens with `text eol=crlf`. `view` in `src/git/context.rs`
+then finds no lines that both sides share, so the edges of the file's
+unstaged hunks can't move out past git's context. `K` and Ctrl+J say
+that there are no more lines. Highlighting checks each line against the
+diff and allows the extra carriage return, so the colors are right.
+Other filters break more:
+
+- With `working-tree-encoding = UTF-16LE`, the file on disk has NUL
+  bytes, so `read_worktree` calls it binary and the new side has no
+  text. Added lines get no colors. An untracked file like that shows up
+  as binary, though `git add` would store text.
+- A clean filter that adds or drops lines puts every line after that
+  at the wrong number in the text. With git-lfs, the index holds a
+  pointer, so no line matches. Added lines get no colors, and no edge
+  moves out.
+- With `ident`, the `$Id$` line differs, and no edge moves out past it.
+
+The pane never shows wrong text. `view` shows a line between git's
+hunks only when both texts have it, and that line is the same on both
+sides of a gap.
+
+To see it, set `core.autocrlf` to `input`, commit a file of 30 lines
+with LF line endings, then write it back with CRLF line endings and
+lines 5 and 15 changed. Put the cursor on the first hunk's header and
+press `K`.
 
 ## Staging part of an untracked file skips git's clean filters
 
