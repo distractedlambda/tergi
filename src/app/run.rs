@@ -39,13 +39,23 @@ pub fn main(launch: &Launch, args: Vec<OsString>) -> ExitCode {
 async fn run(launch: &Launch, path: &Path) -> Result<()> {
     let repo = Repo::open(path).await?;
     let resume = Reporter::from_env(Some(&launch.command(&[repo.workdir.as_os_str()])));
+    let config_path = Config::path();
+    let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
+    let mut app = App::new(repo, cfg, config_error);
+    app.config_path = config_path;
+    app.store = Store::default_path().map(|p| Store::new(p, &app.repo.common_dir));
+    serve(app, resume).await
+}
+
+/// Run `app` in the terminal until the user quits. This is tergi's main
+/// loop, and terdiff's, which is the same App without a repository.
+/// `resume` tells the terminal how to start the tool again, if it can.
+pub async fn serve(mut app: App, resume: Option<Reporter>) -> Result<()> {
     let report = || {
         if let Some(r) = &resume {
             terminal::write_raw(&r.report());
         }
     };
-    let config_path = Config::path();
-    let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     let mut winch = signal(SignalKind::window_change())?;
     terminal::install_panic_hook();
     let mut term = terminal::setup(Mouse::Capture).context("could not set up the terminal")?;
@@ -56,9 +66,6 @@ async fn run(launch: &Launch, path: &Path) -> Result<()> {
             return Err(anyhow::Error::from(e).context("could not read from the terminal"));
         }
     };
-    let mut app = App::new(repo, cfg, config_error);
-    app.config_path = config_path;
-    app.store = Store::default_path().map(|p| Store::new(p, &app.repo.common_dir));
 
     let result = async {
         // Draw the first frame in the terminal's colors, if it answers in
