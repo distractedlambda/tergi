@@ -142,6 +142,25 @@ fn keys_move_the_edges_of_a_hunk_until_it_meets_the_next() {
     ui.wait("the choices to go", |u| u.app.detail.shown_lines.is_empty());
 }
 
+/// Git diffs the file after `core.autocrlf` took out its carriage
+/// returns, and the lines around the hunks come from the file as git
+/// sees it, so they can be shown.
+#[test]
+fn edges_move_in_a_file_that_git_converts() {
+    let s = Scratch::new();
+    s.sh(&["config", "core.autocrlf", "input"]);
+    s.write("f.txt", &text(false));
+    s.commit_all("init");
+    s.write("f.txt", &text(true).replace('\n', "\r\n"));
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.key(KeyCode::Char('3'));
+    put_cursor(&mut ui, |r| matches!(r, Row::Hunk { hunk: 0, .. }));
+    ui.key(KeyCode::Char('K'));
+    ctrl(&mut ui, 'j');
+    assert_eq!(hunks(&ui, Section::Unstaged), [(1, 9), (12, 18)]);
+}
+
 #[test]
 fn moved_edges_stay_after_a_reload_until_reset() {
     let s = Scratch::new();

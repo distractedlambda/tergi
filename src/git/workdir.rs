@@ -55,6 +55,11 @@ const DIFF: &[&str] = &[
 /// file's text, which can't apply to the empty entry.
 const UNSTAGED: &str = "--no-renames";
 
+/// The context of the unstaged diff that the texts come from: more lines
+/// than any file has, so that each file's diff is one hunk with every
+/// line of the file in it.
+const FULL_CONTEXT: u32 = 1_000_000_000;
+
 /// Only this many untracked files get diffed and shown.
 const MAX_UNTRACKED_DIFFS: usize = 200;
 
@@ -75,6 +80,19 @@ impl Workdir {
             args.extend(["--full-index", &u]);
             let out = git.read(&args).await?;
             Some(out.stdout)
+        } else {
+            None
+        };
+        // The texts of the unstaged files, for syntax highlighting and for
+        // moving the edges of hunks. The new side is the file as git sees
+        // it, after its clean filters, which only git can give us. So we
+        // ask for the same diff again with every line in it. Without it,
+        // the files just have no texts.
+        let unstaged_full = if unstaged_diff.is_some() {
+            let mut args = [DIFF, unstaged_side].concat();
+            let full = format!("-U{FULL_CONTEXT}");
+            args.push(&full);
+            git.read(&args).await.ok().map(|out| out.stdout)
         } else {
             None
         };
@@ -114,6 +132,7 @@ impl Workdir {
                     conflicted_file(e.path(), new_files.remove(e.path()))
                 })
                 .unzip();
+            let unstaged_texts = unstaged_texts(unstaged_full.as_deref(), &unstaged);
 
             let (untracked, untracked_texts): (Vec<_>, Vec<_>) = status
                 .untracked()
@@ -137,7 +156,7 @@ impl Workdir {
                 staged: arcs(staged),
                 untracked: arcs(untracked),
                 conflicted: arcs(conflicted),
-                unstaged_texts: Vec::new(),
+                unstaged_texts,
                 staged_texts: Vec::new(),
                 untracked_texts,
                 conflicted_texts,
@@ -149,31 +168,19 @@ impl Workdir {
         mark_unchanged_binaries(git, unstaged_side, &mut wd.unstaged).await;
 
         // The old side of a staged file is in HEAD, and its new side is in
-        // the index. The index also has the old side of an unstaged file.
-        // `--full-index` gives us their ids, so we never have to name a
-        // blob by its path.
+        // the index. `--full-index` gives us their ids, so we never have to
+        // name a blob by its path.
         let blob = |f: &FileDiff, id: Option<ObjectId>| id.filter(|id| !f.binary && !id.is_null());
         let mut ids = Vec::new();
         for f in &wd.staged {
             ids.push(blob(f, f.old_id));
             ids.push(blob(f, f.new_id));
         }
-        for f in &wd.unstaged {
-            ids.push(blob(f, f.old_id));
-        }
         let mut blobs = read_blobs(git, &ids).await.into_iter();
         for _ in &wd.staged {
             let old = blobs.next().flatten();
             let new = blobs.next().flatten();
             wd.staged_texts.push(FileTexts { old, new });
-        }
-        for f in &wd.unstaged {
-            let old = blobs.next().flatten();
-            let new = match &f.new_path {
-                Some(p) if !f.binary => read_text(&git.workdir().join(fs_path(p))).await,
-                _ => None,
-            };
-            wd.unstaged_texts.push(FileTexts { old, new });
         }
         Ok(wd)
     }
@@ -249,28 +256,6 @@ fn binary_paths(numstat: &[u8]) -> HashSet<BString> {
         }
     }
     binary
-}
-
-/// The text of a file in the working tree, unless it's binary.
-async fn read_text(path: &std::path::Path) -> Option<Arc<str>> {
-    use tokio::io::AsyncReadExt as _;
-    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
-    if meta.is_symlink() {
-        let target = tokio::fs::read_link(path).await.ok()?;
-        let target = target.into_os_string().into_encoded_bytes();
-        return Some(String::from_utf8_lossy(&target).into());
-    }
-    if !meta.is_file() {
-        return None;
-    }
-    let mut data = Vec::new();
-    tokio::fs::File::open(path)
-        .await
-        .ok()?
-        .read_to_end(&mut data)
-        .await
-        .ok()?;
-    (!is_binary(&data)).then(|| String::from_utf8_lossy(&data).into())
 }
 
 /// Read the text of each blob. Ids that aren't there or aren't blobs, and
@@ -444,16 +429,48 @@ fn conflicted_file(path: &BStr, diff: Option<FileDiff>) -> (FileDiff, FileTexts)
     (f, texts)
 }
 
-/// One side of a file, put together from the lines of its diff. That's
-/// the whole side only when the diff has every line of the file, as the
-/// diff of a new file does. A binary file has no text, and neither does
-/// the old side of a new file or the new side of a deleted one.
+/// The texts of both sides of each of `files`, from `full`, the same diff
+/// with `FULL_CONTEXT`. Indexed like `files`.
+fn unstaged_texts(full: Option<&[u8]>, files: &[FileDiff]) -> Vec<FileTexts> {
+    // The unstaged diff finds no renames, but a file whose type changed
+    // shows up twice under its path, once deleted and once added.
+    let key = |f: &FileDiff| (f.old_path.clone(), f.new_path.clone());
+    let mut texts: HashMap<_, _> = full
+        .map(|d| parse_unified(d, usize::MAX))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| {
+            let old = side_text(&f, Side::Old);
+            let new = side_text(&f, Side::New);
+            (key(&f), FileTexts { old, new })
+        })
+        .collect();
+    files
+        .iter()
+        .map(|f| texts.remove(&key(f)).unwrap_or_default())
+        .collect()
+}
+
+/// One side of a file, put together from the lines of its diff. That
+/// takes a diff with every line of the file in one hunk, such as the diff
+/// of a new file, or one with `FULL_CONTEXT`. A binary file has no text,
+/// and neither does the old side of a new file or the new side of a
+/// deleted one.
 fn side_text(f: &FileDiff, side: Side) -> Option<Arc<str>> {
-    let (gone, other) = match side {
-        Side::Old => (f.is_new(), LineKind::Add),
-        Side::New => (f.is_deleted(), LineKind::Del),
+    let (gone, only, other) = match side {
+        Side::Old => (f.is_new(), f.is_deleted(), LineKind::Add),
+        Side::New => (f.is_deleted(), f.is_new(), LineKind::Del),
     };
     if f.binary || f.too_large || gone {
+        return None;
+    }
+    if f.hunks.is_empty() {
+        // A new or deleted file without hunks is empty. Any other diff
+        // without hunks, such as one that only changes the mode, doesn't
+        // say what's in the file.
+        return only.then(|| Arc::from(""));
+    }
+    if f.hunks.len() != 1 {
         return None;
     }
     let mut text = Vec::new();

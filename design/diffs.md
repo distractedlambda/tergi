@@ -569,7 +569,7 @@ so that it can join the next hunk instead.
 The lines between git's hunks come from the full texts of both sides,
 which we load for syntax highlighting anyway. A line is only used if
 both texts have it with the same text and line ending, because the
-texts are read separately from the diff and the file may have changed
+texts are loaded separately from the diff and the file may have changed
 in between. Without the texts, an edge can still move in, but it can
 only move out as far as git's context went. A group takes the section
 name of its first hunk of git's.
@@ -764,53 +764,60 @@ new side's colors when it has them, and the old side's otherwise. A
 line of a side whose text we don't have gets no colors.
 
 We have the full text of both sides of almost every text diff. A commit
-diff has them from `git cat-file`. For an unstaged file, the old side is
-in the index and the new side is on disk. For a symlink, the text on
-disk is the path it points to, which is what git stores. For a staged
-file, the old side is in HEAD and the new side is in the index. An
-untracked or conflicted file has only a new side, which is the added
-lines of its diff. Git diffs those files as new ones, through its clean
-filters (see "Untracked and conflicted files" in `staging.md`), so
-that diff has every line. `Workdir::load` reads the index and HEAD versions with `read_blobs`,
-which runs `git cat-file --batch`. It skips files that git's diff calls
-binary. It asks for blobs by the ids in the diff's `index` lines, which
-`--full-index` makes complete. Asking by path wouldn't work for every
-name. `git cat-file` reads one name per line, and a path like `1:x`
-names a stage of the index.
+diff has them from `git cat-file`. For a staged file, the old side is
+in HEAD and the new side is in the index. `Workdir::load` reads those
+with `read_blobs`, which runs `git cat-file --batch`. It skips files
+that git's diff calls binary. It asks for blobs by the ids in the
+diff's `index` lines, which `--full-index` makes complete. Asking by
+path wouldn't work for every name. `git cat-file` reads one name per
+line, and a path like `1:x` names a stage of the index.
+
+For an unstaged file, the old side is in the index and the new side is
+on disk. Git diffs the file on disk after its clean filters and
+conversions, such as `core.autocrlf`, the `ident` and
+`working-tree-encoding` attributes and git-lfs, so the new side has to
+be the file as git sees it, or its lines wouldn't match the diff's.
+Only git can give us that. So `Workdir::load` runs the unstaged diff a
+second time, with a context of `FULL_CONTEXT` lines, more than any file
+has. Each file's diff is then one hunk with every line of both sides,
+and `side_text` puts each side back together: the context and removed
+lines for the old side, and the context and added lines for the new
+one. For a symlink, that's the path it points to, which is what git
+stores. `git hash-object -w` would give the new side too, but it writes
+a blob for each changed file on every load, and a load shouldn't write
+to the repository.
+
+An untracked or conflicted file has only a new side, which is the added
+lines of its diff. Git diffs those files as new ones, through the same
+filters (see "Untracked and conflicted files" in `staging.md`), so that
+diff has every line too.
 
 A side of a text file can still be without its text, and then its
 lines are plain:
 
 - If `git cat-file` fails while loading the working directory, every
-  staged side and every old side of an unstaged file has no text. A
-  commit diff reads its blobs as part of loading, so if that fails, the
-  whole load fails and the pane shows the error.
-- A file on disk that can't be read gives no new side. It may have been
-  deleted after `git status` ran, or it can't be opened. Something that
-  isn't a regular file or a symlink, such as a FIFO, isn't read either.
-  An untracked or conflicted file that git couldn't diff shows no lines
+  staged side has no text. A commit diff reads its blobs as part of
+  loading, so if that fails, the whole load fails and the pane shows
+  the error.
+- If the second unstaged diff fails, no unstaged file has texts. A file
+  that became binary between the two diffs has none either. An
+  untracked or conflicted file that git couldn't diff shows no lines
   at all.
-- A file on disk that has become binary since git diffed it gives no
-  new side.
-- The id of a submodule names a commit in the submodule, which git
-  usually reports as missing. Its lines are git's `Subproject commit`
-  lines, and they rarely have a language anyway.
+- The id of a staged submodule names a commit in the submodule, which
+  git usually reports as missing. Its lines are git's `Subproject
+  commit` lines, and they rarely have a language anyway.
 - Untracked files after the first 200 aren't diffed. They have no
   lines until the user asks for them with Enter, and that diffs them.
 
-The text we have needn't be what git diffed. An unstaged file can
-change on disk between `git diff` and reading it. The watcher then
-reloads, but until that finishes the text is newer than the diff. Git
-also compares the working tree after its clean filters, such as
-`core.autocrlf`, the `ident` attribute and git-lfs. So `Lexed::colors`
-checks each line of the diff against the text's line with that number,
-and a line that reads differently gets no colors. A carriage return at the end of the
-text's line that the diff doesn't have is allowed, so files whose CRLF
-endings `core.autocrlf` takes out keep their colors. Lines that do
-match get the colors from lexing the text we have. When another line
-changed, such as by opening a comment, those can be wrong until the
-reload. Colors always stay inside the line they belong to, because
-spans are cut at the end of the diff's line.
+The text we have needn't be what the diff was made from. An unstaged
+file can change on disk between the two diffs. The watcher then
+reloads, but until that finishes the text is newer than the diff. So
+`Lexed::colors` checks each line of the diff against the text's line
+with that number, and a line that reads differently gets no colors.
+Lines that do match get the colors from lexing the text we have. When
+another line changed, such as by opening a comment, those can be wrong
+until the reload. Colors always stay inside the line they belong to,
+because spans are cut at the end of the diff's line.
 
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the
@@ -3215,7 +3222,11 @@ as the cells go by, and `draw_code` uses it too.
   `a_dropped_commit_load_does_not_confuse_the_next` drops loads at
   different points and checks that the loads after them are right.
 - `tests/staging.rs` checks the texts that `Workdir::load` reads for
-  staged and unstaged files.
+  staged and unstaged files. `tests/filters.rs` checks that the texts
+  of unstaged files come through git's clean filters and conversions:
+  that their lines match the diff, that every added line gets colors,
+  and that an edge can move out over them. `tests/hunk_edges.rs` does
+  that with the keys, in a file that `core.autocrlf` converts.
 - `src/git/words.rs` has property tests that the words cover the whole
   line, and that the unmarked text on both sides is the same. They also
   check that the pieces of a pair shown as one line make up both of its

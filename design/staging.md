@@ -31,16 +31,19 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
 5. `git diff --numstat` for the staged or unstaged files whose contents
    didn't change, if there are any, to find out which are binary (see
    "Limits").
-6. It reads the full text of both sides of each staged and unstaged
-   file, for syntax highlighting (see `diffs.md`).
+6. The full text of both sides of each staged and unstaged file, for
+   syntax highlighting and for moving the edges of hunks (see
+   `diffs.md`). The staged texts come from `git cat-file --batch`, and
+   the unstaged ones from the unstaged `git diff` run again with every
+   line of each file in it.
 
 Both diffs use `--no-ext-diff`, `--no-textconv`, `--no-color` and
 `--full-index`. A textconv driver, which the `diff` attribute can name,
 would print its own text in place of the file's lines, such as each
 line with a number in front, and a patch made of those lines wouldn't
 apply. `git add -p` doesn't run them either. The full blob ids are for
-reading the texts in step 6. `Git` also sets
-`color.ui=false` and `core.quotepath=false` on every command. They also
+reading the staged texts in step 6. `Git` also sets `color.ui=false`
+and `core.quotepath=false` on every command. They also
 pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
 `diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that
 the parser strips from the paths.
@@ -96,15 +99,16 @@ for a text file.
 
 ### Untracked and conflicted files
 
-Untracked files aren't in the index, and the index holds a conflicted
-file's stages, not the file on disk, so neither kind is in `git diff`.
-We still get their diffs from git, never by reading the files
-ourselves. Git compares the working tree after its clean filters and
-conversions: `core.autocrlf`, the `text`, `eol`, `ident` and
-`working-tree-encoding` attributes, and filter drivers such as
-git-lfs. Lines read from disk would have carriage returns, secrets or a
-file's whole contents where git stores LF line endings, `REDACTED` or a
-git-lfs pointer, and staging some of them would put those in the index.
+`git diff` leaves out untracked files, which aren't in the index, and
+gives a conflicted file as a combined diff of its stages, not as the
+file on disk. We still get the diffs of both kinds from git, never by
+reading the files ourselves. Git compares the working tree after its
+clean filters and conversions: `core.autocrlf`, the `text`, `eol`,
+`ident` and `working-tree-encoding` attributes, and filter drivers such
+as git-lfs. Lines read from disk would have carriage returns, secrets
+or a file's whole contents where git stores LF line endings, `REDACTED`
+or a git-lfs pointer, and staging some of them would put those in the
+index.
 
 So `diff_new_files` puts the files in a scratch index of their own and
 diffs that:

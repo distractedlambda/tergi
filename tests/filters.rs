@@ -10,9 +10,11 @@ use crate::common;
 use std::sync::Arc;
 
 use common::Scratch;
+use tergi::git::context::{self, Choices, Side};
 use tergi::git::diff::{FileDiff, FileStatus, LineKind};
 use tergi::git::ops::{ApplyMode, apply_lines};
 use tergi::git::workdir::{Workdir, load_full_untracked};
+use tergi::highlight;
 
 async fn load(s: &Scratch) -> Workdir {
     Workdir::load(&s.git, 3, 100_000).await.expect("load")
@@ -290,4 +292,126 @@ async fn untracked_files_in_git_lfs() {
     assert_eq!(s.index("b.csv"), s.index("a.csv"));
     s.sh(&["commit", "-q", "-m", "both"]);
     assert_eq!(s.sh(&["lfs", "ls-files", "--name-only"]), "a.csv\nb.csv\n");
+}
+
+/// Rust lines 1 to 30, with lines 5 and 15 changed when `changed` is set.
+/// With three lines of context, the changes make hunks of lines 2 to 8
+/// and 12 to 18.
+fn rust(changed: bool, eol: &str) -> String {
+    (1..=30)
+        .map(|i| match i {
+            5 | 15 if changed => format!("let v{i} = {i} + 1;{eol}"),
+            _ => format!("let v{i} = {i};{eol}"),
+        })
+        .collect()
+}
+
+/// Check the texts of the unstaged file `path` against git's diff: its
+/// new side is `new`, the line above the first hunk can be shown, and
+/// every added line gets colors.
+async fn check_unstaged(s: &Scratch, path: &str, new: &str) {
+    let wd = load(s).await;
+    let i = find(&wd.unstaged, path);
+    let (f, texts) = (&wd.unstaged[i], &wd.unstaged_texts[i]);
+    assert_eq!(texts.new.as_deref(), Some(new), "the new side of {path}");
+
+    let first = f.hunks[0].new_start;
+    let choices = Choices::from([(first - 1, true)]);
+    let view = context::view(&f.hunks, texts, Side::New, &choices);
+    assert_eq!(
+        view.groups[0].header.new_start,
+        first - 1,
+        "the edge of {path}"
+    );
+
+    let job = highlight::Job {
+        key: highlight::Key {
+            generation: 0,
+            section: 0,
+            file: 0,
+        },
+        path: path.into(),
+        hunks: f.hunks.clone(),
+        old: texts.old.clone(),
+        new: texts.new.clone(),
+    };
+    let colors = highlight::highlight(&job).expect("colors");
+    for (h, hunk) in f.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            if line.kind == LineKind::Add {
+                assert!(!colors.lines[h][l].is_empty(), "colors of {:?}", line.text);
+            }
+        }
+    }
+}
+
+/// The new side of an unstaged file is the file as git sees it, after
+/// `core.autocrlf` or the `eol` attribute took out its carriage returns.
+#[tokio::test]
+async fn unstaged_texts_without_carriage_returns() {
+    let s = Scratch::new();
+    s.sh(&["config", "core.autocrlf", "input"]);
+    s.write("a.rs", &rust(false, "\n"));
+    s.commit_all("init");
+    s.write("a.rs", &rust(true, "\r\n"));
+    check_unstaged(&s, "a.rs", &rust(true, "\n")).await;
+
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.rs text eol=crlf\n");
+    s.write("a.rs", &rust(false, "\n"));
+    s.commit_all("init");
+    s.write("a.rs", &rust(true, "\r\n"));
+    check_unstaged(&s, "a.rs", &rust(true, "\n")).await;
+}
+
+/// With the `ident` attribute, git collapses `$Id: ... $` on disk back to
+/// `$Id$`.
+#[tokio::test]
+async fn unstaged_texts_with_ident() {
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.rs ident\n");
+    // The ident line is line 2, right above the first hunk.
+    let with_id = |text: String| text.replacen("\n", "\n// $Id$\n", 1);
+    s.write("a.rs", &with_id(rust(false, "\n")));
+    s.commit_all("init");
+    std::fs::remove_file(s.file("a.rs")).expect("rm");
+    s.sh(&["checkout", "--", "a.rs"]);
+    let expanded = s.read("a.rs");
+    assert!(expanded.contains("$Id: "));
+    s.write("a.rs", &expanded.replace("= 5;", "= 5 + 1;"));
+    check_unstaged(
+        &s,
+        "a.rs",
+        &with_id(rust(true, "\n")).replace("= 15 + 1;", "= 15;"),
+    )
+    .await;
+}
+
+/// A file in another encoding has NUL bytes on disk, so it would look
+/// binary, but git diffs it as UTF-8 text.
+#[tokio::test]
+async fn unstaged_texts_in_another_encoding() {
+    let s = Scratch::new();
+    s.write(
+        ".gitattributes",
+        "*.rs text working-tree-encoding=UTF-16LE\n",
+    );
+    s.commit_all("attrs");
+    std::fs::write(s.file("a.rs"), utf16(&rust(false, "\n"))).expect("write");
+    s.commit_all("init");
+    std::fs::write(s.file("a.rs"), utf16(&rust(true, "\n"))).expect("write");
+    check_unstaged(&s, "a.rs", &rust(true, "\n")).await;
+}
+
+/// A clean filter that drops a line would move every line after it in a
+/// text read from disk.
+#[tokio::test]
+async fn unstaged_texts_through_a_filter_that_drops_lines() {
+    let s = Scratch::new();
+    s.sh(&["config", "filter.local.clean", "sed /LOCAL/d"]);
+    s.write(".gitattributes", "*.rs filter=local\n");
+    s.write("a.rs", &rust(false, "\n"));
+    s.commit_all("init");
+    s.write("a.rs", &format!("// LOCAL debugging\n{}", rust(true, "\n")));
+    check_unstaged(&s, "a.rs", &rust(true, "\n")).await;
 }

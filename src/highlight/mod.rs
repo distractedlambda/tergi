@@ -650,14 +650,13 @@ impl<'a> Lexed<'a> {
     }
 
     /// The colors of the line numbered `no`, counting from 1, which the
-    /// diff shows as `shown`. The text we read needn't be what git
-    /// diffed. The file can change on disk in between, and git compares
-    /// the working tree after its filters, such as `core.autocrlf`. So a
-    /// line that reads differently gets no colors, apart from a carriage
-    /// return at its end that the diff doesn't have.
+    /// diff shows as `shown`. The text needn't be what the diff was made
+    /// from, because an unstaged file can change on disk between the
+    /// diff and its texts. So a line that reads differently gets no
+    /// colors.
     fn colors(&self, no: Option<u32>, shown: &str) -> Option<LineSpans> {
         let (start, line) = self.line((no? as usize).checked_sub(1)?)?;
-        if line != shown && line.strip_suffix('\r') != Some(shown) {
+        if line != shown {
             return None;
         }
         Some(self.spans(start, start + shown.len()))
@@ -1827,13 +1826,6 @@ mod tests {
             colors(None, Some("/* a\nb */\n")),
             [[comment(4), comment(4), vec![], vec![]]]
         );
-        // The text has carriage returns that `core.autocrlf` took out
-        // before git diffed it.
-        let crlf = "/* a\r\nb */\r\nd\r\n";
-        assert_eq!(
-            colors(None, Some(crlf)),
-            [[comment(4), comment(4), vec![], plain()]]
-        );
     }
 
     #[test]
@@ -1931,11 +1923,10 @@ mod tests {
             }
         }
 
-        /// The texts we read can differ from the ones git diffed, such
-        /// as when a file changes on disk in between. Then a line only
-        /// gets colors where its side's text reads the same, maybe with
-        /// a carriage return at the end, and the colors stay inside the
-        /// line.
+        /// The texts can differ from the ones the diff was made from,
+        /// such as when a file changes on disk in between. Then a line
+        /// only gets colors where its side's text reads the same, and the
+        /// colors stay inside the line.
         #[test]
         fn texts_that_differ_from_the_diff(
             path in prop::sample::select(PATHS),
@@ -1957,11 +1948,6 @@ mod tests {
                     let i = line.new_no.map(|n| n as usize - 1);
                     let want = match i.and_then(|i| Some((lines.get(i)?, &colors[i]))) {
                         Some((l, c)) if *l == line.text => c.clone(),
-                        Some((l, c)) if l.strip_suffix('\r') == Some(line.text.as_str()) => c
-                            .iter()
-                            .filter(|s| (s.0 as usize) < line.text.len())
-                            .map(|&(s, e, k)| (s, e.min(line.text.len() as u32), k))
-                            .collect(),
                         _ => vec![],
                     };
                     prop_assert_eq!(spans, &want);

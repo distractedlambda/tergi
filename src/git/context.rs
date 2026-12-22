@@ -221,8 +221,8 @@ struct Item {
 /// that the user chose to show is treated like a line from the texts.
 ///
 /// A line between git's hunks can only be shown if both texts have it,
-/// with the same text and line ending. The texts are read separately from
-/// the diff, so the file may have changed in between.
+/// with the same text and line ending. The texts are loaded separately
+/// from the diff, so the file may have changed in between.
 pub fn view(hunks: &[Hunk], texts: &FileTexts, side: Side, choices: &Choices) -> View {
     if choices.is_empty() {
         return View::plain(hunks);
