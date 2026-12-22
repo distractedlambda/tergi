@@ -800,10 +800,9 @@ The text we have needn't be what git diffed. An unstaged file can
 change on disk between `git diff` and reading it. The watcher then
 reloads, but until that finishes the text is newer than the diff. Git
 also compares the working tree after its clean filters, such as
-`core.autocrlf`, the `ident` attribute and git-lfs, and `git diff` runs
-textconv drivers on both sides. So `Lexed::colors` checks each line of
-the diff against the text's line with that number, and a line that
-reads differently gets no colors. A carriage return at the end of the
+`core.autocrlf`, the `ident` attribute and git-lfs. So `Lexed::colors`
+checks each line of the diff against the text's line with that number,
+and a line that reads differently gets no colors. A carriage return at the end of the
 text's line that the diff doesn't have is allowed, so files whose CRLF
 endings `core.autocrlf` takes out keep their colors. Lines that do
 match get the colors from lexing the text we have. When another line

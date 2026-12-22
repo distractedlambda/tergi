@@ -33,8 +33,12 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
 6. It reads the full text of both sides of each staged and unstaged
    file, for syntax highlighting (see `diffs.md`).
 
-Both diffs use `--no-ext-diff`, `--no-color` and `--full-index`. The
-full blob ids are for reading the texts in step 6. `Git` also sets
+Both diffs use `--no-ext-diff`, `--no-textconv`, `--no-color` and
+`--full-index`. A textconv driver, which the `diff` attribute can name,
+would print its own text in place of the file's lines, such as each
+line with a number in front, and a patch made of those lines wouldn't
+apply. `git add -p` doesn't run them either. The full blob ids are for
+reading the texts in step 6. `Git` also sets
 `color.ui=false` and `core.quotepath=false` on every command. They also
 pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
 `diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that

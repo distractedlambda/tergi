@@ -33,12 +33,16 @@ pub struct Workdir {
 /// How every `git diff` we parse starts. The user's config can change what
 /// git prints. `diff.mnemonicPrefix` and `diff.noprefix` change the prefixes
 /// on the paths, which `parse_unified` strips, so we name the usual ones.
+/// A textconv driver, which the `diff` attribute can name, would print
+/// its own text in place of the file's lines, and a patch made of those
+/// lines wouldn't apply, so we turn textconv off, as `git add -p` does.
 ///
 /// The staged diff finds renames as `diff.renames` says, like `git diff
 /// --cached`. The unstaged diff never does (`UNSTAGED`).
 const DIFF: &[&str] = &[
     "diff",
     "--no-ext-diff",
+    "--no-textconv",
     "--no-color",
     "--src-prefix=a/",
     "--dst-prefix=b/",
