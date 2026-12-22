@@ -20,6 +20,37 @@ allows the extra carriage return, but with other filters, the lines that
 differ get no colors. This was found by reading the code and hasn't been
 reproduced yet.
 
+## Staging part of an untracked file skips git's clean filters
+
+`read_worktree` in `src/git/workdir.rs` reads untracked files raw, and
+`diff_untracked` makes their diff, which adds every line, from those
+bytes. Staging the whole file runs `git add`, which applies
+`core.autocrlf`, the `text` and `eol` attributes, `ident` and filter
+drivers such as git-lfs. Staging a hunk or some lines of it goes
+through `ops::apply_lines` instead. That feeds `git apply --cached` a
+patch made of the raw lines, and git stores them as they are. So the
+index gets contents that `git add` would never store:
+
+- With `core.autocrlf` set to `input` or `true`, the lines keep their
+  carriage returns. Git leaves alone the carriage returns of a file
+  that has them in the index, so `git status` shows nothing wrong, and
+  the next commit has CRLF line endings. With `text eol=lf`, the file
+  shows up again in the unstaged changes, with every line changed.
+- With git-lfs, the index gets the file's contents instead of a
+  pointer. Once committed, the file is in git's own history, and
+  `git lfs ls-files` doesn't list it.
+- A clean filter that takes secrets out of a file doesn't run, so the
+  secret is staged. The unstaged changes then show the filter taking it
+  out.
+
+Binary files are safe, because they can only be staged whole.
+
+To see it, run `git config filter.scrub.clean 'sed s/hunter2/REDACTED/'`,
+commit `*.env filter=scrub` in `.gitattributes`, and write an untracked
+`a.env` with a line `password=hunter2`. Press Space on the hunk header
+of `a.env`. `git show :a.env` has `hunter2`. Pressing Space on the
+file's own row stores `REDACTED`.
+
 ## Working directory diffs run textconv drivers
 
 `git diff` runs the textconv driver of a file whose `diff` attribute
