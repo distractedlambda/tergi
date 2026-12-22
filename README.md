@@ -1,8 +1,9 @@
 # Tergi
 
 Tergi is yet another terminal Git client. It comes with
-[terdown](#terdown), a reader for Markdown documents, and
-[terdiff](#terdiff), which compares two files or folders.
+[terdown](#terdown), a reader for Markdown documents,
+[terdiff](#terdiff), which compares two files or folders, and
+[tess](#tess), a pager with syntax colors.
 
 > [!WARNING]
 > This project is vibe-coded; essentially all code (and much of the documentation) is AI-written. Testing is limited to my own personal use, and the automated test suite (which was written by Claude).
@@ -725,6 +726,64 @@ Then `git difftool` shows each changed file in turn, and `git difftool
 -d` shows them all at once. terdiff uses tergi's config file, for the
 theme and the other settings of the detail pane.
 
+## tess
+
+tess is a pager, like less. It shows a file, or text piped to it, with
+less's and vim's keys. It doesn't wrap long lines: they go on past the
+edge of the terminal, and the view scrolls sideways to them. It colors
+code the way tergi does.
+
+```sh
+tess src/main.rs
+cargo build 2>&1 | tess
+git show main:src/lib.rs | tess -l rust
+```
+
+A file's name, or its `#!` line, picks the language to color it in.
+Text from a pipe has no name, so `-l` (`--lang`) names its language: a
+name or an extension, such as `rust`, `rs`, `python` or `toml`, as
+Markdown's code blocks name them. `-l text` turns the colors off.
+The bar shows the language. `-N` (`--line-numbers`) numbers the lines.
+
+| Key | What it does |
+| --- | --- |
+| `j` / `k`, arrows, Enter | Scroll by a line |
+| Space / `b`, Page Down / Page Up | Scroll by a page |
+| `d` / `u`, Ctrl+D / Ctrl+U | Scroll by half a page |
+| `g` / `G`, Home / End | Go to the top or the end |
+| `h` / `l`, left and right arrows | Scroll sideways |
+| `H` / `L` | Scroll sideways by half the screen |
+| `0` / `$` | Scroll all the way to the left, or to the end of the longest line on screen |
+| `/` / `?` | Search down or up |
+| `n` / `N` | Go to the next match, or the one before |
+| `#` | Show or hide line numbers |
+| `r` | Read the file again |
+| Esc | Clear the search, or quit if there's none |
+| `q` | Quit |
+
+A number before `j`, `k`, `h`, `l` or the arrows repeats them, as in
+vim: `20j` scrolls 20 lines. Before `g` or `G`, it goes to that line,
+as in less: `120g`.
+
+Text from a pipe shows as it comes. Once you go to the end, the view
+stays there as more comes, the way `tail -f` does, until you scroll up.
+tess reads a file again whenever it changes, and keeps your place, or
+stays at the end if you were there.
+
+Search works as in terdown: it ignores case unless what you type has a
+capital letter, the view goes to the first match as you type, and Enter
+with nothing typed searches for the last thing again. A match doesn't
+go past the end of a line, and there's no count of the matches.
+
+The wheel scrolls, sideways with Shift, and dragging selects text,
+which tess copies to the clipboard when you let go, as terdown does.
+When its output isn't a terminal, tess copies its input there as it
+is, as less does.
+
+tess uses tergi's config file, for the theme, `tab_width`,
+`rainbow_identifiers` and `terminal_title`, and picks up changes to it
+as tergi does.
+
 ## Limitations
 
 - tergi opens one repository at a time.
@@ -733,6 +792,11 @@ theme and the other settings of the detail pane.
   There is no three-way merge view.
 - terdiff doesn't look for renamed files in folders, and can't show a
   patch, such as `git diff` prints, since it needs the whole files.
+- tess shows escape sequences in its text, such as the colors of
+  `git log --color`, as they are, and it reads all of a pipe, so a pipe
+  that never ends fills the memory. On macOS, neither tess nor terdown
+  can read the keys when standard input is a pipe. A file works there,
+  and so does `tess <(command)`.
 
 ## License
 

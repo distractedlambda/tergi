@@ -848,6 +848,8 @@ Examples are `#!/usr/bin/env python3`,
 `#!/usr/bin/env -S uv run --script`, `#!/bin/sh`, `#!/usr/bin/env node`
 and `#!/usr/bin/env racket`. We check the first line of the text of
 each side we have. Files in other languages aren't highlighted.
+`highlight::language_of` makes the choice, and tess uses it for the
+files it shows (`tess.md`).
 
 Colors come from lexing alone. There is no parser, so the lexers can't
 tell which names are functions, types, macros or constants. In Rust,

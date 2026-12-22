@@ -65,6 +65,7 @@ jobs:
           ./tergi --version
           ./terdown --version
           ./terdiff --version
+          ./tess --version
 
   build:
     strategy:
@@ -127,7 +128,7 @@ jobs:
         run: |
           mkdir pack
           cp -L terkit pack/
-          for tool in tergi terdown terdiff; do
+          for tool in tergi terdown terdiff tess; do
             ln -s terkit "pack/$tool"
           done
           (cd pack && tar czf "$GITHUB_WORKSPACE/terkit-${{ matrix.target }}.tar.gz" ./*)

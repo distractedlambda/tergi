@@ -10,6 +10,7 @@ with the known gaps.
 - [terdown.md](terdown.md): terdown, the reader for Markdown documents.
 - [terdiff.md](terdiff.md): terdiff, which shows the differences
   between two files or folders in tergi's detail pane.
+- [tess.md](tess.md): tess, the pager.
 
 The rest are about tergi.
 

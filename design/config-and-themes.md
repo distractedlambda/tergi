@@ -79,8 +79,8 @@ always matches the app's settings by the time the watcher reads it.
 
 `config::watch` watches the folder that holds the file, and the folder
 of the file a symlink points to, if it is one. It does that with
-`config::watch_file`, which terdown also uses to watch the document it
-shows (`terdown.md`). It only reacts to events
+`config::watch_file`, which terdown and tess also use to watch the
+file they show (`terdown.md`, `tess.md`). It only reacts to events
 for files with the config file's name, and it ignores access events,
 which our own reads cause.
 

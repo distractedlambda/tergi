@@ -118,6 +118,14 @@ fn tools_run_by_argument_and_by_name() {
         "{}",
         stdout(&out)
     );
+    let link = dir.path().join("tess");
+    std::os::unix::fs::symlink(exe(), &link).expect("symlink");
+    let out = run(&link, &["--help"]);
+    assert!(
+        stdout(&out).contains("Usage: tess [OPTIONS] [FILE]"),
+        "{}",
+        stdout(&out)
+    );
     let link = dir.path().join("tergi");
     // Errors name the tool.
     let nothing = dir.path().join("nothing");

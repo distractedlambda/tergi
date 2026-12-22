@@ -77,21 +77,22 @@ Every tool is a module of the one crate, and they share its modules:
 - `ui::text`: measuring and drawing text (`text-width.md`).
 - `config`: the config file, `~/.config/tergi/config.toml`. terdown
   reads the theme and a few other settings from it, and its own table,
-  `[terdown]`.
+  `[terdown]`. tess reads the theme and a few other settings.
 - `resume`: the reports that bring a tool back.
 - `ui::markdown`: drawing Markdown, for tergi's commit messages and for
   terdown's documents.
 
 tergi's own code is in `app`, `git`, `watch` and `state`, and its main
-loop is in `app/run.rs`. terdown's is in `terdown` (`terdown.md`).
+loop is in `app/run.rs`. terdown's is in `terdown` (`terdown.md`),
+and tess's in `tess` (`tess.md`).
 terdiff shares more than the rest: it is tergi's `App` without a
 repository, with only the detail pane, so its main loop is tergi's
 too (`app::run::serve`). Its own code, in `terdiff`, reads, diffs and
 watches what it compares (`terdiff.md`).
 
 `terminal::setup` takes what to do with the mouse. Every tool takes it
-(`Mouse::Capture`), for their clicks, and terdown selects text
-itself. `Mouse::Wheel` would leave it to the terminal, so that the
+(`Mouse::Capture`), for their clicks, and terdown and tess select
+text themselves. `Mouse::Wheel` would leave it to the terminal, so that the
 terminal can select text, with the wheel still scrolling.
 
 ## Tests

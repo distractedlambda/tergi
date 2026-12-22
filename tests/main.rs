@@ -34,6 +34,7 @@ mod terdiff;
 mod terdown;
 mod terkit;
 mod terminal;
+mod tess;
 mod ui;
 mod ui_props;
 mod vim_props;

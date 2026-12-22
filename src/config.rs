@@ -15,7 +15,8 @@
 //! ```
 //!
 //! terdown reads the same file, for the theme, `rainbow_identifiers`,
-//! `terminal_title` and its own table, but never writes it.
+//! `terminal_title` and its own table, but never writes it. tess reads
+//! the theme, `tab_width`, `rainbow_identifiers` and `terminal_title`.
 //!
 //! Settings changed from inside tergi are written back to the file. We
 //! edit the file rather than write it out from scratch, so the user's
@@ -270,7 +271,7 @@ pub fn watch(
     })
 }
 
-/// Watch a file, such as the config file or a document that terdown
+/// Watch a file, such as the config file, or a file that terdown or tess
 /// shows. Each time it changes, the future reads it and passes what it
 /// read, or why it couldn't, to `report`. The watcher has to be kept
 /// alive for as long as the watching should go on. The future ends once

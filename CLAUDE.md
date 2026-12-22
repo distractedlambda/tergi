@@ -75,6 +75,11 @@ changes that documents need. Its loop is much simpler than tergi's:
 the only background work is watching the file and running Rex's
 command line for links (`src/rex.rs`).
 
+tess, a pager, is in `src/tess/` (`design/tess.md`). It doesn't wrap
+lines, and colors the text with `highlight`. Its loop is terdown's,
+with a thread that reads a pipe as it comes, and lexing in the
+background for large texts.
+
 terdiff, which compares two files or folders, is tergi's `App` without
 a repository (`design/terdiff.md`). When `App::terdiff` is set, the
 detail pane fills the window and shows `Source::Paths`, which

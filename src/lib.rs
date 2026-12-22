@@ -14,6 +14,7 @@ pub mod state;
 pub mod terdiff;
 pub mod terdown;
 pub mod terminal;
+pub mod tess;
 pub mod theme;
 pub mod tool;
 pub mod ui;
