@@ -586,14 +586,13 @@ belongs to its hunk if every line between it and the hunk's changes
 shows up too. Otherwise `view` treats it like a line from the texts,
 so that it can join the next hunk instead.
 
-The lines between git's hunks come from the full texts of both sides,
-which we load for syntax highlighting anyway. A line is only used if
-both texts have it with the same text and line ending. The texts are
-made from the same blobs and diff as the hunks (see "Syntax
-highlighting"), so they always should, but a mistake there then hides a
-line rather than showing the wrong one. Without the texts, an edge can
-still move in, but it can only move out as far as git's context went.
-A group takes the section name of its first hunk of git's.
+The lines between git's hunks come from the full texts, which we load
+for syntax highlighting anyway. The new side is the old one with the
+hunks applied (see "Syntax highlighting"), so a line between hunks is
+the same on both sides, and `view` takes it from the old side. Without
+the texts, an edge can still move in, but it can only move out as far
+as git's context went. A group takes the section name of its first hunk
+of git's.
 
 The choices are kept in `Detail::shown_lines`, by section and path
 like folds, as a map from line numbers to shown or hidden. A line is
@@ -829,14 +828,16 @@ lines are plain:
   when the user asks for it with Enter. "Show anyway" loads the texts
   with the diff. Untracked files after the first 200 aren't diffed, and
   Enter diffs them the same way.
-- If the diff's lines don't match the old side, the new side has no
-  text. That would be a bug in reading git's output.
+- If the diff's lines don't match the old side, or aren't where their
+  hunk's header puts them, neither side has a text. That would be a bug
+  in reading git's output.
 
-Since the texts come from the same blobs and diff as the lines the pane
-shows, they agree with them. `Lexed::colors` still checks each line of
-the diff against the text's line with that number, and a line that
-reads differently gets no colors. Colors always stay inside the line
-they belong to, because spans are cut at the end of the diff's line.
+So when a file has texts, they have every line of its diff, at the
+line's number. `file_texts` checks that while it applies the hunks,
+and nothing that reads the texts compares them with the diff again.
+`Lexed::colors` takes a line's colors from the text by its number
+alone. terdiff's texts are the files it diffed, so they have the lines
+of its diffs too.
 
 The language is chosen by the file's extension, in
 `Language::for_path`. Scripts often have no extension, so when the

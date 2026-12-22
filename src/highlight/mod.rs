@@ -649,16 +649,11 @@ impl<'a> Lexed<'a> {
         spans
     }
 
-    /// The colors of the line numbered `no`, counting from 1, which the
-    /// diff shows as `shown`. The text comes from the same blobs and
-    /// diff as the lines, but if a line reads differently anyway, it
-    /// gets no colors rather than another line's.
-    fn colors(&self, no: Option<u32>, shown: &str) -> Option<LineSpans> {
+    /// The colors of the line numbered `no`, counting from 1. The texts
+    /// have every line of the diff at its number (`diff::file_texts`).
+    fn colors(&self, no: Option<u32>) -> Option<LineSpans> {
         let (start, line) = self.line((no? as usize).checked_sub(1)?)?;
-        if line != shown {
-            return None;
-        }
-        Some(self.spans(start, start + shown.len()))
+        Some(self.spans(start, start + line.len()))
     }
 }
 
@@ -679,8 +674,8 @@ fn highlight_text(lang: Language, text: &str) -> Vec<LineSpans> {
 fn highlight_job(lang: Language, job: &Job) -> FileHighlight {
     let old = job.old.as_deref().map(|t| Lexed::new(lang, t));
     let new = job.new.as_deref().map(|t| Lexed::new(lang, t));
-    let from_old = |l: &DiffLine| old.as_ref()?.colors(l.old_no, &l.text);
-    let from_new = |l: &DiffLine| new.as_ref()?.colors(l.new_no, &l.text);
+    let from_old = |l: &DiffLine| old.as_ref()?.colors(l.old_no);
+    let from_new = |l: &DiffLine| new.as_ref()?.colors(l.new_no);
     let lines = job.hunks.iter().map(|hunk| {
         hunk.lines
             .iter()
@@ -1792,7 +1787,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_lines_against_the_diff() {
+    fn lines_take_colors_from_the_texts_by_number() {
         let old = "/* a\nb */\nc\n";
         let new = "/* a\nb */\nd\n";
         let hunks = diff_texts(old.as_bytes(), new.as_bytes(), 3);
@@ -1806,19 +1801,10 @@ mod tests {
             colors(Some(old), Some(new)),
             [[comment(4), comment(4), plain(), plain()]]
         );
-        // The file changed on disk after git diffed it. Its first line
-        // reads differently, so it gets no colors, but its second line is
-        // the same and still gets the colors from the text we have.
-        let changed = "/* x\nb */\nd\n";
+        // Context lines take the old side's colors without the new side.
         assert_eq!(
-            colors(None, Some(changed)),
-            [[vec![], comment(4), vec![], plain()]]
-        );
-        // A context line takes the old side's colors when the new side
-        // reads differently.
-        assert_eq!(
-            colors(Some(old), Some(changed)),
-            [[comment(4), comment(4), plain(), plain()]]
+            colors(Some(old), None),
+            [[comment(4), comment(4), plain(), vec![]]]
         );
         // Lines that the text doesn't have get no colors.
         assert_eq!(
@@ -1918,37 +1904,6 @@ mod tests {
                         };
                         prop_assert_eq!(spans, &want.cloned().unwrap_or_default());
                     }
-                }
-            }
-        }
-
-        /// If the texts differed from the ones the diff was made from,
-        /// a line would only get colors where its side's text reads the
-        /// same, and the colors would stay inside the line.
-        #[test]
-        fn texts_that_differ_from_the_diff(
-            path in prop::sample::select(PATHS),
-            (old, new, other) in prop::collection::vec(line(), 1..6)
-                .prop_flat_map(|pool| (text(pool.clone()), text(pool.clone()), text(pool))),
-            context in 0u32..4,
-        ) {
-            let lang = Language::for_path(path).expect("a language for each test path");
-            let hunks = diff_texts(old.as_bytes(), new.as_bytes(), context);
-            let lines: Vec<&str> = other
-                .split_inclusive('\n')
-                .map(|l| l.strip_suffix('\n').unwrap_or(l))
-                .collect();
-            let colors = highlight_text(lang, &other);
-            let hl = highlight_job(lang, &job(path, &hunks, None, Some(&other)));
-            for (hunk, spans) in hunks.iter().zip(&hl.lines) {
-                for (line, spans) in hunk.lines.iter().zip(spans) {
-                    check_spans(&line.text, spans)?;
-                    let i = line.new_no.map(|n| n as usize - 1);
-                    let want = match i.and_then(|i| Some((lines.get(i)?, &colors[i]))) {
-                        Some((l, c)) if *l == line.text => c.clone(),
-                        _ => vec![],
-                    };
-                    prop_assert_eq!(spans, &want);
                 }
             }
         }

@@ -270,8 +270,14 @@ pub fn old_blob(f: &FileDiff) -> Option<ObjectId> {
 ///
 /// The new side is `old` with the diff's hunks applied. That's the file
 /// as git diffed it, after any clean filters and conversions, without
-/// running git again, and it always agrees with the diff.
+/// running git again. Applying them also checks that every line of the
+/// diff is in the texts, at its number, so the pane takes lines and
+/// colors from the texts without comparing them with the diff. If one
+/// isn't, which would be a bug, neither side gets a text.
 pub fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
+    if f.binary || f.too_large {
+        return FileTexts::default();
+    }
     // Git diffs a submodule as a line that names its commit. That isn't
     // a text to show, but a submodule that became a file needs it to
     // get the file.
@@ -284,53 +290,51 @@ pub fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
     } else {
         link.as_ref().map(String::as_bytes).or(old)
     };
-    let new = base.and_then(|o| new_side(f, o));
+    let Some(new) = base.and_then(|b| apply_hunks(&f.hunks, b)) else {
+        return FileTexts::default();
+    };
     let lossy = |t: &[u8]| Arc::from(String::from_utf8_lossy(t));
+    let has_new = !f.is_deleted() && f.new_mode.as_deref() != Some(SUBMODULE);
     FileTexts {
         old: old.filter(|_| !f.is_new()).map(lossy),
-        new: new.as_deref().map(lossy),
+        new: has_new.then(|| lossy(&new)),
     }
 }
 
-/// The new side of `f`: `old` with its hunks applied. A binary file, a
-/// deleted one and a submodule have none, and neither does a diff whose
-/// lines don't match `old`, which would be a bug.
-pub fn new_side(f: &FileDiff, old: &[u8]) -> Option<Vec<u8>> {
-    if f.binary || f.too_large || f.is_deleted() || f.new_mode.as_deref() == Some(SUBMODULE) {
-        return None;
-    }
+/// `old` with `hunks` applied, or `None` if a line that they remove or
+/// keep isn't in `old` where their headers put it.
+fn apply_hunks(hunks: &[Hunk], old: &[u8]) -> Option<Vec<u8>> {
     let mut lines = old.split_inclusive(|&b| b == b'\n');
     let mut text = Vec::with_capacity(old.len());
-    // The number of the next line of `old`.
-    let mut next = 1;
-    for h in &f.hunks {
+    // The numbers of the next line on each side.
+    let (mut next_old, mut next_new) = (1, 1);
+    for h in hunks {
         // A header gives the line before an empty range.
-        let first = if h.old_len == 0 {
-            h.old_start + 1
-        } else {
-            h.old_start
-        };
-        while next < first {
-            text.extend_from_slice(lines.next()?);
-            next += 1;
+        let first = |start: u32, len: u32| if len == 0 { start + 1 } else { start };
+        let gap = first(h.old_start, h.old_len).checked_sub(next_old)?;
+        if first(h.new_start, h.new_len).checked_sub(next_new)? != gap {
+            return None;
         }
+        for _ in 0..gap {
+            text.extend_from_slice(lines.next()?);
+        }
+        (next_old, next_new) = (next_old + gap, next_new + gap);
         for line in &h.lines {
-            if line.kind == LineKind::Add {
+            if line.kind != LineKind::Add {
+                let o = lines.next()?;
+                if o.strip_suffix(b"\n").unwrap_or(o) != line.bytes()
+                    || o.ends_with(b"\n") == line.no_eol
+                {
+                    return None;
+                }
+                next_old += 1;
+            }
+            if line.kind != LineKind::Del {
                 text.extend_from_slice(line.bytes());
                 if !line.no_eol {
                     text.push(b'\n');
                 }
-                continue;
-            }
-            let o = lines.next()?;
-            if o.strip_suffix(b"\n").unwrap_or(o) != line.bytes()
-                || o.ends_with(b"\n") == line.no_eol
-            {
-                return None;
-            }
-            next += 1;
-            if line.kind == LineKind::Context {
-                text.extend_from_slice(o);
+                next_new += 1;
             }
         }
     }

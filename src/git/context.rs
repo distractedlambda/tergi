@@ -220,24 +220,19 @@ struct Item {
 /// change, up to the first one the user hid. A context line further out
 /// that the user chose to show is treated like a line from the texts.
 ///
-/// A line between git's hunks can only be shown if both texts have it,
-/// with the same text and line ending. The texts come from the same
-/// blobs and diff as the hunks, so that should always hold, but if it
-/// doesn't, the line is hidden rather than shown wrong.
+/// A line between git's hunks comes from the texts, so it can only be
+/// shown if we have them. `diff::file_texts` makes the new side from the
+/// old one and the hunks, so the lines between hunks are the same on
+/// both sides, and the old side's will do.
 pub fn view(hunks: &[Hunk], texts: &FileTexts, side: Side, choices: &Choices) -> View {
     if choices.is_empty() {
         return View::plain(hunks);
     }
     let old = texts.old.as_deref().map(Text::new);
-    let new = texts.new.as_deref().map(Text::new);
     let unchanged = |o: u32, n: u32| -> Option<DiffLine> {
-        let (a, a_no_eol) = old.as_ref()?.line(o)?;
-        let (b, b_no_eol) = new.as_ref()?.line(n)?;
-        if a != b || a_no_eol != b_no_eol {
-            return None;
-        }
-        let mut line = DiffLine::new(LineKind::Context, a.as_bytes(), Some(o), Some(n));
-        line.no_eol = a_no_eol;
+        let (text, no_eol) = old.as_ref()?.line(o)?;
+        let mut line = DiffLine::new(LineKind::Context, text.as_bytes(), Some(o), Some(n));
+        line.no_eol = no_eol;
         Some(line)
     };
     let choice = |o: u32, n: u32| {
@@ -290,10 +285,8 @@ pub fn view(hunks: &[Hunk], texts: &FileTexts, side: Side, choices: &Choices) ->
         }
     }
     starts.push(items.len());
-    // The rest of the file, if both texts agree on how long it is.
-    if let (Some(a), Some(b)) = (&old, &new)
-        && a.len().checked_sub(o) == b.len().checked_sub(n)
-    {
+    // The rest of the file.
+    if let Some(a) = &old {
         while o <= a.len() {
             gap(&mut items, o, n);
             o += 1;
@@ -495,20 +488,15 @@ mod tests {
         ");
         assert_eq!(v.groups[0].hunks, 0..2);
         assert_eq!(v.extra.len(), 3);
-        // A line that the texts don't have stays hidden.
-        let partial = FileTexts {
-            old: Some(Arc::from("1\n2\n3\n4\n5\nsix\n7\n8\n9\n10\n")),
-            new: t.new,
-        };
-        insta::assert_snapshot!(render(&view(&hunks, &partial, Side::New, &c), &hunks), @r"
-        @@ -2,4 +2,4 @@
+        // Without the texts, the lines between the hunks stay hidden.
+        let none = FileTexts::default();
+        insta::assert_snapshot!(render(&view(&hunks, &none, Side::New, &c), &hunks), @r"
+        @@ -2,3 +2,3 @@
          2
         -3
         +three
          4
-         5
-        @@ -7,4 +7,4 @@
-         7
+        @@ -8,3 +8,3 @@
          8
         -9
         +nine
