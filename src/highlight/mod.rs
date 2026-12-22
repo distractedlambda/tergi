@@ -181,6 +181,49 @@ pub enum Language {
 }
 
 impl Language {
+    /// What the language is called, for people to read, as in tess's bar.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::C => "C",
+            Language::Cmake => "CMake",
+            Language::Cpp => "C++",
+            Language::Dockerfile => "Dockerfile",
+            Language::Dtd => "DTD",
+            Language::EmacsLisp => "Emacs Lisp",
+            Language::Fish => "fish",
+            Language::Gitignore => "gitignore",
+            Language::Groovy => "Groovy",
+            Language::HipHop => "HipHop.js",
+            Language::Html => "HTML",
+            Language::Java => "Java",
+            Language::JavaScript => "JavaScript",
+            Language::Json => "JSON",
+            Language::Kotlin => "Kotlin",
+            Language::Latex => "LaTeX",
+            Language::LatexPackage => "LaTeX package",
+            Language::LlvmIr => "LLVM IR",
+            Language::Lua => "Lua",
+            Language::Makefile => "Makefile",
+            Language::Markdown => "Markdown",
+            Language::Python => "Python",
+            Language::Racket => "Racket",
+            Language::Rhombus => "Rhombus",
+            Language::Rust => "Rust",
+            Language::Scala => "Scala",
+            Language::Scribble => "Scribble",
+            Language::Shell => "Shell",
+            Language::Swift => "Swift",
+            Language::SystemVerilog => "SystemVerilog",
+            Language::Toml => "TOML",
+            Language::TypeScript => "TypeScript",
+            Language::Verilog => "Verilog",
+            Language::Vhdl => "VHDL",
+            Language::Xml => "XML",
+            Language::Yaml => "YAML",
+            Language::Zig => "Zig",
+        }
+    }
+
     /// The language of a file, from its name.
     pub fn for_path(path: &str) -> Option<Language> {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -585,19 +628,34 @@ fn lexer(job: &Job) -> Option<Language> {
     language(job)
 }
 
-/// The language of a job's file, from its name, or else from a `#!`
-/// line at the top of either side. Files ending in `.v` are Verilog when
-/// either side looks like Verilog, because Coq and Rocq files end in `.v`
-/// too.
+/// The language of a job's file, from its name or from either side's
+/// text (`language_of`).
 fn language(job: &Job) -> Option<Language> {
-    let texts = || [&job.new, &job.old].into_iter().flatten();
-    Language::for_path(&job.path)
+    let texts: Vec<&str> = [&job.new, &job.old]
+        .into_iter()
+        .flatten()
+        .map(|t| &**t)
+        .collect();
+    language_of(&job.path, &texts)
+}
+
+/// The language of a file at `path`, from its name, or else from a `#!`
+/// line at the top of one of `texts`, the versions of the file there are,
+/// such as the two sides of a diff. Files ending in `.v` are Verilog when
+/// one of them looks like Verilog, because Coq and Rocq files end in `.v`
+/// too.
+pub fn language_of(path: &str, texts: &[&str]) -> Option<Language> {
+    Language::for_path(path)
         .or_else(|| {
             let verilog =
-                job.path.ends_with(".v") && texts().any(|t| verilog::looks_like_verilog(t));
+                path.ends_with(".v") && texts.iter().any(|t| verilog::looks_like_verilog(t));
             verilog.then_some(Language::Verilog)
         })
-        .or_else(|| texts().find_map(|t| Language::for_shebang(t.lines().next()?)))
+        .or_else(|| {
+            texts
+                .iter()
+                .find_map(|t| Language::for_shebang(t.lines().next()?))
+        })
 }
 
 /// The full text of one side of a diff, lexed.
