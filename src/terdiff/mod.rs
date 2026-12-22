@@ -8,6 +8,7 @@
 //! side-by-side view, word marks and syntax colors are all tergi's.
 //! `design/terdiff.md` explains how it works.
 
+pub mod diff;
 pub mod load;
 pub mod run;
 pub mod watch;

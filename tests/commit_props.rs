@@ -1,8 +1,8 @@
 //! Property tests for commit diffs, run against the real git.
 //!
-//! `commit::load` asks git which files changed, and diffs their texts
-//! with imara-diff. Each case builds two random trees and checks what it
-//! gives for the commit between them against `git diff-tree`. The trees
+//! `commit::load` reads the changed files and their hunks from `git
+//! diff-tree`. Each case builds two random trees and checks what it gives
+//! for the commit between them against git's own listing. The trees
 //! hold text, empty, binary and executable files, symlinks and submodules,
 //! and a path can be a file in one tree and a folder in the other. Some
 //! files move to another path, so that renames and copies show up too.
@@ -16,9 +16,9 @@
 //!
 //! For each file, the test checks the status, paths, modes and ids against
 //! git, and whether git thinks it is binary. It checks the texts kept for
-//! highlighting, and that applying the hunks to the old text gives the new
-//! text. It doesn't compare the hunks with git's, because imara-diff and
-//! git don't always pick the same lines as changed.
+//! highlighting, and that applying the hunks to the old side gives the new
+//! one. That shows that each file got its own hunks, and that a type
+//! change's two halves were joined right.
 
 use crate::common;
 
@@ -504,9 +504,9 @@ fn git_binary(s: &Scratch, id: &str) -> bool {
     git(s, &["diff", "--numstat", empty.trim(), id]).starts_with(b"-\t-\t")
 }
 
-/// The text tergi should keep for one side of a change, or `None` if git
-/// thinks it is binary.
-fn text_of(s: &Scratch, side: &Side) -> Option<String> {
+/// What git diffs for one side of a change, or `None` if git thinks it
+/// is binary. A submodule is a line that names its commit.
+fn content_of(s: &Scratch, side: &Side) -> Option<String> {
     if side.mode == "160000" {
         return Some(format!("Subproject commit {}\n", side.id));
     }
@@ -531,16 +531,23 @@ fn check_detail(s: &Scratch, detail: &CommitDetail, want: &[Change]) -> Result<(
     prop_assert_eq!(paths, by_path, "sorted by path");
 
     for ((f, t), c) in detail.files.iter().zip(&detail.texts).zip(&got) {
-        let old = c.old.as_ref().map(|side| text_of(s, side));
-        let new = c.new.as_ref().map(|side| text_of(s, side));
+        let old = c.old.as_ref().map(|side| content_of(s, side));
+        let new = c.new.as_ref().map(|side| content_of(s, side));
         let binary = [&old, &new].into_iter().flatten().any(Option::is_none);
         prop_assert_eq!(f.binary, binary, "binary flag of {:?}", f.path());
         prop_assert!(!f.too_large);
 
+        // A submodule has no text.
+        let text = |side: &Option<Side>, content: &Option<Option<String>>| {
+            content
+                .clone()
+                .flatten()
+                .filter(|_| side.as_ref().is_some_and(|s| s.mode != "160000"))
+        };
         let want_texts = if binary {
             (None, None)
         } else {
-            (old.flatten(), new.flatten())
+            (text(&c.old, &old), text(&c.new, &new))
         };
         let got_texts = (
             t.old.as_deref().map(str::to_string),
@@ -552,9 +559,16 @@ fn check_detail(s: &Scratch, detail: &CommitDetail, want: &[Change]) -> Result<(
             continue;
         }
 
-        let (old, new) = want_texts;
+        let (old, new) = (old.flatten(), new.flatten());
         let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
-        prop_assert_eq!(f.hunks.is_empty(), old == new, "hunks of {:?}", f.path());
+        // Git shows a type change as the old file's deletion and the new
+        // one's creation, even if they hold the same text.
+        let unchanged = if c.status == 'T' {
+            old.is_empty() && new.is_empty()
+        } else {
+            old == new
+        };
+        prop_assert_eq!(f.hunks.is_empty(), unchanged, "hunks of {:?}", f.path());
         prop_assert_eq!(apply(&old, &f.hunks)?, new, "applying {:?}", f.path());
     }
     Ok(())

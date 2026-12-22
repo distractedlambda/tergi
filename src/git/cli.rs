@@ -340,7 +340,7 @@ impl Git {
     /// on its stdin. `name` is what `take_process` finds it by later.
     pub fn start_process<S: AsRef<OsStr>>(
         &self,
-        name: &'static str,
+        name: String,
         args: &[S],
         generation: u64,
     ) -> Result<Process> {
@@ -477,7 +477,7 @@ impl Stream {
 /// requests to its stdin and reads the answers from its stdout. Dropping
 /// it kills git.
 pub struct Process {
-    name: &'static str,
+    name: String,
     generation: u64,
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,

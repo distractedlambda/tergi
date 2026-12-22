@@ -11,10 +11,11 @@ use anyhow::{Context as _, Result};
 use bstr::BString;
 use sha2::{Digest as _, Sha256};
 
+use super::diff::diff_contents;
 use super::{Paths, Side};
 use crate::git::ObjectId;
-use crate::git::commit::{CommitDetail, FileTexts, Person, diff_contents};
-use crate::git::diff::{FileDiff, FileStatus};
+use crate::git::commit::{CommitDetail, Person};
+use crate::git::diff::{FileDiff, FileStatus, FileTexts};
 
 /// Compare the two sides of `paths`, with `context` lines around each
 /// change, and mark the files whose diffs have more than `line_limit`

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::commit::FileTexts;
+use super::diff::FileTexts;
 use super::diff::{DiffLine, Hunk, LineKind};
 
 /// The side of a diff whose line numbers name the unchanged lines. Staging
@@ -391,7 +391,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::git::commit::diff_texts;
+    use crate::terdiff::diff::diff_texts;
 
     fn texts(old: &str, new: &str) -> FileTexts {
         FileTexts {

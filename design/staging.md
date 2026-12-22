@@ -468,7 +468,7 @@ puts the cursor back on the same file and hunk by path (see
   copies and mode changes, by NUL bytes and by attributes.
   `diffs_follow_the_users_diff_settings` checks that the staged and
   unstaged hunks are `git diff`'s with each `diff.algorithm` and
-  `diff.indentHeuristic`.
+  `diff.indentHeuristic`, and that the commit's are `git show`'s.
 - `tests/patch_props.rs` makes random files and random edits, picks
   random lines, applies them with `apply_lines`, and checks the index or
   working tree against a small model. The model works out the rows of

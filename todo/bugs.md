@@ -2,23 +2,6 @@
 
 Known problems that nobody has fixed yet.
 
-## Commit diffs ignore the `diff` attribute
-
-A file that `.gitattributes` marks `binary` or `-diff`, such as a lock
-file, shows up as binary in the staged, unstaged and untracked lists,
-because those come from `git diff`. A commit's diff shows its lines
-anyway. `files_of` in `src/git/commit.rs` decides by a NUL byte alone,
-and never looks at attributes. So the same file is a "Binary file"
-while it's staged, but shows every line once it's committed, where
-`git show` says `Binary files ... differ`. The other way round, a file
-with a NUL byte that the `diff` attribute marks as text has lines in
-`git diff`, and in tergi's working directory lists, but is binary in a
-commit's diff.
-
-To see it, commit `*.lock -diff` in `.gitattributes`, commit a change
-to `a.lock`, and look at that commit. Its lines show, while the same
-change, unstaged, shows "Binary file".
-
 ## An empty root commit after resolving the first pick of a `--root` rebase
 
 A rebase with `--root` replays the commits onto an empty commit that git

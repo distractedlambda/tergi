@@ -143,10 +143,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::git::commit;
+    use crate::terdiff::diff as imara;
 
     fn diff_texts(old: &[u8], new: &[u8], context: u32) -> Vec<Hunk> {
-        let mut hunks = commit::diff_texts(old, new, context);
+        let mut hunks = imara::diff_texts(old, new, context);
         hunks.iter_mut().for_each(realign);
         hunks
     }
@@ -258,7 +258,7 @@ mod tests {
         /// lines.
         #[test]
         fn keeps_both_sides(old in text(), new in text()) {
-            for h in commit::diff_texts(old.as_bytes(), new.as_bytes(), 2) {
+            for h in imara::diff_texts(old.as_bytes(), new.as_bytes(), 2) {
                 let mut r = h.clone();
                 realign(&mut r);
                 let side = |h: &Hunk, skip| -> Vec<(String, Option<u32>, Option<u32>)> {

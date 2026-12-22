@@ -94,12 +94,26 @@ message and people are empty, which nothing reads for
 `Source::Paths`: `Detail::rebuild` builds no header for it, since the
 top bar names what's compared.
 
-Each file goes through `commit::diff_contents`, which a commit's files
-go through too. So the hunks are the same as a commit's would be: the
-same algorithm, context, realigning, binary check and line limit
-(`diffs.md`). A side's mode is git's: `100755` when the file can be
-run, `100644` otherwise, and `120000` for a symbolic link. Its id is
-the one git gives its contents in a SHA-256 repository, which tells
+Each file goes through `diff_contents` in `src/terdiff/diff.rs`. Git
+diffs everything else, but the files that terdiff compares needn't be in
+a repository, so it diffs them itself. `diff_texts` splits both sides
+into lines, runs imara-diff's histogram algorithm with its line
+post-processing, and groups the changes into hunks with `context` lines
+around them. Two changes share a hunk when the gap between them is at
+most twice the context, which is what git does. Hunk headers and line
+numbers follow the same rules as in `git diff`, and the hunks go through
+`realign` (`diffs.md`). The lines that count as changed can still differ
+from git's. Even git's histogram algorithm sometimes picks other lines
+than imara-diff's. For example, git turns `e c é` into `é e é` by
+replacing the first two lines, while imara-diff adds one line and
+removes another. A property test, `hunks_turn_old_into_new`, checks that
+applying the hunks to the old text gives the new text. A side with a NUL
+byte in its first 8000 bytes is binary, and a diff over the line limit
+is too large, as git's are in tergi.
+
+A side's mode is git's: `100755` when the file can be run, `100644`
+otherwise, and `120000` for a symbolic link. Its id is the one git gives
+its contents in a SHA-256 repository, which tells
 `FileDiff::same_contents` whether only the mode changed. Files whose
 sides are the same aren't in the comparison at all, and with no files
 left, the pane says so.

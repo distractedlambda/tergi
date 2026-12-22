@@ -2,6 +2,8 @@
 //! for the unified diffs that git prints, and the settings of the user's
 //! that we pass on to git's diff commands.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use bstr::{BStr, BString, ByteSlice as _};
 
@@ -229,6 +231,111 @@ impl FileDiff {
             _ => None,
         }
     }
+}
+
+/// The full text of both sides of a file, kept for syntax highlighting
+/// and for moving the edges of hunks.
+#[derive(Debug, Clone, Default)]
+pub struct FileTexts {
+    pub old: Option<Arc<str>>,
+    pub new: Option<Arc<str>>,
+}
+
+/// The mode of a submodule, whose "contents" are a commit's id.
+pub const SUBMODULE: &str = "160000";
+
+/// How many bytes at the start of a file `is_binary` looks at, as git
+/// does.
+const BINARY_TEST_LEN: usize = 8000;
+
+/// Whether git would call these contents binary, going by them alone: a
+/// NUL byte in the first 8000 bytes. Git's diffs also go by the `diff`
+/// attribute.
+pub fn is_binary(data: &[u8]) -> bool {
+    data[..data.len().min(BINARY_TEST_LEN)].contains(&0)
+}
+
+/// The id of the blob that holds the old side of `f`, if `file_texts`
+/// can use it. The id of a submodule names a commit in the submodule,
+/// which usually isn't here.
+pub fn old_blob(f: &FileDiff) -> Option<ObjectId> {
+    f.old_id.filter(|id| {
+        !f.binary && !f.too_large && !id.is_null() && f.old_mode.as_deref() != Some(SUBMODULE)
+    })
+}
+
+/// The texts of both sides of `f`, for syntax highlighting and for moving
+/// the edges of hunks. `old` is the old side, the blob that `old_blob`
+/// names. A new file's old side is empty, so it needs none.
+///
+/// The new side is `old` with the diff's hunks applied. That's the file
+/// as git diffed it, after any clean filters and conversions, without
+/// running git again, and it always agrees with the diff.
+pub fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
+    // Git diffs a submodule as a line that names its commit. That isn't
+    // a text to show, but a submodule that became a file needs it to
+    // get the file.
+    let link = f
+        .old_id
+        .filter(|_| f.old_mode.as_deref() == Some(SUBMODULE))
+        .map(|id| format!("Subproject commit {id}\n"));
+    let base = if f.is_new() {
+        Some(&b""[..])
+    } else {
+        link.as_ref().map(String::as_bytes).or(old)
+    };
+    let new = base.and_then(|o| new_side(f, o));
+    let lossy = |t: &[u8]| Arc::from(String::from_utf8_lossy(t));
+    FileTexts {
+        old: old.filter(|_| !f.is_new()).map(lossy),
+        new: new.as_deref().map(lossy),
+    }
+}
+
+/// The new side of `f`: `old` with its hunks applied. A binary file, a
+/// deleted one and a submodule have none, and neither does a diff whose
+/// lines don't match `old`, which would be a bug.
+pub fn new_side(f: &FileDiff, old: &[u8]) -> Option<Vec<u8>> {
+    if f.binary || f.too_large || f.is_deleted() || f.new_mode.as_deref() == Some(SUBMODULE) {
+        return None;
+    }
+    let mut lines = old.split_inclusive(|&b| b == b'\n');
+    let mut text = Vec::with_capacity(old.len());
+    // The number of the next line of `old`.
+    let mut next = 1;
+    for h in &f.hunks {
+        // A header gives the line before an empty range.
+        let first = if h.old_len == 0 {
+            h.old_start + 1
+        } else {
+            h.old_start
+        };
+        while next < first {
+            text.extend_from_slice(lines.next()?);
+            next += 1;
+        }
+        for line in &h.lines {
+            if line.kind == LineKind::Add {
+                text.extend_from_slice(line.bytes());
+                if !line.no_eol {
+                    text.push(b'\n');
+                }
+                continue;
+            }
+            let o = lines.next()?;
+            if o.strip_suffix(b"\n").unwrap_or(o) != line.bytes()
+                || o.ends_with(b"\n") == line.no_eol
+            {
+                return None;
+            }
+            next += 1;
+            if line.kind == LineKind::Context {
+                text.extend_from_slice(o);
+            }
+        }
+    }
+    lines.for_each(|l| text.extend_from_slice(l));
+    Some(text)
 }
 
 /// The options that every diff we parse passes, whichever command prints

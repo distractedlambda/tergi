@@ -4,8 +4,8 @@ Ideas for more property tests, best first.
 
 These already have property tests: graph lanes (`git/graph.rs`), text
 width (`ui/text.rs`), the text area (`ui/textarea.rs`), word marks
-(`git/words.rs`), the imara hunks (`git/commit.rs`), diff parsing and
-path quoting (`git/diff.rs`), status parsing (`git/status.rs`), dates,
+(`git/words.rs`), terdiff's hunks (`terdiff/diff.rs`), diff parsing
+and path quoting (`git/diff.rs`), status parsing (`git/status.rs`), dates,
 including extreme ones, and fuzzy matching (`util.rs`), staging,
 unstaging and discarding, both in a single step and in sequences of
 steps over several files (`tests/patch_props.rs`), rewriting history

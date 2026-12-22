@@ -706,7 +706,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::git::commit::diff_texts;
+    use crate::terdiff::diff::diff_texts;
 
     const PATHS: &[&str] = &[
         "a.c",

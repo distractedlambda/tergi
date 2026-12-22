@@ -38,15 +38,20 @@ running between loads:
 
 1. `git diff-tree --stdin` gets a commit id on a line, and prints the
    commit's parents, author, committer and message, followed by the
-   files that changed, with their modes, blob ids, and renames and
-   copies.
-2. `git cat-file --batch` gets the id of every blob in the list and
-   prints the blobs.
+   files that changed, three times over. `--raw` lists them with their
+   modes, blob ids, and renames and copies. `--numstat` counts their
+   lines, with `-` for a file that git calls binary. `-p` prints the
+   patch, from which `parse_unified` reads the hunks.
+2. `git cat-file --batch` gets the id of the old side of every text
+   file and prints the blobs. The new side is the old one with the
+   hunks applied (`file_texts`), as in the working directory (see
+   "Syntax highlighting").
 
-Then imara-diff diffs the texts, on a blocking thread. We don't use
-the patch that `git show` would print, because we need the full text of
-both sides anyway, for syntax highlighting, and because git's diff
-settings would change what the patch looks like. Moving through the history loads a commit for
+So the hunks are git's, as `git show` shows them, and a file's diff
+reads the same in a commit as it did while it was staged. Both follow
+the user's `diff.algorithm` and the `diff` attribute (see "Some files
+aren't diffed" below), and neither runs textconv drivers (`PLUMBING`
+in `staging.md`). Moving through the history loads a commit for
 every row the user passes, so this has to be quick. Starting git takes
 a few milliseconds, more on macOS and in repositories with many packs,
 and once took up most of the time of a small commit. With the processes
@@ -72,9 +77,16 @@ list, and it prints nothing at all for a commit that isn't there. So
 after each request, `diff_tree` sends the line `tergi`. Git prints
 lines that don't start with an object id back as they are, and that
 line marks the end of the answer. `read_answer` reads the answer by its
-structure: the fields of the format, then file entries that each start
-with `:`. Anything else must be the end line, so a path that contains
-`tergi` can't be mistaken for it.
+structure: the fields of the format, then the `--raw` entries, which
+start with `:`, then the `--numstat` entries, which start with a digit
+or `-`, then the patch, which starts with `diff --git` and goes on to
+the end line. Anything else must be the end line, so a path that
+contains `tergi` can't be mistaken for it. No line of a patch can be the
+end line either: each line in a hunk starts with a space, `+`, `-` or
+`\`, and the headers start with other words. A `--numstat` entry is the
+two counts and the path, each followed by a tab, but a rename or copy
+has no path there, and its two paths follow as fields of their own. A
+path can end with a tab too, so only an empty path means a rename.
 
 The requests take some care:
 
@@ -119,36 +131,42 @@ the error.
 
 We use `git diff-tree` rather than `git diff`, because only it can keep
 running and answer one request after another. It reads
-`diff.renameLimit` from the config, but not `diff.renames`. So
-`start_diff_tree` reads that setting with `diff::Settings` and passes
-`-M`, `-C` or `--no-renames`, the way `git diff` would use it. Renames
-and copies then come out as `git show` shows them. Splitting a commit
-needs each file to have one path, so `commit::load_plain`, which loads
-`Source::Split`, asks two more `diff-tree`s, kept under their own names
-(`Names`), which always get `--no-renames`. `diff-tree` doesn't
+`diff.renameLimit` from the config, but not `diff.renames`,
+`diff.algorithm` or `diff.indentHeuristic`. So `start_diff_tree` reads
+those with `diff::Settings` and passes them on, the way `git diff` would
+use them, as the working directory's diffs do (`staging.md`). Renames,
+copies and hunks then come out as `git show` shows them. Splitting a
+commit needs each file to have one path, so `commit::load_plain`, which
+loads `Source::Split`, asks two more `diff-tree`s, kept under their own
+names (`Names`), which always get `--no-renames`. `diff-tree` doesn't
 read `diff.relative`, `diff.ignoreSubmodules` or `diff.orderFile`
 either, which is what we want.
 
-`diff_texts` splits both sides into lines, runs imara-diff's histogram
-algorithm with its line post-processing, and groups the changes into
-hunks with `context` lines around them. Two changes share a hunk when
-the gap between them is at most twice the context, which is what git
-does. Hunk headers and line numbers follow the same rules as in
-`git diff`. The lines that count as changed can still differ from git's.
-Git uses Myers by default, and even git's histogram algorithm sometimes
-picks other lines than imara-diff's. For example, git turns `e c é`
-into `é e é` by replacing the first two lines, while imara-diff adds one
-line and removes another. A property test, `hunks_turn_old_into_new`,
-checks that applying the hunks to the old text gives the new text.
+We still need `--raw` next to the patch. The patch gives a file's ids
+and modes in its `index` line, which a rename or copy without changes
+doesn't have, nor does a change of mode alone, and splitting a commit
+needs the ids and modes of whole files (`rewriting-history.md`). The
+patch also shows a type change, such as a file that became a symbolic
+link, as two files: the old one's deletion and the new one's creation.
+`--raw` lists it once, as `T`. So `files_of` takes the files from
+`--raw` and finds each one's hunks in the patch by its two paths. A
+type change takes the deletion's and the creation's, joined into one
+hunk that removes every old line and adds every new one.
 
 Some files aren't diffed:
 
-- A blob with a NUL byte in its first 8000 bytes is binary.
+- Git decides which files are binary. The `diff` attribute says so,
+  and the `binary` attribute unsets it. Without the attribute, a file
+  with a NUL byte in the first 8000 bytes of either side is binary.
+  `--numstat` gives `-` for the counts of a binary file, even when the
+  patch has no `Binary files` line for it, such as for a rename without
+  changes.
 - A diff over 20,000 lines (`DEFAULT_LINE_LIMIT`) is marked too large.
   The user can ask for it anyway with Enter on the notice, which loads
   the commit again without the limit. Blobs of any size are diffed, so
   a big file with few lines, such as minified code, is shown.
-- A submodule shows up as `Subproject commit <id>`, as git shows it.
+- A submodule shows up as `Subproject commit <id>`, as git shows it,
+  but has no texts.
 
 A stash made with `--include-untracked` keeps its untracked files in a
 third parent, a root commit with only those files. Diffing against the
@@ -158,10 +176,10 @@ the second request also asks about the second and third parents.
 parent's message, and `load` adds the third parent's files as
 untracked, with status `?`.
 
-Files are sorted by path. The full text of both sides is kept in
-`FileTexts`, for syntax highlighting. `diff_contents` diffs each file,
-with the binary check and the line limit, and terdiff diffs the files
-it compares with it too (`terdiff.md`).
+Files are sorted by path. The text of both sides is kept in
+`FileTexts`, for syntax highlighting. terdiff compares files outside
+any repository, so it diffs them itself, with imara-diff
+(`terdiff.md`).
 
 ### Comparing two commits
 
@@ -219,13 +237,14 @@ even if nothing else happens. If the pane has moved or changed size
 since the copy was made, the copy is no use. The pane then stays empty
 during the grace period and shows "Loading…" after it.
 
-## Working directory diffs come from git
+## Reading git's diffs
 
 The staged and unstaged diffs come from `git diff-index --cached` and
 `git diff-files` (see "Loading the working directory" in `staging.md`),
-and `parse_unified` reads their output. The parser works on bytes, because git prints file
-contents and file names as they are. A `FileDiff` keeps its paths as
-bytes too (see `running-git.md`).
+and a commit's from `git diff-tree -p`. `parse_unified` reads them all.
+The parser works on bytes, because git prints file contents and file
+names as they are. A `FileDiff` keeps its paths as bytes too (see
+`running-git.md`).
 
 The parser relies on the line counts in each hunk header to know where
 a hunk ends. A file can contain a line that starts with `diff --git`, so
@@ -279,9 +298,9 @@ and blank line, the added `critical_section` line, then `let` and
 context, and `set` and `x` the same way. The test
 `indented_lines_go_with_their_old_selves` checks this.
 
-So both kinds of diff go through `realign` in `src/git/align.rs`, hunk
-by hunk, after `diff_texts` or `parse_unified`. It diffs the lines from
-a hunk's first changed line to its last once more, with each line
+So every diff goes through `realign` in `src/git/align.rs`, hunk by
+hunk, in `parse_unified` or terdiff's `diff_texts`. It diffs the lines
+from a hunk's first changed line to its last once more, with each line
 compared without its spaces (the words in it are kept apart, so `a b`
 and `ab` still differ), much like `git diff -w`. Lines that match that
 way but differ in their spaces become a run of removed lines with the
@@ -765,14 +784,14 @@ enough that files of any size are lexed whole. Context lines take the
 new side's colors when it has them, and the old side's otherwise. A
 line of a side whose text we don't have gets no colors.
 
-We have the full text of both sides of almost every text diff. A commit
-diff has them from `git cat-file`.
-
-In the working directory, the old side of a staged file is in HEAD, and
-the old side of an unstaged file is in the index. `Workdir::load` reads
-those with `read_blobs`, which runs `git cat-file --batch`. It skips
-files that git's diff calls binary. It asks for blobs by the ids in the
-diff's `index` lines, which `--full-index` makes complete. Asking by
+We have the full text of both sides of almost every text diff. The old
+side is a blob. In a commit, it's in the parent, or in the commit that
+the user compares it with. In the working directory, the old side of a
+staged file is in HEAD, and the old side of an unstaged file is in the
+index. `commit::load` and `Workdir::load` each read those with their
+`read_blobs`, which runs `git cat-file --batch`. They skip files that
+git calls binary. They ask for blobs by their ids, from `--raw` or from
+the diff's `index` lines, which `--full-index` makes complete. Asking by
 path wouldn't work for every name. `git cat-file` reads one name per
 line, and a path like `1:x` names a stage of the index.
 
@@ -3208,12 +3227,14 @@ as the cells go by, and `draw_code` uses it too.
   looks like a header, combined diffs, the line limit and quoted paths.
   Property tests check that parsing never panics on diff-like input,
   that quoting round-trips, and that `diff --git` paths split correctly.
-- `src/git/commit.rs` checks that `diff_texts` matches git's output
-  style, and has the property test `hunks_turn_old_into_new`.
+- `src/terdiff/diff.rs` checks that terdiff's `diff_texts` matches
+  git's output style, and has the property test
+  `hunks_turn_old_into_new`.
 - `tests/commit_props.rs` builds random pairs of trees and stashes, and
   checks what `commit::load` gives against `git diff-tree`. It checks
   the files, renames, modes, binary flags and texts, and that the hunks
-  turn the old text into the new text.
+  turn the old side into the new one, which shows that each file got
+  its own hunks and that a type change's were joined right.
 - `tests/ops.rs` has `a_stash_shows_its_untracked_files`,
   `an_empty_file_can_be_renamed` and
   `a_shallow_commit_shows_as_a_root`.
@@ -3222,11 +3243,14 @@ as the cells go by, and `draw_code` uses it too.
   `a_dropped_commit_load_does_not_confuse_the_next` drops loads at
   different points and checks that the loads after them are right.
 - `tests/staging.rs` checks the texts that `Workdir::load` reads for
-  staged and unstaged files. `tests/filters.rs` checks that the texts
-  of unstaged files come through git's clean filters and conversions:
-  that their lines match the diff, that every added line gets colors,
-  and that an edge can move out over them. `tests/hunk_edges.rs` does
-  that with the keys, in a file that `core.autocrlf` converts.
+  staged and unstaged files. `commit_diffs_follow_the_diff_attribute`
+  checks that a commit's diff calls the same files binary as the staged
+  diff did, by the `diff` attribute or a NUL byte. `tests/filters.rs`
+  checks that the texts of unstaged files come through git's clean
+  filters and conversions: that their lines match the diff, that every
+  added line gets colors, and that an edge can move out over them.
+  `tests/hunk_edges.rs` does that with the keys, in a file that
+  `core.autocrlf` converts.
 - `src/git/words.rs` has property tests that the words cover the whole
   line, and that the unmarked text on both sides is the same. They also
   check that the pieces of a pair shown as one line make up both of its

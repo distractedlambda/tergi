@@ -1,19 +1,20 @@
 //! Loading a commit's metadata and its diff against its first parent, or
 //! against another commit. Git reads the commits, lists the changed files
-//! and hands over the blobs. imara-diff diffs the texts.
+//! and diffs them, and hands over the old side of each file, from which
+//! its texts come.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use bstr::{BString, ByteSlice as _};
-use imara_diff::{Algorithm, Diff, InternedInput};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::ObjectId;
 use super::cli::{Git, Process};
-use super::diff::{DiffLine, FileDiff, FileStatus, Hunk, LineKind, Settings};
+use super::diff::{
+    FileDiff, FileStatus, FileTexts, Hunk, PLUMBING, Settings, file_texts, old_blob, parse_unified,
+};
 use super::log::parse_raw_date;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,13 +24,6 @@ pub struct Person {
     pub time: i64,
     /// Offset from UTC in seconds.
     pub offset: i32,
-}
-
-/// The full text of both sides of a file, kept for syntax highlighting.
-#[derive(Debug, Clone, Default)]
-pub struct FileTexts {
-    pub old: Option<Arc<str>>,
-    pub new: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -110,7 +104,7 @@ pub async fn load_with(
     line_limit: usize,
     renames: bool,
 ) -> Result<CommitDetail> {
-    let names = Names::new(renames);
+    let names = Names::new(renames, context);
     // A request that names only the commit gives its parents as git sees
     // them, which needn't be what the commit object says, such as in a
     // shallow clone. A request that also names a commit to diff against
@@ -122,12 +116,12 @@ pub async fn load_with(
         Some(b) => {
             let (ids, pairs) = ([id], [(id, b), (b, b)]);
             let (alone, against) = tokio::try_join!(
-                diff_alone(git, names, &ids),
-                diff_against(git, names, &pairs)
+                diff_alone(git, &names, &ids),
+                diff_against(git, &names, &pairs)
             )?;
             let mut commit = next(&mut alone.into_iter())?;
             let mut against = against.into_iter();
-            commit.changes = next(&mut against)?.changes;
+            commit.diff = next(&mut against)?.diff;
             let base = Base {
                 id: b,
                 message: next(&mut against)?.message,
@@ -135,12 +129,13 @@ pub async fn load_with(
             (commit, Some(base))
         }
         None => (
-            next(&mut diff_alone(git, names, &[id]).await?.into_iter())?,
+            next(&mut diff_alone(git, &names, &[id]).await?.into_iter())?,
             None,
         ),
     };
     // Git doesn't diff a merge on its own, so we ask again with the first
     // parent.
+    let mut untracked_diff = None;
     if let (None, [first, rest @ ..]) = (&base, &commit.parents[..])
         && !rest.is_empty()
     {
@@ -150,30 +145,48 @@ pub async fn load_with(
         };
         let pairs = [(id, *first)];
         let (against, parts) = tokio::try_join!(
-            diff_against(git, names, &pairs),
-            diff_alone(git, names, stash_parts)
+            diff_against(git, &names, &pairs),
+            diff_alone(git, &names, stash_parts)
         )?;
-        let mut changes = next(&mut against.into_iter())?.changes;
+        commit.diff = next(&mut against.into_iter())?.diff;
         if !stash_parts.is_empty() {
             let mut parts = parts.into_iter();
             let (index, untracked) = (next(&mut parts)?, next(&mut parts)?);
             if is_stash(*first, &index, &untracked) {
                 // A stash keeps its untracked files in a root commit,
                 // which git diffs against the empty tree.
-                for mut c in untracked.changes {
-                    c.status = FileStatus::Untracked;
-                    changes.push(c);
-                }
+                untracked_diff = Some(untracked.diff);
             }
         }
-        commit.changes = changes;
     }
-    let changes = std::mem::take(&mut commit.changes);
-    let blobs = read_blobs(git, &changes).await?;
-    // Diffing can take a while for big commits, so do it off the async
+    let diff = std::mem::take(&mut commit.diff);
+    // Parsing can take a while for big commits, so do it off the async
     // threads.
-    let (files, texts) =
-        crate::util::blocking(move || files_of(changes, &blobs, context, line_limit)).await;
+    let files = crate::util::blocking(move || {
+        let mut files = files_of(diff, false, line_limit)?;
+        if let Some(d) = untracked_diff {
+            files.extend(files_of(d, true, line_limit)?);
+        }
+        files.sort_by(|a, b| a.path().cmp(b.path()));
+        anyhow::Ok(files)
+    })
+    .await?;
+    let ids: Vec<ObjectId> = files.iter().filter_map(old_blob).collect();
+    let blobs = read_blobs(git, &ids).await?;
+    let texts = crate::util::blocking(move || {
+        let texts = files
+            .iter()
+            .map(|f| {
+                file_texts(
+                    f,
+                    old_blob(f).and_then(|id| blobs.get(&id)).map(Vec::as_slice),
+                )
+            })
+            .collect();
+        (files, texts)
+    })
+    .await;
+    let (files, texts) = texts;
     Ok(CommitDetail {
         id,
         parents: commit.parents,
@@ -186,13 +199,25 @@ pub async fn load_with(
     })
 }
 
-/// A commit and its changed files, as `diff_tree` gets them from git.
+/// A commit and its diff, as `diff_tree` gets them from git.
 struct Answer {
     parents: Vec<ObjectId>,
     author: Person,
     committer: Person,
     message: String,
+    diff: Diff,
+}
+
+/// The diff of a commit, in the three forms git prints it in.
+#[derive(Default)]
+struct Diff {
+    /// The changed files, as `--raw` lists them.
     changes: Vec<Change>,
+    /// Whether git calls each of `changes` binary, from `--numstat`,
+    /// which lists them in the same order.
+    binary: Vec<bool>,
+    /// The patch, which `parse_unified` reads.
+    patch: Vec<u8>,
 }
 
 /// What `diff_tree` asks git to print about each commit, as fields that
@@ -212,38 +237,34 @@ fn next(answers: &mut impl Iterator<Item = Option<Answer>>) -> Result<Answer> {
 }
 
 /// The names of the running `git diff-tree` processes that a load asks.
-/// Loads that look for renames and loads that don't each have their own,
-/// because git takes the option when it starts.
-#[derive(Debug, Clone, Copy)]
+/// Git takes its options when it starts, so loads that look for renames
+/// and loads that don't each have their own, and so does each number of
+/// context lines.
+#[derive(Debug, Clone)]
 struct Names {
-    alone: &'static str,
-    against: &'static str,
+    alone: String,
+    against: String,
     renames: bool,
+    context: u32,
 }
 
 impl Names {
-    fn new(renames: bool) -> Names {
-        if renames {
-            Names {
-                alone: "diff-tree",
-                against: "diff-tree-against",
-                renames,
-            }
-        } else {
-            Names {
-                alone: "diff-tree-plain",
-                against: "diff-tree-against-plain",
-                renames,
-            }
+    fn new(renames: bool, context: u32) -> Names {
+        let kind = if renames { "" } else { "-plain" };
+        Names {
+            alone: format!("diff-tree{kind} -U{context}"),
+            against: format!("diff-tree-against{kind} -U{context}"),
+            renames,
+            context,
         }
     }
 }
 
 /// Ask git about each commit on its own, which git diffs against its
 /// first parent. The answer is `None` if the commit isn't there.
-async fn diff_alone(git: &Git, names: Names, ids: &[ObjectId]) -> Result<Vec<Option<Answer>>> {
+async fn diff_alone(git: &Git, names: &Names, ids: &[ObjectId]) -> Result<Vec<Option<Answer>>> {
     let requests: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-    diff_tree(git, names.alone, names.renames, &requests).await
+    diff_tree(git, &names.alone, names, &requests).await
 }
 
 /// Ask git about each commit, diffed against the other commit in its
@@ -254,11 +275,11 @@ async fn diff_alone(git: &Git, names: Names, ids: &[ObjectId]) -> Result<Vec<Opt
 /// to a process of their own, where every request names the parent.
 async fn diff_against(
     git: &Git,
-    names: Names,
+    names: &Names,
     pairs: &[(ObjectId, ObjectId)],
 ) -> Result<Vec<Option<Answer>>> {
     let requests: Vec<String> = pairs.iter().map(|(id, b)| format!("{id} {b}")).collect();
-    diff_tree(git, names.against, names.renames, &requests).await
+    diff_tree(git, &names.against, names, &requests).await
 }
 
 /// Ask the running `git diff-tree --stdin` called `name` about each
@@ -268,12 +289,13 @@ async fn diff_against(
 ///
 /// This uses `diff-tree` rather than `git diff`, because it keeps running
 /// and answers one request after another. It reads `diff.renameLimit`
-/// itself, but not `diff.renames`, which `start_diff_tree` reads for it.
-/// Renames and copies then come out as `git show` shows them.
+/// itself, but not `diff.renames` or the settings that pick the lines of
+/// a diff, which `start_diff_tree` reads for it. Renames, copies and
+/// hunks then come out as `git show` shows them.
 async fn diff_tree(
     git: &Git,
-    name: &'static str,
-    renames: bool,
+    name: &str,
+    names: &Names,
     requests: &[String],
 ) -> Result<Vec<Option<Answer>>> {
     if requests.is_empty() {
@@ -281,7 +303,7 @@ async fn diff_tree(
     }
     let mut process = match git.take_process(name) {
         Some(p) => p,
-        None => start_diff_tree(git, name, renames).await?,
+        None => start_diff_tree(git, name, names).await?,
     };
     let mut input = Vec::new();
     for r in requests {
@@ -308,8 +330,13 @@ async fn diff_tree(
 
 /// Read one answer from `git diff-tree --stdin -z`, up to the `END` line
 /// after it. The answer is the fields of `FORMAT`, then a NUL. If there
-/// are changed files, a newline and the files follow, as in
-/// `git diff --raw -z`.
+/// are changed files, they follow in three forms, with NULs and newlines
+/// between them: the list of `--raw -z`, each starting with `:`, the
+/// counts of `--numstat -z`, each starting with a digit or `-`, and the
+/// patch, which starts with `diff --git` and goes on to the `END` line.
+/// No line of a patch can be that line, because each line inside a hunk
+/// starts with a space, `+`, `-` or `\`, and the headers start with
+/// other words.
 async fn read_answer(out: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Answer>> {
     // Git prints nothing for a commit that isn't there.
     if peek(out).await? == END[0] {
@@ -321,9 +348,32 @@ async fn read_answer(out: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Ans
         *f = read_field(out).await?;
     }
     let mut raw = Vec::new();
+    let mut diff = Diff::default();
     loop {
         match peek(out).await? {
             0 | b'\n' => out.consume(1),
+            b'0'..=b'9' | b'-' => {
+                // "<added>\t<removed>\t<path>", where a binary file has
+                // `-` for its counts. For a rename or copy, the path is
+                // empty, and the old and new paths follow.
+                let counts = read_field(out).await?;
+                let path = counts.splitn(3, |&b| b == b'\t').nth(2);
+                if path.is_none_or(<[u8]>::is_empty) {
+                    read_fields(out, 2).await?;
+                }
+                diff.binary.push(counts.starts_with(b"-"));
+            }
+            b'd' => loop {
+                let mut line = Vec::new();
+                out.read_until(b'\n', &mut line).await?;
+                if line.is_empty() {
+                    bail!("stopped");
+                }
+                if line == END {
+                    break;
+                }
+                diff.patch.extend_from_slice(&line);
+            },
             b':' => {
                 let info = read_field(out).await?;
                 // Renames and copies have two paths.
@@ -344,7 +394,11 @@ async fn read_answer(out: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Ans
             }
             b => bail!("unexpected byte {b:#x} after a commit"),
         }
+        if !diff.patch.is_empty() {
+            break;
+        }
     }
+    diff.changes = parse_raw(&raw)?;
     let [_id, parents, an, ae, ad, cn, ce, cd, message] = &fields;
     let person = |name: &[u8], email: &[u8], date: &[u8]| {
         let (time, offset) = parse_raw_date(date);
@@ -364,7 +418,7 @@ async fn read_answer(out: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Ans
         author: person(an, ae, ad),
         committer: person(cn, ce, cd),
         message: String::from_utf8_lossy(message).into_owned(),
-        changes: parse_raw(&raw)?,
+        diff,
     }))
 }
 
@@ -400,16 +454,12 @@ async fn read_end(out: &mut (impl AsyncBufRead + Unpin)) -> Result<()> {
     Ok(())
 }
 
-/// Start `git diff-tree --stdin` with the rename setting that `git diff`
-/// would use, or without renames for `load_plain`.
-async fn start_diff_tree(git: &Git, name: &'static str, renames: bool) -> Result<Process> {
+/// Start `git diff-tree --stdin` with the settings that `git show` would
+/// use (`diff::Settings`), or without renames for `load_plain`.
+async fn start_diff_tree(git: &Git, name: &str, names: &Names) -> Result<Process> {
     let generation = git.process_generation();
-    let renames = if renames {
-        Settings::load(git).await?.renames
-    } else {
-        "--no-renames"
-    };
-    let args = [
+    let settings = Settings::load(git).await?;
+    let mut args: Vec<String> = [
         "diff-tree",
         "--stdin",
         "-r",
@@ -419,15 +469,26 @@ async fn start_diff_tree(git: &Git, name: &'static str, renames: bool) -> Result
         "--root",
         "--always",
         "--no-abbrev",
-        "--no-ext-diff",
         "--ignore-submodules=none",
         // We sort the files ourselves.
         "-O/dev/null",
         "--date=raw",
-        renames,
         FORMAT,
-    ];
-    git.start_process(name, &args, generation)
+        "--raw",
+        "--numstat",
+        "-p",
+        "--full-index",
+    ]
+    .into_iter()
+    .chain(PLUMBING.iter().copied())
+    .map(String::from)
+    .collect();
+    args.push(format!("-U{}", names.context));
+    if !names.renames {
+        args.push("--no-renames".into());
+    }
+    args.extend(settings.args(names.renames));
+    git.start_process(name.to_string(), &args, generation)
 }
 
 /// One side of a changed file in `git diff --raw`.
@@ -514,15 +575,14 @@ fn is_stash(base: ObjectId, index: &Answer, untracked: &Answer) -> bool {
         && untracked.message.starts_with("untracked files on ")
 }
 
-/// Read the blobs of these changes from the running `git cat-file
-/// --batch`, starting it if needed. Submodules have no blobs, so they are
-/// left out.
-async fn read_blobs(git: &Git, changes: &[Change]) -> Result<HashMap<ObjectId, Vec<u8>>> {
+/// Read these blobs from the running `git cat-file --batch`, starting it
+/// if needed.
+async fn read_blobs(git: &Git, ids: &[ObjectId]) -> Result<HashMap<ObjectId, Vec<u8>>> {
     let mut input = Vec::new();
     let mut wanted = std::collections::HashSet::new();
-    for side in changes.iter().flat_map(|c| [&c.old, &c.new]).flatten() {
-        if side.mode != "160000" && wanted.insert(side.id) {
-            input.extend_from_slice(format!("{}\n", side.id).as_bytes());
+    for id in ids {
+        if wanted.insert(id) {
+            input.extend_from_slice(format!("{id}\n").as_bytes());
         }
     }
     if wanted.is_empty() {
@@ -531,7 +591,7 @@ async fn read_blobs(git: &Git, changes: &[Change]) -> Result<HashMap<ObjectId, V
     let mut process = match git.take_process("cat-file") {
         Some(p) => p,
         None => git.start_process(
-            "cat-file",
+            "cat-file".to_string(),
             &["cat-file", "--batch"],
             git.process_generation(),
         )?,
@@ -585,389 +645,83 @@ async fn read_object(out: &mut (impl AsyncBufRead + Unpin)) -> Result<(ObjectId,
     Ok((ObjectId::from_hex(id)?, data))
 }
 
-/// Turn the changes into `FileDiff`s with their hunks, and keep the texts
-/// for highlighting. Both come back sorted by path.
-fn files_of(
-    changes: Vec<Change>,
-    blobs: &HashMap<ObjectId, Vec<u8>>,
-    context: u32,
-    line_limit: usize,
-) -> (Vec<FileDiff>, Vec<FileTexts>) {
-    let mut files = Vec::new();
-    let mut texts = Vec::new();
-    for c in changes {
+/// Turn a diff from `read_answer` into `FileDiff`s, in git's order. The
+/// files, with their ids and modes, come from `--raw`, whether each one
+/// is binary from `--numstat`, and their hunks from the patch. The files
+/// of a stash's untracked commit are `untracked`.
+fn files_of(diff: Diff, untracked: bool, line_limit: usize) -> Result<Vec<FileDiff>> {
+    let Diff {
+        changes,
+        binary,
+        patch,
+    } = diff;
+    if binary.len() != changes.len() {
+        bail!(
+            "git listed {} changed files but counted {}",
+            changes.len(),
+            binary.len()
+        );
+    }
+    let key = |old: Option<&Side>, new: Option<&Side>| {
+        (old.map(|s| s.path.clone()), new.map(|s| s.path.clone()))
+    };
+    let mut pieces: HashMap<_, FileDiff> = parse_unified(&patch, line_limit)
+        .into_iter()
+        .map(|f| ((f.old_path.clone(), f.new_path.clone()), f))
+        .collect();
+    let mut files = Vec::with_capacity(changes.len());
+    for (c, binary) in changes.into_iter().zip(binary) {
+        let (old, new) = (c.old.as_ref(), c.new.as_ref());
+        let status = if untracked {
+            FileStatus::Untracked
+        } else {
+            c.status
+        };
         let mut f = FileDiff::new(
-            c.status,
-            c.old.as_ref().map(|s| s.path.clone()),
-            c.new.as_ref().map(|s| s.path.clone()),
+            status,
+            old.map(|s| s.path.clone()),
+            new.map(|s| s.path.clone()),
         );
         f.similarity = c.similarity;
-        f.old_id = c.old.as_ref().map(|s| s.id);
-        f.new_id = c.new.as_ref().map(|s| s.id);
-        f.old_mode = c.old.as_ref().map(|s| s.mode.clone());
-        f.new_mode = c.new.as_ref().map(|s| s.mode.clone());
-
-        let old_data = c.old.as_ref().map(|s| blob_data(s, blobs));
-        let new_data = c.new.as_ref().map(|s| blob_data(s, blobs));
-        texts.push(diff_contents(
-            &mut f,
-            old_data.as_deref(),
-            new_data.as_deref(),
-            context,
-            line_limit,
-        ));
+        f.old_id = old.map(|s| s.id);
+        f.new_id = new.map(|s| s.id);
+        f.old_mode = old.map(|s| s.mode.clone());
+        f.new_mode = new.map(|s| s.mode.clone());
+        // Git's patch shows a type change as the old file's deletion and
+        // then the new one's creation, which we join into one hunk.
+        let found = match pieces.remove(&key(old, new)) {
+            Some(p) => vec![p],
+            None => [key(old, None), key(None, new)]
+                .iter()
+                .filter_map(|k| pieces.remove(k))
+                .collect(),
+        };
+        f.binary = binary || found.iter().any(|p| p.binary);
+        f.too_large = found.iter().any(|p| p.too_large);
+        if !f.binary && !f.too_large {
+            f.hunks = match <[FileDiff; 2]>::try_from(found) {
+                Ok([gone, made]) => join(gone.hunks, made.hunks),
+                Err(found) => found.into_iter().flat_map(|p| p.hunks).collect(),
+            };
+        }
         files.push(f);
     }
-    sort_by_path(files, texts)
+    Ok(files)
 }
 
-/// Diff the contents of the two sides of `f` into its hunks, and give
-/// back their texts for highlighting. A side is `None` when `f` doesn't
-/// have it, because it was added or deleted. When either side looks
-/// binary, `f` is marked binary instead, and when its diff has more than
-/// `line_limit` lines, too large. terdiff diffs the files it compares
-/// with this too.
-pub fn diff_contents(
-    f: &mut FileDiff,
-    old: Option<&[u8]>,
-    new: Option<&[u8]>,
-    context: u32,
-    line_limit: usize,
-) -> FileTexts {
-    if old.is_some_and(is_binary) || new.is_some_and(is_binary) {
-        f.binary = true;
-        return FileTexts::default();
-    }
-    // Diff the bytes rather than the text, so that lines that aren't
-    // UTF-8 keep their bytes, which a patch of them needs.
-    f.hunks = diff_texts(old.unwrap_or_default(), new.unwrap_or_default(), context);
-    f.hunks.iter_mut().for_each(super::align::realign);
-    if f.line_count() > line_limit {
-        f.too_large = true;
-        f.hunks.clear();
-    }
-    let text = |d: Option<&[u8]>| d.map(|d| Arc::from(String::from_utf8_lossy(d)));
-    FileTexts {
-        old: text(old),
-        new: text(new),
-    }
-}
-
-/// Sort the files by path, keeping `texts` in the same order as `files`.
-fn sort_by_path(files: Vec<FileDiff>, texts: Vec<FileTexts>) -> (Vec<FileDiff>, Vec<FileTexts>) {
-    let mut paired: Vec<(FileDiff, FileTexts)> = files.into_iter().zip(texts).collect();
-    paired.sort_by(|a, b| a.0.path().cmp(b.0.path()));
-    paired.into_iter().unzip()
-}
-
-/// The contents of one side of a change. Submodule entries are shown the
-/// way git shows them.
-fn blob_data<'a>(side: &Side, blobs: &'a HashMap<ObjectId, Vec<u8>>) -> Cow<'a, [u8]> {
-    if side.mode == "160000" {
-        return format!("Subproject commit {}\n", side.id)
-            .into_bytes()
-            .into();
-    }
-    blobs.get(&side.id).map_or(&[][..], Vec::as_slice).into()
-}
-
-/// How many bytes at the start of a file `is_binary` looks at, as git
-/// does.
-const BINARY_TEST_LEN: usize = 8000;
-
-pub fn is_binary(data: &[u8]) -> bool {
-    data[..data.len().min(BINARY_TEST_LEN)].contains(&0)
-}
-
-/// Compute unified-diff hunks between two texts. They are bytes because a
-/// file needn't be UTF-8, and reverting its lines needs the bytes.
-pub fn diff_texts(old: &[u8], new: &[u8], context: u32) -> Vec<Hunk> {
-    let old_lines: Vec<&[u8]> = old.split_inclusive(|&b| b == b'\n').collect();
-    let new_lines: Vec<&[u8]> = new.split_inclusive(|&b| b == b'\n').collect();
-    let mut input: InternedInput<&[u8]> = InternedInput::default();
-    input.update_before(old_lines.iter().copied());
-    input.update_after(new_lines.iter().copied());
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
-
-    let changes: Vec<imara_diff::Hunk> = diff.hunks().collect();
-    let ctx = context as usize;
-    let mut hunks = Vec::new();
-    let mut i = 0;
-    while i < changes.len() {
-        // Group changes whose gaps are small enough to share context.
-        let mut j = i;
-        while j + 1 < changes.len()
-            && (changes[j + 1].before.start - changes[j].before.end) as usize <= 2 * ctx
-        {
-            j += 1;
+/// The hunks of a type change's deletion and creation, as one hunk that
+/// replaces every old line with every new one. A whole file's deletion,
+/// or creation, is one hunk, or none if the file is empty.
+fn join(mut gone: Vec<Hunk>, mut made: Vec<Hunk>) -> Vec<Hunk> {
+    match (&mut gone[..], &mut made[..]) {
+        ([g], [m]) => {
+            g.lines.append(&mut m.lines);
+            g.new_start = m.new_start;
+            g.new_len = m.new_len;
+            g.section.clear();
+            super::align::realign(g);
         }
-        let first = &changes[i];
-        let last = &changes[j];
-        let old_begin = (first.before.start as usize).saturating_sub(ctx);
-        let new_begin = (first.after.start as usize).saturating_sub(ctx);
-        let old_end = (last.before.end as usize + ctx).min(old_lines.len());
-
-        let mut lines = Vec::new();
-        let mut o = old_begin;
-        let mut n = new_begin;
-        let push = |lines: &mut Vec<DiffLine>,
-                    kind,
-                    text: &[u8],
-                    o: Option<usize>,
-                    n: Option<usize>,
-                    last: bool| {
-            let mut line = DiffLine::new(
-                kind,
-                text.strip_suffix(b"\n").unwrap_or(text),
-                o.map(|x| x as u32 + 1),
-                n.map(|x| x as u32 + 1),
-            );
-            line.no_eol = last && !text.ends_with(b"\n");
-            lines.push(line);
-        };
-        for c in &changes[i..=j] {
-            while o < c.before.start as usize {
-                push(
-                    &mut lines,
-                    LineKind::Context,
-                    old_lines[o],
-                    Some(o),
-                    Some(n),
-                    o + 1 == old_lines.len(),
-                );
-                o += 1;
-                n += 1;
-            }
-            for k in c.before.clone() {
-                let k = k as usize;
-                push(
-                    &mut lines,
-                    LineKind::Del,
-                    old_lines[k],
-                    Some(k),
-                    None,
-                    k + 1 == old_lines.len(),
-                );
-            }
-            for k in c.after.clone() {
-                let k = k as usize;
-                push(
-                    &mut lines,
-                    LineKind::Add,
-                    new_lines[k],
-                    None,
-                    Some(k),
-                    k + 1 == new_lines.len(),
-                );
-            }
-            o = c.before.end as usize;
-            n = c.after.end as usize;
-        }
-        while o < old_end {
-            push(
-                &mut lines,
-                LineKind::Context,
-                old_lines[o],
-                Some(o),
-                Some(n),
-                o + 1 == old_lines.len(),
-            );
-            o += 1;
-            n += 1;
-        }
-        let old_len = (o - old_begin) as u32;
-        let new_len = (n - new_begin) as u32;
-        hunks.push(Hunk {
-            old_start: if old_len == 0 {
-                old_begin as u32
-            } else {
-                old_begin as u32 + 1
-            },
-            old_len,
-            new_start: if new_len == 0 {
-                new_begin as u32
-            } else {
-                new_begin as u32 + 1
-            },
-            new_len,
-            section: String::new(),
-            lines,
-        });
-        i = j + 1;
+        _ => gone.append(&mut made),
     }
-    hunks
-}
-
-#[cfg(test)]
-mod tests {
-    use proptest::prelude::*;
-
-    use super::*;
-    use crate::git::diff::parse_unified;
-
-    fn render(hunks: &[Hunk]) -> String {
-        let mut s = String::new();
-        for h in hunks {
-            s.push_str(&h.header());
-            s.push('\n');
-            for l in &h.lines {
-                s.push(match l.kind {
-                    LineKind::Add => '+',
-                    LineKind::Del => '-',
-                    LineKind::Context => ' ',
-                });
-                s.push_str(&l.text);
-                s.push('\n');
-                if l.no_eol {
-                    s.push_str("\\ No newline at end of file\n");
-                }
-            }
-        }
-        s
-    }
-
-    #[test]
-    fn matches_git_style() {
-        let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
-        let new = "1\n2\nthree\n4\n5\n6\n7\n8\n9\n10\neleven";
-        insta::assert_snapshot!(render(&diff_texts(old.as_bytes(), new.as_bytes(), 3)), @r"
-        @@ -1,6 +1,6 @@
-         1
-         2
-        -3
-        +three
-         4
-         5
-         6
-        @@ -8,3 +8,4 @@
-         8
-         9
-         10
-        +eleven
-        \ No newline at end of file
-        ");
-    }
-
-    /// Some lines look like diff syntax, to check that the parser goes by
-    /// the hunk headers and not by what lines look like.
-    fn text() -> impl Strategy<Value = String> {
-        let line = prop::sample::select(vec![
-            "a",
-            "b",
-            "c",
-            "",
-            " ",
-            "x\r",
-            "+a",
-            "-a",
-            "\\ b",
-            "@@ -1 +1 @@",
-            "diff --git a/f b/f",
-            "--- a/f",
-        ]);
-        (prop::collection::vec(line, 0..30), any::<bool>()).prop_map(|(lines, eol)| {
-            let mut s = lines.join("\n");
-            if eol && !lines.is_empty() {
-                s.push('\n');
-            }
-            s
-        })
-    }
-
-    /// Apply hunks to the old text.
-    fn apply(old: &str, hunks: &[Hunk]) -> String {
-        let old: Vec<&str> = old.split_inclusive('\n').collect();
-        let mut out = String::new();
-        let mut pos = 0;
-        for h in hunks {
-            let first = if h.old_len == 0 {
-                h.old_start
-            } else {
-                h.old_start - 1
-            } as usize;
-            assert!(first >= pos, "hunks overlap or are out of order");
-            out.extend(old[pos..first].iter().copied());
-            pos = first;
-            for l in &h.lines {
-                if l.kind != LineKind::Add {
-                    assert_eq!(old[pos].strip_suffix('\n').unwrap_or(old[pos]), l.text);
-                    pos += 1;
-                }
-                if l.kind != LineKind::Del {
-                    out.push_str(&l.text);
-                    if !l.no_eol {
-                        out.push('\n');
-                    }
-                }
-            }
-        }
-        out.extend(old[pos..].iter().copied());
-        out
-    }
-
-    proptest! {
-        #[test]
-        fn hunks_turn_old_into_new(old in text(), new in text(), context in 0u32..5) {
-            let hunks = diff_texts(old.as_bytes(), new.as_bytes(), context);
-            prop_assert_eq!(hunks.is_empty(), old == new);
-            prop_assert_eq!(apply(&old, &hunks), new);
-
-            let ctx = context as usize;
-            for h in &hunks {
-                let count = |k: LineKind| h.lines.iter().filter(|l| l.kind == k).count() as u32;
-                prop_assert_eq!(h.old_len, count(LineKind::Context) + count(LineKind::Del));
-                prop_assert_eq!(h.new_len, count(LineKind::Context) + count(LineKind::Add));
-                // Line numbers count up from the header, on each side.
-                let (mut o, mut n) = (h.old_start.max(1), h.new_start.max(1));
-                for l in &h.lines {
-                    let want_old = (l.kind != LineKind::Add).then_some(o);
-                    let want_new = (l.kind != LineKind::Del).then_some(n);
-                    prop_assert_eq!((l.old_no, l.new_no), (want_old, want_new));
-                    o += u32::from(want_old.is_some());
-                    n += u32::from(want_new.is_some());
-                }
-                // Runs of context are at most `context` long at the ends of
-                // a hunk, and at most twice that between changes.
-                let runs: Vec<usize> = h
-                    .lines
-                    .split(|l| l.kind != LineKind::Context)
-                    .map(<[DiffLine]>::len)
-                    .collect();
-                prop_assert!(runs[0] <= ctx && runs[runs.len() - 1] <= ctx, "{:?}", runs);
-                prop_assert!(runs.iter().all(|&r| r <= 2 * ctx), "{:?}", runs);
-                prop_assert!(h.lines.iter().any(|l| l.kind != LineKind::Context));
-            }
-            // Hunks that would touch are merged into one.
-            let first = |h: &Hunk| if h.old_len == 0 { h.old_start } else { h.old_start - 1 };
-            for w in hunks.windows(2) {
-                prop_assert!(first(&w[1]) > first(&w[0]) + w[0].old_len, "hunks touch");
-            }
-
-            // Printed as a unified diff, the parser reads the same hunks back.
-            let text = format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{}", render(&hunks));
-            let parsed = parse_unified(&text, usize::MAX);
-            // The parser realigns them, as `files_of` does.
-            let mut realigned = hunks.clone();
-            realigned.iter_mut().for_each(crate::git::align::realign);
-            if hunks.is_empty() {
-                prop_assert!(parsed[0].hunks.is_empty());
-            } else {
-                prop_assert_eq!(&parsed[0].hunks, &realigned);
-            }
-        }
-    }
-
-    #[test]
-    fn new_and_empty() {
-        insta::assert_snapshot!(render(&diff_texts(b"", b"a\nb\n", 3)), @r"
-        @@ -0,0 +1,2 @@
-        +a
-        +b
-        ");
-        insta::assert_snapshot!(render(&diff_texts(b"a\n", b"", 3)), @r"
-        @@ -1 +0,0 @@
-        -a
-        ");
-    }
+    gone
 }

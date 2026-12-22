@@ -9,8 +9,10 @@ use anyhow::Result;
 use bstr::{BStr, BString, ByteSlice as _};
 
 use super::cli::{Git, RunOpts};
-use super::commit::{FileTexts, is_binary};
-use super::diff::{FileDiff, FileStatus, LineKind, PLUMBING, Settings, parse_unified};
+use super::diff::{
+    FileDiff, FileStatus, FileTexts, PLUMBING, Settings, file_texts, is_binary, old_blob,
+    parse_unified,
+};
 use super::status::{Entry, Status};
 use crate::git::ObjectId;
 use crate::util::fs_path;
@@ -191,7 +193,7 @@ impl Workdir {
             .staged
             .iter()
             .chain(&wd.unstaged)
-            .map(|f| old_id(f))
+            .map(|f| old_blob(f))
             .collect();
         let blobs = read_blobs(git, &ids).await;
         Ok(crate::util::blocking(move || {
@@ -451,76 +453,6 @@ fn conflicted_file(path: &BStr, diff: Option<FileDiff>) -> (FileDiff, FileTexts)
     (f, texts)
 }
 
-/// The id of the blob that holds the old side of `f`, if `file_texts`
-/// can use it.
-fn old_id(f: &FileDiff) -> Option<ObjectId> {
-    f.old_id
-        .filter(|id| !f.binary && !f.too_large && !id.is_null())
-}
-
-/// The texts of both sides of `f`, for syntax highlighting and for moving
-/// the edges of hunks. `old` is the old side, the blob that the diff's
-/// `index` line names. A new file's old side is empty, so it needs none.
-///
-/// The new side is `old` with the diff's hunks applied. That's the file
-/// as git diffed it, after any clean filters and conversions, without
-/// running git again, and it always agrees with the diff.
-fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
-    let old = if f.is_new() { Some(&b""[..]) } else { old };
-    let new = old.and_then(|o| new_side(f, o));
-    let lossy = |t: &[u8]| Arc::from(String::from_utf8_lossy(t));
-    FileTexts {
-        old: old.filter(|_| !f.is_new()).map(lossy),
-        new: new.as_deref().map(lossy),
-    }
-}
-
-/// The new side of `f`: `old` with its hunks applied. A binary file, a
-/// deleted one and a submodule have none, and neither does a diff whose
-/// lines don't match `old`, which would be a bug.
-fn new_side(f: &FileDiff, old: &[u8]) -> Option<Vec<u8>> {
-    if f.binary || f.too_large || f.is_deleted() || f.new_mode.as_deref() == Some("160000") {
-        return None;
-    }
-    let mut lines = old.split_inclusive(|&b| b == b'\n');
-    let mut text = Vec::with_capacity(old.len());
-    // The number of the next line of `old`.
-    let mut next = 1;
-    for h in &f.hunks {
-        // A header gives the line before an empty range.
-        let first = if h.old_len == 0 {
-            h.old_start + 1
-        } else {
-            h.old_start
-        };
-        while next < first {
-            text.extend_from_slice(lines.next()?);
-            next += 1;
-        }
-        for line in &h.lines {
-            if line.kind == LineKind::Add {
-                text.extend_from_slice(line.bytes());
-                if !line.no_eol {
-                    text.push(b'\n');
-                }
-                continue;
-            }
-            let o = lines.next()?;
-            if o.strip_suffix(b"\n").unwrap_or(o) != line.bytes()
-                || o.ends_with(b"\n") == line.no_eol
-            {
-                return None;
-            }
-            next += 1;
-            if line.kind == LineKind::Context {
-                text.extend_from_slice(o);
-            }
-        }
-    }
-    lines.for_each(|l| text.extend_from_slice(l));
-    Some(text)
-}
-
 /// Load an untracked file's diff without the line limit, for "show
 /// anyway".
 pub async fn load_full_untracked(git: &Git, path: &BStr, context: u32) -> (FileDiff, FileTexts) {
@@ -579,7 +511,7 @@ pub async fn load_full_diff(
     else {
         return Ok(None);
     };
-    let old = read_blobs(git, &[old_id(&full)]).await.pop().flatten();
+    let old = read_blobs(git, &[old_blob(&full)]).await.pop().flatten();
     Ok(Some(
         crate::util::blocking(move || {
             let texts = file_texts(&full, old.as_deref());

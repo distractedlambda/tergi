@@ -143,9 +143,11 @@ that read the terminal, such as `cursor::position` or ratatui's
   diffs in `git/commit.rs` ask a `git diff-tree --stdin` and a
   `git cat-file --batch` that keep running between loads, so moving
   through the history doesn't start git for every commit. They get the
-  list of files from the first and the blobs from the second, and diff
-  the text with imara-diff on a blocking thread. `App::refresh` stops
-  those processes, so the next load sees a changed config.
+  files and their hunks from the first and the old side of each file
+  from the second. As in the working directory, the hunks are git's,
+  which follow the user's `diff.algorithm` and the `diff` attribute.
+  `App::refresh` stops those processes, so the next load sees a
+  changed config.
 - Operations that change the repository go through `App::spawn_op`. Only
   one can run at a time. When it finishes, the app shows the result,
   applies its `After` action and refreshes everything.

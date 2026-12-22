@@ -26,7 +26,7 @@ use common::Scratch;
 use common::settings::{Settings, settings};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
-use tergi::git::commit::FileTexts;
+use tergi::git::diff::FileTexts;
 use tergi::git::diff::{FileDiff, FileStatus, Hunk, LineKind};
 use tergi::git::ops::{self, ApplyMode, apply_lines};
 use tergi::git::patch::build_patch;

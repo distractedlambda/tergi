@@ -3,6 +3,8 @@ use crate::common;
 use std::sync::Arc;
 
 use common::Scratch;
+use tergi::git::ObjectId;
+use tergi::git::commit;
 use tergi::git::diff::{FileDiff, FileStatus, LineKind, parse_unified};
 use tergi::git::ops::{ApplyMode, apply_lines};
 use tergi::git::workdir::{Workdir, load_full_diff};
@@ -500,7 +502,7 @@ async fn texts_for_staged_and_unstaged_files() {
     s.write("both.rs", "a\nstaged\nunstaged\n");
 
     let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
-    let texts = |files: &[Arc<FileDiff>], all: &[tergi::git::commit::FileTexts], path: &str| {
+    let texts = |files: &[Arc<FileDiff>], all: &[tergi::git::diff::FileTexts], path: &str| {
         let i = files.iter().position(|f| f.path() == path).expect("file");
         let t = &all[i];
         (
@@ -844,11 +846,54 @@ async fn binary_files_without_changes() {
     assert_eq!(wd.unstaged_texts[0].new, None);
 }
 
+/// A commit's diff decides which files are binary as `git show` does: by
+/// the `diff` attribute, and by a NUL byte only without it. So a file
+/// reads the same in a commit as it did while it was staged.
+#[tokio::test]
+async fn commit_diffs_follow_the_diff_attribute() {
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.lock -diff\n*.nul diff\n");
+    let files = ["a.lock", "b.nul", "c.bin", "d.txt"];
+    for (path, text) in files.iter().zip(["a\n", "b\0\n", "c\0\n", "d\n"]) {
+        s.write(path, text);
+    }
+    s.commit_all("init");
+    for path in files {
+        s.write(path, &format!("{}changed\n", s.read(path)));
+    }
+    s.sh(&["add", "-A"]);
+    let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
+    let id = ObjectId::from_hex(s.commit_all("next").as_bytes()).expect("id");
+    let detail = commit::load(&s.git, id, 3, 100_000).await.expect("commit");
+
+    let flags = |files: &[Arc<FileDiff>]| -> Vec<(String, bool, usize)> {
+        files
+            .iter()
+            .map(|f| (f.path().to_string(), f.binary, f.hunks.len()))
+            .collect()
+    };
+    let want: Vec<(String, bool, usize)> = [
+        ("a.lock", true, 0),
+        ("b.nul", false, 1),
+        ("c.bin", true, 0),
+        ("d.txt", false, 1),
+    ]
+    .map(|(p, b, n)| (p.to_string(), b, n))
+    .into();
+    assert_eq!(flags(&detail.files), want);
+    assert_eq!(flags(&wd.staged), want);
+    for (f, t) in detail.files.iter().zip(&detail.texts) {
+        let texts = (t.old.is_some(), t.new.is_some());
+        assert_eq!(texts, (!f.binary, !f.binary), "{}", f.path());
+    }
+}
+
 /// The staged and unstaged diffs come from git's plumbing, which doesn't
 /// read the settings that decide which lines a diff pairs up. tergi
 /// passes them on, so its hunks are the ones `git diff` shows. Myers,
 /// patience and histogram each split the first change differently, and
-/// the indent heuristic moves the blank line in the second.
+/// the indent heuristic moves the blank line in the second. The diffs of
+/// commits follow them too.
 #[tokio::test]
 async fn diffs_follow_the_users_diff_settings() {
     let (old, new) = ("z\nx\nz\nz\n}\ny\n", "z\n}\nz\n}\nz\nx\n");
@@ -885,6 +930,11 @@ async fn diffs_follow_the_users_diff_settings() {
         );
         assert_eq!(wd.unstaged[0].hunks, want(&["diff"]), "{settings:?}");
         seen.push(wd.unstaged[0].hunks.clone());
+
+        let id = ObjectId::from_hex(s.commit_all("next").as_bytes()).expect("id");
+        let detail = commit::load(&s.git, id, 3, 100_000).await.expect("commit");
+        let shown = want(&["show", "--format=", "--", "staged.txt"]);
+        assert_eq!(detail.files[0].hunks, shown, "{settings:?}");
     }
     // Each setting changes the diff of the case before it.
     seen.dedup();
