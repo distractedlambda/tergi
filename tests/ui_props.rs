@@ -16,6 +16,10 @@
 //! pull and push stay on the local disk. Git never opens an editor here,
 //! and the app leaves the clipboard and the editor to the main loop, so
 //! every command can run.
+//!
+//! The sessions of `terdiff_sessions` take the same steps, but git's, in
+//! terdiff, which compares two folders. Their files change on both
+//! sides, and sometimes a side goes away or turns into a file.
 
 use crate::common;
 
@@ -38,6 +42,7 @@ use tergi::app::cmd::{Cmd, Overlay};
 use tergi::app::doc::Source;
 use tergi::app::input::{Target, palette_filter};
 use tergi::app::{AppEvent, Focus, REFRESH_ALL, Selected};
+use tergi::terdiff;
 
 /// Files that the steps write and delete. Some of them are in the
 /// repository from the start.
@@ -92,6 +97,40 @@ const GIT: &[&[&str]] = &[
     &["pack-refs", "--all"],
 ];
 
+/// Files and folders that the steps of a terdiff session write and
+/// delete, on both sides. Some of them are there from the start. A side
+/// that was deleted can come back as a file.
+const SIDE_PATHS: &[&str] = &[
+    "old/a.txt",
+    "new/a.txt",
+    "old/dir/c.txt",
+    "new/dir/c.txt",
+    "new/dir/sub/d.txt",
+    "old/bin.dat",
+    "new/new.txt",
+    "old/gone.txt",
+    "old",
+    "new",
+];
+
+/// What the steps of a session change on disk.
+struct Files {
+    /// The files that `Step::Write` and `Step::Remove` change.
+    paths: &'static [&'static str],
+    /// The folder that `Step::RemoveDir` deletes.
+    dir: &'static str,
+}
+
+const REPO: Files = Files {
+    paths: PATHS,
+    dir: "dir",
+};
+
+const SIDES: Files = Files {
+    paths: SIDE_PATHS,
+    dir: "new/dir",
+};
+
 #[derive(Debug, Clone)]
 enum Content {
     Fixed(&'static str),
@@ -136,8 +175,11 @@ enum Step {
     /// and wait for it to load. Keys and clicks seldom get there on their
     /// own.
     Split,
+    /// Write one of the session's `Files::paths`.
     Write(usize, Content),
+    /// Delete one of the session's `Files::paths`, a file or a folder.
     Remove(usize),
+    /// Delete the session's `Files::dir`.
     RemoveDir,
     Git(usize),
     /// Wait for the work in the background to finish.
@@ -284,6 +326,32 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// A step in terdiff, which has no repository, and so no git or
+/// splitting.
+fn side_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        12 => key().prop_map(|(k, m)| Step::Key(k, m)),
+        2 => text().prop_map(Step::Type),
+        1 => text().prop_map(Step::Paste),
+        12 => (any::<Index>(), any::<Index>(), button(), prop::bool::weighted(0.2), click_mods())
+            .prop_map(|(hit, at, button, double, mods)| Step::Click { hit, at, button, double, mods }),
+        1 => (any::<Index>(), any::<Index>(), button())
+            .prop_map(|(x, y, b)| Step::ClickAnywhere(x, y, b)),
+        2 => (any::<Index>(), prop::collection::vec(point(), 1..4))
+            .prop_map(|(hit, to)| Step::Drag { hit, to }),
+        2 => (any::<Index>(), any::<Index>(), any::<bool>(), prop::bool::weighted(0.2))
+            .prop_map(|(x, y, down, shift)| Step::Scroll { x, y, down, shift }),
+        1 => size().prop_map(|(w, h)| Step::Resize(w, h)),
+        5 => any::<Index>().prop_map(Step::Palette),
+        1 => Just(Step::FocusGained),
+        2 => Just(Step::Key(KeyCode::Char(' '), KeyModifiers::NONE)),
+        6 => (0..SIDE_PATHS.len(), content()).prop_map(|(p, c)| Step::Write(p, c)),
+        2 => (0..SIDE_PATHS.len()).prop_map(Step::Remove),
+        1 => Just(Step::RemoveDir),
+        3 => Just(Step::Wait),
+    ]
+}
+
 #[derive(Debug, Clone)]
 struct Case {
     size: (u16, u16),
@@ -350,6 +418,28 @@ fn build(settings: &Settings) -> Scratch {
     s.write("dir/c.txt", "staged\n");
     s.sh(&["add", "dir/c.txt"]);
     s.write("new.txt", "untracked\n");
+    s
+}
+
+/// Two folders for terdiff to compare, inside the repository's working
+/// tree, which terdiff doesn't look at. They have files that were added,
+/// deleted and changed, ones that are the same, binary files and a link.
+fn build_sides() -> Scratch {
+    let s = Scratch::new();
+    let mut lines = a_lines(30);
+    s.write("old/a.txt", &(lines.join("\n") + "\n"));
+    lines[3] = "changed".into();
+    lines.insert(20, "inserted".into());
+    s.write("new/a.txt", &(lines.join("\n") + "\n"));
+    s.write("old/dir/c.txt", "c\n");
+    s.write("new/dir/c.txt", "c changed\n");
+    s.write("old/same.txt", "same\n");
+    s.write("new/same.txt", "same\n");
+    s.write("old/gone.txt", "gone\n");
+    s.write("new/new.txt", "new\n");
+    std::fs::write(s.file("old/bin.dat"), b"\0\x01\x02binary").expect("write");
+    std::fs::write(s.file("new/bin.dat"), b"\0\x01\x02changed").expect("write");
+    std::os::unix::fs::symlink("a.txt", s.file("new/link")).expect("symlink");
     s
 }
 
@@ -438,7 +528,7 @@ fn wait_quiet(ui: &mut Ui) -> Result<(), TestCaseError> {
     }
 }
 
-fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> {
+fn run_step(ui: &mut Ui, s: &Scratch, files: &Files, step: &Step) -> Result<(), TestCaseError> {
     let screen = |ui: &Ui| {
         let a = ui.term.backend().buffer().area;
         (a.width, a.height)
@@ -575,12 +665,13 @@ fn run_step(ui: &mut Ui, s: &Scratch, step: &Step) -> Result<(), TestCaseError> 
                 wait_quiet(ui)?;
             }
         }
-        Step::Write(p, c) => write(s, PATHS[*p], c),
+        Step::Write(p, c) => write(s, files.paths[*p], c),
         Step::Remove(p) => {
-            let _ = std::fs::remove_file(s.file(PATHS[*p]));
+            let p = s.file(files.paths[*p]);
+            let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
         }
         Step::RemoveDir => {
-            let _ = std::fs::remove_dir_all(s.file("dir"));
+            let _ = std::fs::remove_dir_all(s.file(files.dir));
         }
         Step::Git(i) => try_git(s, GIT[*i]),
         Step::Wait => wait_quiet(ui)?,
@@ -602,65 +693,10 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
     let a = &ui.app;
     let screen = || ui.screen();
 
-    let h = &a.history;
-    prop_assert_eq!(h.index.len(), h.commits.len());
-    prop_assert_eq!(h.rows.len(), h.commits.len());
-    for (i, c) in h.commits.iter().enumerate() {
-        prop_assert_eq!(h.index.get(&c.id), Some(&i));
-    }
-    // While a walk runs, the selected commit may not be in the list yet.
-    if !h.loading && h.error.is_none() {
-        prop_assert!(
-            h.selected_row().is_some(),
-            "the selected commit {:?} isn't in the history\n{}",
-            h.selected,
-            screen()
-        );
-    }
-
-    // An anchor or a selected commit that a rewrite took away goes once
-    // the walk is done.
-    if !h.loading
-        && h.error.is_none()
-        && let Some(anchor) = h.anchor
-    {
-        prop_assert!(
-            h.index.contains_key(&anchor),
-            "the commit selection starts at {anchor}, which isn't in the history\n{}",
-            screen()
-        );
-    }
-    // A comparison in the detail pane is between the ends of the selection.
-    if !h.loading
-        && h.error.is_none()
-        && let Source::Compare { from, to } = a.detail.source
-    {
-        prop_assert!(
-            h.compared() == Some((from, to)),
-            "the detail pane compares {from} with {to}, but the history selects {:?}\n{}",
-            h.compared(),
-            screen()
-        );
-    }
-    if !h.loading
-        && h.error.is_none()
-        && let Some(id) = h.picked.iter().find(|id| !h.index.contains_key(id))
-    {
-        prop_assert!(
-            false,
-            "commit {id} is selected, but it isn't in the history\n{}",
-            screen()
-        );
-    }
-    let rows = h.marked_rows();
-    if let (Some(&lo), Some(&hi)) = (rows.first(), rows.last()) {
-        prop_assert!(
-            1 <= lo && hi < h.row_count(),
-            "commit rows {lo} to {hi} of {} are selected\n{}",
-            h.row_count(),
-            screen()
-        );
-        prop_assert_eq!(h.marked_ends(), Some((lo, hi)));
+    if a.terdiff.is_some() {
+        check_terdiff(ui)?;
+    } else {
+        check_panes(ui)?;
     }
 
     let d = &a.detail;
@@ -680,14 +716,6 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
             screen()
         );
     }
-
-    prop_assert!(
-        a.sidebar.selected < a.sidebar.rows.len(),
-        "sidebar row {} of {} is selected\n{}",
-        a.sidebar.selected,
-        a.sidebar.rows.len(),
-        screen()
-    );
 
     if let Some(p) = &a.planner {
         prop_assert!(
@@ -810,14 +838,131 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-fn check(case: &Case) -> Result<(), TestCaseError> {
-    let s = build(&case.settings);
-    let mut ui = Ui::open(&s);
-    ui.term = Terminal::new(TestBackend::new(case.size.0, case.size.1)).expect("terminal");
+/// Check the history and the sidebar, which terdiff doesn't have.
+fn check_panes(ui: &Ui) -> Result<(), TestCaseError> {
+    let a = &ui.app;
+    let screen = || ui.screen();
+
+    let h = &a.history;
+    prop_assert_eq!(h.index.len(), h.commits.len());
+    prop_assert_eq!(h.rows.len(), h.commits.len());
+    for (i, c) in h.commits.iter().enumerate() {
+        prop_assert_eq!(h.index.get(&c.id), Some(&i));
+    }
+    // While a walk runs, the selected commit may not be in the list yet.
+    if !h.loading && h.error.is_none() {
+        prop_assert!(
+            h.selected_row().is_some(),
+            "the selected commit {:?} isn't in the history\n{}",
+            h.selected,
+            screen()
+        );
+    }
+
+    // An anchor or a selected commit that a rewrite took away goes once
+    // the walk is done.
+    if !h.loading
+        && h.error.is_none()
+        && let Some(anchor) = h.anchor
+    {
+        prop_assert!(
+            h.index.contains_key(&anchor),
+            "the commit selection starts at {anchor}, which isn't in the history\n{}",
+            screen()
+        );
+    }
+    // A comparison in the detail pane is between the ends of the selection.
+    if !h.loading
+        && h.error.is_none()
+        && let Source::Compare { from, to } = a.detail.source
+    {
+        prop_assert!(
+            h.compared() == Some((from, to)),
+            "the detail pane compares {from} with {to}, but the history selects {:?}\n{}",
+            h.compared(),
+            screen()
+        );
+    }
+    if !h.loading
+        && h.error.is_none()
+        && let Some(id) = h.picked.iter().find(|id| !h.index.contains_key(id))
+    {
+        prop_assert!(
+            false,
+            "commit {id} is selected, but it isn't in the history\n{}",
+            screen()
+        );
+    }
+    let rows = h.marked_rows();
+    if let (Some(&lo), Some(&hi)) = (rows.first(), rows.last()) {
+        prop_assert!(
+            1 <= lo && hi < h.row_count(),
+            "commit rows {lo} to {hi} of {} are selected\n{}",
+            h.row_count(),
+            screen()
+        );
+        prop_assert_eq!(h.marked_ends(), Some((lo, hi)));
+    }
+
+    prop_assert!(
+        a.sidebar.selected < a.sidebar.rows.len(),
+        "sidebar row {} of {} is selected\n{}",
+        a.sidebar.selected,
+        a.sidebar.rows.len(),
+        screen()
+    );
+    Ok(())
+}
+
+/// Check that terdiff keeps to its one pane and its commands.
+fn check_terdiff(ui: &Ui) -> Result<(), TestCaseError> {
+    let a = &ui.app;
+    let screen = || ui.screen();
+    prop_assert!(
+        a.focus == Focus::Detail,
+        "{:?} has focus in terdiff\n{}",
+        a.focus,
+        screen()
+    );
+    prop_assert!(
+        a.detail.source == Source::Paths,
+        "the detail pane doesn't show the comparison\n{}",
+        screen()
+    );
+    prop_assert!(
+        a.busy.is_none() && a.planner.is_none() && a.split.is_none() && a.edit.is_none(),
+        "terdiff is doing something that needs a repository\n{}",
+        screen()
+    );
+    for (_, t) in &a.hits {
+        let allowed = match t {
+            Target::Button(cmd) => terdiff::allows(cmd),
+            Target::DocRow(_)
+            | Target::MenuItem(_)
+            | Target::Checkbox(_)
+            | Target::PaletteItem(_)
+            | Target::InputText
+            | Target::Overlay => true,
+            _ => false,
+        };
+        prop_assert!(allowed, "{t:?} can be clicked in terdiff\n{}", screen());
+    }
+    Ok(())
+}
+
+/// Take the steps of a session in `ui`, and check the state after each.
+fn session(
+    mut ui: Ui,
+    s: &Scratch,
+    files: &Files,
+    size: (u16, u16),
+    steps: &[Step],
+) -> Result<(), TestCaseError> {
+    ui.term = Terminal::new(TestBackend::new(size.0, size.1)).expect("terminal");
     wait_quiet(&mut ui)?;
     check_state(&ui)?;
-    for (i, step) in case.steps.iter().enumerate() {
-        run_step(&mut ui, &s, step)
+    for (i, step) in steps.iter().enumerate() {
+        run_step(&mut ui, s, files, step)
             .map_err(|e| TestCaseError::fail(format!("step {i} ({step:?}): {e}")))?;
         check_state(&ui)
             .map_err(|e| TestCaseError::fail(format!("after step {i} ({step:?}): {e}")))?;
@@ -825,6 +970,17 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
     // Whatever is still running has to finish cleanly too.
     wait_quiet(&mut ui)?;
     check_state(&ui)
+}
+
+fn check(case: &Case) -> Result<(), TestCaseError> {
+    let s = build(&case.settings);
+    session(Ui::open(&s), &s, &REPO, case.size, &case.steps)
+}
+
+fn check_sides(size: (u16, u16), steps: &[Step]) -> Result<(), TestCaseError> {
+    let s = build_sides();
+    let ui = Ui::terdiff(&s.file("old"), &s.file("new"));
+    session(ui, &s, &SIDES, size, steps)
 }
 
 /// Run `cases` cases, unless `PROPTEST_CASES` asks for some other number.
@@ -845,5 +1001,15 @@ common::split_proptest! {
 
     fn random_sessions(case in case()) {
         check(&case)?;
+    }
+}
+
+// terdiff runs no git, so its sessions are quicker.
+common::split_proptest! {
+    config = config(64);
+    parts = [part_1 part_2 part_3 part_4];
+
+    fn terdiff_sessions(case in (size(), prop::collection::vec(side_step(), 1..60))) {
+        check_sides(case.0, &case.1)?;
     }
 }

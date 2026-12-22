@@ -38,6 +38,8 @@ pub enum Source {
     /// A commit that is being split, loaded without renames
     /// (`commit::load_plain`).
     Split(ObjectId),
+    /// The files or folders that terdiff compares (`App::terdiff`).
+    Paths,
 }
 
 impl Source {
@@ -45,28 +47,34 @@ impl Source {
     pub fn commit_id(&self) -> Option<ObjectId> {
         match self {
             Source::Commit(id) | Source::Stash(id) | Source::Split(id) => Some(*id),
-            Source::None | Source::Workdir | Source::Compare { .. } => None,
+            Source::None | Source::Workdir | Source::Compare { .. } | Source::Paths => None,
         }
     }
 
-    /// Whether the pane loads this source as a commit.
+    /// Whether the pane loads this source as a commit. A comparison of
+    /// terdiff's loads into a `CommitDetail` too.
     pub fn is_commit(&self) -> bool {
         matches!(
             self,
-            Source::Commit(_) | Source::Stash(_) | Source::Compare { .. } | Source::Split(_)
+            Source::Commit(_)
+                | Source::Stash(_)
+                | Source::Compare { .. }
+                | Source::Split(_)
+                | Source::Paths
         )
     }
 
     /// What the store keeps the folds of this source under: the commit id,
     /// or both ids of a comparison. The working directory has none,
-    /// because its folds are kept by section.
+    /// because its folds are kept by section, and neither does terdiff,
+    /// whose files may be gone tomorrow.
     pub fn fold_key(&self) -> Option<Vec<u8>> {
         match self {
             Source::Commit(id) | Source::Stash(id) | Source::Split(id) => {
                 Some(id.as_bytes().to_vec())
             }
             Source::Compare { from, to } => Some([from.as_bytes(), to.as_bytes()].concat()),
-            Source::None | Source::Workdir => None,
+            Source::None | Source::Workdir | Source::Paths => None,
         }
     }
 }
@@ -564,6 +572,19 @@ impl Detail {
                     })),
                 }
             }
+            // terdiff's comparison has no header, since the top bar names
+            // what it compares.
+            Source::Paths => match &commit {
+                Some(c) if c.files.is_empty() => {
+                    self.rows.push(Row::Empty("No differences".into()));
+                }
+                Some(c) => self.build_files(Section::Commit, &c.files, split, cfg),
+                None => self.rows.push(Row::Empty(if self.loading {
+                    "Loading…".into()
+                } else {
+                    String::new()
+                })),
+            },
             Source::Workdir => match workdir {
                 Some(w) => {
                     let mut any = false;

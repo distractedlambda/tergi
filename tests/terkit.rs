@@ -110,14 +110,25 @@ fn tools_run_by_argument_and_by_name() {
         "{}",
         stdout(&out)
     );
+    let link = dir.path().join("terdiff");
+    std::os::unix::fs::symlink(exe(), &link).expect("symlink");
+    let out = run(&link, &["--help"]);
+    assert!(
+        stdout(&out).contains("Usage: terdiff [OPTIONS] <OLD> <NEW>"),
+        "{}",
+        stdout(&out)
+    );
     let link = dir.path().join("tergi");
     // Errors name the tool.
-    let out = run(
-        &link,
-        &[dir.path().join("nothing").to_str().expect("UTF-8")],
-    );
+    let nothing = dir.path().join("nothing");
+    let nothing = nothing.to_str().expect("UTF-8");
+    let out = run(&link, &[nothing]);
     assert!(!out.status.success());
     assert!(stderr(&out).starts_with("tergi: "), "{}", stderr(&out));
+    // terdiff checks its paths before it takes the terminal.
+    let out = run(&exe(), &["terdiff", "/dev/null", nothing]);
+    assert!(!out.status.success());
+    assert_eq!(stderr(&out), format!("terdiff: {nothing} doesn't exist\n"));
 }
 
 #[test]
@@ -128,10 +139,11 @@ fn install_makes_links() {
     let out = run(&exe(), &["--install", bin.to_str().expect("UTF-8")]);
     assert!(out.status.success(), "{}", stderr(&out));
     let link = bin.join("tergi");
-    assert_eq!(
-        stdout(&out),
-        format!("{}\n{}\n", link.display(), bin.join("terdown").display())
-    );
+    let links: String = Tool::ALL
+        .iter()
+        .map(|t| format!("{}\n", bin.join(t.name()).display()))
+        .collect();
+    assert_eq!(stdout(&out), links);
     let target = std::fs::read_link(&link).expect("a link");
     assert_eq!(target, exe().canonicalize().expect("canonicalize"));
     let out = run(&link, &["--version"]);

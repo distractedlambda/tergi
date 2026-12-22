@@ -35,6 +35,7 @@ use crate::git::refs::{Hidden, Label, Refs};
 use crate::git::workdir::Workdir;
 use crate::highlight::{self, FileHighlight, Highlighter};
 use crate::state::{self, Store};
+use crate::terdiff;
 use crate::theme::{TerminalColors, Theme};
 use crate::ui::prose::Prose;
 use crate::ui::textarea::{Register, TextArea};
@@ -127,6 +128,18 @@ impl Repo {
             common_dir,
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tergi")),
         })
+    }
+
+    /// A folder that needn't be in a repository, for terdiff. It runs git
+    /// there only to find the user's editor, which works anywhere.
+    pub fn folder(dir: &Path) -> Repo {
+        Repo {
+            git: Git::new(dir),
+            workdir: dir.to_path_buf(),
+            git_dir: dir.to_path_buf(),
+            common_dir: dir.to_path_buf(),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tergi")),
+        }
     }
 }
 
@@ -477,6 +490,11 @@ pub struct Areas {
 
 pub struct App {
     pub repo: Arc<Repo>,
+    /// What terdiff compares, when the App runs as terdiff rather than as
+    /// tergi. The detail pane then fills the window and shows only that
+    /// (`Source::Paths`), and the App leaves the repository alone.
+    /// `design/terdiff.md` explains it.
+    pub terdiff: Option<Terdiff>,
     pub tx: UnboundedSender<AppEvent>,
     rx: UnboundedReceiver<AppEvent>,
     /// The runtime that background tasks run on.
@@ -648,6 +666,28 @@ pub struct SidebarState {
     pub collapsed: HashSet<cmd::SideKey>,
 }
 
+/// What the App compares when it runs as terdiff (`crate::terdiff`).
+pub struct Terdiff {
+    pub paths: Arc<terdiff::Paths>,
+    /// Whether the pane shows large diffs in full, which it does once the
+    /// user asks for one of them.
+    pub full: bool,
+    /// Keeps loads of the comparison to one at a time, as `refs_load`
+    /// does the refs. The detail worker would drop a load for a newer
+    /// one, so while the files kept changing, none might finish.
+    load: Reload,
+}
+
+impl Terdiff {
+    pub fn new(paths: terdiff::Paths) -> Terdiff {
+        Terdiff {
+            paths: Arc::new(paths),
+            full: false,
+            load: Reload::default(),
+        }
+    }
+}
+
 const REFRESH_REFS: u8 = 1;
 const REFRESH_WORKDIR: u8 = 2;
 pub const REFRESH_ALL: u8 = REFRESH_REFS | REFRESH_WORKDIR;
@@ -677,6 +717,7 @@ impl App {
         collapsed.insert(cmd::SideKey::Header("tags".into()));
         let mut app = App {
             repo,
+            terdiff: None,
             tx,
             rx,
             rt,
@@ -750,6 +791,9 @@ impl App {
     }
 
     pub fn start(&mut self) {
+        if self.terdiff.is_some() {
+            return self.start_terdiff();
+        }
         let tx = self.tx.clone();
         match watch::start(
             &self.repo.workdir,
@@ -774,6 +818,29 @@ impl App {
         self.read_repo_state();
         self.refresh(REFRESH_ALL);
         self.select_history(0);
+    }
+
+    /// Start comparing what terdiff compares, and watching it for
+    /// changes, which go through `refresh` as the repository's do.
+    fn start_terdiff(&mut self) {
+        let Some(t) = &self.terdiff else { return };
+        let tx = self.tx.clone();
+        let watching = terdiff::watch::watch(&t.paths, move || {
+            let _ = tx.send(AppEvent::Watch(watch::Event::Changed(watch::WORKTREE)));
+        });
+        match watching {
+            Ok(run) => self.spawn(run),
+            Err(e) => {
+                self.watch_degraded = true;
+                self.set_status(format!("File watching is off: {e:#}"), Level::Warn);
+            }
+        }
+        self.focus = Focus::Detail;
+        self.spawn_ticker();
+        self.watch_config();
+        self.detail.set_source(doc::Source::Paths);
+        self.refresh(REFRESH_ALL);
+        self.rebuild_doc();
     }
 
     fn spawn_ticker(&mut self) {
@@ -1131,6 +1198,13 @@ impl App {
     // ----- Refreshing -----
 
     pub fn refresh(&mut self, what: u8) {
+        // terdiff has only its comparison to load again.
+        if let Some(t) = &mut self.terdiff {
+            if t.load.request() {
+                self.request_commit();
+            }
+            return;
+        }
         // The git processes that load commits read the config, the
         // mailmap and the replace refs when they started, and any of those
         // may have changed since.
@@ -1237,9 +1311,16 @@ impl App {
                     commit,
                     folded,
                 } = *loaded;
+                // terdiff loads its comparison again whenever the files
+                // change, and the folds stay as the user left them.
+                let reload = source == doc::Source::Paths && self.detail.commit.is_some();
                 if request == self.detail.request && self.detail.source == source {
                     self.detail.loading = false;
                     match commit {
+                        Ok(c) if reload => {
+                            self.detail.set_commit(Arc::new(c));
+                            self.rebuild_doc();
+                        }
                         Ok(c) => {
                             let stored = folded.unwrap_or_else(|e| {
                                 self.set_status(
@@ -1269,13 +1350,28 @@ impl App {
                                 self.detail.cursor = i;
                             }
                         }
+                        // A comparison that loaded before stays as it was.
+                        Err(e) if reload => {
+                            self.set_status(format!("Comparing failed: {e:#}"), Level::Error);
+                        }
                         Err(e) => {
                             self.detail.commit = None;
                             // Replace the "Loading…" row.
                             self.rebuild_doc();
-                            self.set_status(format!("Loading commit failed: {e:#}"), Level::Error);
+                            let what = if source == doc::Source::Paths {
+                                "Comparing"
+                            } else {
+                                "Loading commit"
+                            };
+                            self.set_status(format!("{what} failed: {e:#}"), Level::Error);
                         }
                     }
+                }
+                if source == doc::Source::Paths
+                    && let Some(t) = &mut self.terdiff
+                    && t.load.finish()
+                {
+                    self.request_commit();
                 }
             }
             AppEvent::Highlight(key, hl) => {
@@ -1581,11 +1677,18 @@ impl App {
     fn request_commit(&mut self) {
         self.detail.loading = true;
         self.detail.request += 1;
+        let terdiff = self.terdiff.as_ref();
         self.detail_tx.send_replace(Some(DetailRequest {
             request: self.detail.request,
             source: self.detail.source,
             context: self.cfg.context_lines,
             store: self.store.clone(),
+            paths: terdiff.map(|t| t.paths.clone()),
+            line_limit: if terdiff.is_some_and(|t| t.full) {
+                usize::MAX
+            } else {
+                DEFAULT_LINE_LIMIT
+            },
         }));
     }
 
@@ -1840,6 +1943,9 @@ impl App {
     /// Read what's in progress in the repository. An edit that stopped a
     /// rebase is over once the rebase is, however it ended.
     fn read_repo_state(&mut self) {
+        if self.terdiff.is_some() {
+            return;
+        }
         self.repo_state = rebase::state_in(&self.repo.git_dir);
         if self.editing.as_ref().is_some_and(|e| e.rebase)
             && !matches!(self.repo_state, RepoState::Rebase { .. })
@@ -1947,6 +2053,10 @@ struct DetailRequest {
     context: u32,
     /// Where to read the commit's folds from.
     store: Option<Store>,
+    /// What terdiff compares, for `Source::Paths`.
+    paths: Option<Arc<terdiff::Paths>>,
+    /// Diffs with more lines than this are too large to show.
+    line_limit: usize,
 }
 
 /// Load commit details as they are requested. The watch channel only keeps
@@ -1987,16 +2097,28 @@ async fn load_detail(repo: &Repo, request: Option<DetailRequest>) -> Option<Load
         source,
         context,
         store,
+        paths,
+        line_limit,
     } = request?;
     let (id, base, renames) = match source {
         doc::Source::Commit(id) | doc::Source::Stash(id) => (id, None, true),
         doc::Source::Compare { from, to } => (to, Some(from), true),
         doc::Source::Split(id) => (id, None, false),
+        doc::Source::Paths => {
+            let paths = paths?;
+            let commit =
+                crate::util::blocking(move || terdiff::load(&paths, context, line_limit)).await;
+            return Some(LoadedCommit {
+                request,
+                source,
+                commit,
+                folded: Ok(None),
+            });
+        }
         doc::Source::None | doc::Source::Workdir => return None,
     };
     let commit =
-        crate::git::commit::load_with(&repo.git, id, base, context, DEFAULT_LINE_LIMIT, renames)
-            .await;
+        crate::git::commit::load_with(&repo.git, id, base, context, line_limit, renames).await;
     let folded = match (&commit, store, source.fold_key()) {
         (Ok(_), Some(store), Some(key)) => {
             crate::util::blocking(move || {

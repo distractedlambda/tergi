@@ -653,7 +653,8 @@ fn files_of(
 /// back their texts for highlighting. A side is `None` when `f` doesn't
 /// have it, because it was added or deleted. When either side looks
 /// binary, `f` is marked binary instead, and when its diff has more than
-/// `line_limit` lines, too large.
+/// `line_limit` lines, too large. terdiff diffs the files it compares
+/// with this too.
 pub fn diff_contents(
     f: &mut FileDiff,
     old: Option<&[u8]>,

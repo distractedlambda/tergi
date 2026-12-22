@@ -27,7 +27,7 @@ use crate::highlight::{DRAW_LEX_BYTES, LineSpans};
 use crate::theme::{SyntaxColors, Theme};
 use crate::ui::markdown;
 use crate::ui::prose::{Name, Prose, prose};
-use crate::ui::text::{self, put, put_line, put_prose, truncate, width};
+use crate::ui::text::{self, put, put_line, put_prose, truncate, truncate_start, width};
 use crate::util::{format_day, short_date};
 
 type Hits = Vec<(Rect, Target)>;
@@ -76,6 +76,10 @@ pub fn draw(app: &mut App, f: &mut Frame) {
         if a.planner.is_some() {
             pane_frame(a, buf, a.areas.planner_frame, t.bg, true);
             draw_planner(a, buf, &mut hits);
+        } else if a.terdiff.is_some() {
+            // terdiff has only the detail pane.
+            pane_frame(a, buf, a.areas.detail_frame, t.bg, true);
+            draw_detail(a, buf, &mut hits);
         } else {
             let lit = focus == Some(Focus::History) && !editing;
             pane_frame(a, buf, a.areas.history_frame, t.bg, lit);
@@ -173,7 +177,7 @@ fn layout(app: &mut App, area: Rect) {
     app.areas.body = body;
     let inner = |r: Rect| r.inner(Margin::new(1, 1));
     let mut x = body.x;
-    let show_sidebar = app.sidebar_shown() && body.width >= 40;
+    let show_sidebar = app.sidebar_shown() && body.width >= 40 && app.terdiff.is_none();
     if show_sidebar {
         // `sidebar_width` doesn't count the border.
         let w = app.sidebar_width.min(body.width / 2) + 2;
@@ -184,8 +188,12 @@ fn layout(app: &mut App, area: Rect) {
     }
     app.areas.sidebar = inner(app.areas.sidebar_frame);
     let rest = body.right().saturating_sub(x);
-    let hw = ((f32::from(rest) * app.history_frac) as u16)
-        .clamp(rest.min(22), rest.saturating_sub(22).max(rest.min(22)));
+    let hw = if app.terdiff.is_some() {
+        0
+    } else {
+        ((f32::from(rest) * app.history_frac) as u16)
+            .clamp(rest.min(22), rest.saturating_sub(22).max(rest.min(22)))
+    };
     app.areas.history_frame = Rect::new(x, body.y, hw, body.height);
     app.areas.planner_frame = Rect::new(x, body.y, rest, body.height);
     let dx = x + hw;
@@ -459,6 +467,9 @@ fn draw_topbar(app: &App, buf: &mut Buffer, r: Rect) {
     let t = &app.theme;
     fill(buf, r, t.bar);
     let base = Style::default().bg(t.bar).fg(t.fg);
+    if let Some(td) = &app.terdiff {
+        return draw_terdiff_topbar(app, &td.paths, buf, r);
+    }
     let name = app
         .repo
         .workdir
@@ -546,6 +557,67 @@ fn draw_topbar(app: &App, buf: &mut Buffer, r: Rect) {
             base.fg(t.accent),
         );
     }
+}
+
+/// terdiff's top bar names the two sides, and says how many files differ
+/// and how many lines were added and removed.
+fn draw_terdiff_topbar(app: &App, paths: &crate::terdiff::Paths, buf: &mut Buffer, r: Rect) {
+    let t = &app.theme;
+    let base = Style::default().bg(t.bar).fg(t.fg);
+    let bold = base.add_modifier(Modifier::BOLD);
+    let end = r.right().saturating_sub(1);
+    let room = |x: u16| end.saturating_sub(x);
+    let (old, new) = (paths.old_name.to_string(), paths.new_name.to_string());
+    // Each name gets at most half the bar, so that both show.
+    let half = r.width.saturating_sub(6) / 2;
+    let mut x = put(
+        buf,
+        r.x + 1,
+        r.y,
+        &truncate_start(&old, half.into()),
+        half,
+        bold,
+    );
+    x = put(buf, x + 1, r.y, "→", room(x + 1), base.fg(t.dim));
+    x = put(
+        buf,
+        x + 1,
+        r.y,
+        &truncate_start(&new, half.into()),
+        room(x + 1),
+        bold,
+    );
+    let Some(c) = &app.detail.commit else { return };
+    if c.files.is_empty() {
+        return;
+    }
+    let (mut adds, mut dels) = (0, 0);
+    for f in &c.files {
+        let (a, d) = f.added_removed();
+        adds += a;
+        dels += d;
+    }
+    let n = c.files.len();
+    if paths.folders() {
+        let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
+        x = put(buf, x + 3, r.y, &files, room(x + 3), base.fg(t.dim));
+    }
+    x = put(
+        buf,
+        x + 2,
+        r.y,
+        &format!("+{adds}"),
+        room(x + 2),
+        base.fg(t.add_fg),
+    );
+    put(
+        buf,
+        x + 1,
+        r.y,
+        &format!("−{dels}"),
+        room(x + 1),
+        base.fg(t.del_fg),
+    );
 }
 
 fn draw_banner(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {

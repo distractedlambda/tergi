@@ -84,9 +84,13 @@ Every tool is a module of the one crate, and they share its modules:
 
 tergi's own code is in `app`, `git`, `watch` and `state`, and its main
 loop is in `app/run.rs`. terdown's is in `terdown` (`terdown.md`).
+terdiff shares more than the rest: it is tergi's `App` without a
+repository, with only the detail pane, so its main loop is tergi's
+too (`app::run::serve`). Its own code, in `terdiff`, reads, diffs and
+watches what it compares (`terdiff.md`).
 
-`terminal::setup` takes what to do with the mouse. tergi and terdown
-take it (`Mouse::Capture`), for their clicks, and terdown selects text
+`terminal::setup` takes what to do with the mouse. Every tool takes it
+(`Mouse::Capture`), for their clicks, and terdown selects text
 itself. `Mouse::Wheel` would leave it to the terminal, so that the
 terminal can select text, with the wheel still scrolling.
 

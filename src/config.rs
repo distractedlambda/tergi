@@ -244,7 +244,7 @@ fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
 
 /// Wait this long after the last change before reading the file, since
 /// editors often save in several steps.
-const QUIET: Duration = Duration::from_millis(100);
+pub(crate) const QUIET: Duration = Duration::from_millis(100);
 
 /// Watch the config file. Each time it changes, the future reads it and
 /// passes the parsed config, or why it couldn't be used, to `report`.

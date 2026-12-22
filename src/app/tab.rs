@@ -67,10 +67,14 @@ impl Finished {
 
 impl App {
     /// The terminal's title, or `None` if the settings say not to set one,
-    /// such as `tergi: project (main) · rebasing 2/5 · 1 conflict`.
+    /// such as `tergi: project (main) · rebasing 2/5 · 1 conflict`, or
+    /// `terdiff: old.rs → new.rs`.
     pub fn title(&self) -> Option<String> {
         if !self.cfg.terminal_title {
             return None;
+        }
+        if let Some(t) = &self.terdiff {
+            return Some(crate::util::one_line(&t.paths.title(), MAX_TITLE));
         }
         let name = self.repo.workdir.file_name().map_or_else(
             || self.repo.workdir.to_string_lossy(),

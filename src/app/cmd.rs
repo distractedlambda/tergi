@@ -856,6 +856,21 @@ impl App {
     /// Actions whose keys work in every pane. They are about the app rather
     /// than the repository.
     pub fn global_actions(&self) -> Vec<ActionDef> {
+        let mut v = self.app_actions();
+        if self.terdiff.is_some() {
+            // terdiff has one pane and no history, and its files can
+            // change behind its back as the repository's can.
+            v.retain(|a| crate::terdiff::allows(&a.cmd));
+            let quit = v.iter().position(|a| a.cmd == Cmd::Quit).unwrap_or(v.len());
+            v.insert(
+                quit,
+                act(Some(Key::ch('r')), "Compare again", Cmd::Refresh).direct(),
+            );
+        }
+        v
+    }
+
+    fn app_actions(&self) -> Vec<ActionDef> {
         vec![
             act(Some(Key::ch('?')), "Keyboard shortcuts", Cmd::Help)
                 .hint()
@@ -960,6 +975,9 @@ impl App {
     /// menu of these, and their keys work in that menu.
     pub fn repo_actions(&self) -> Vec<ActionDef> {
         let mut v = Vec::new();
+        if self.terdiff.is_some() {
+            return v;
+        }
         if self.repo_state != RepoState::Clean {
             v.push(
                 act(Some(Key::ch('C')), "Continue", Cmd::ContinueOp)
@@ -1332,6 +1350,7 @@ impl App {
     /// files and move the edges of hunks.
     pub(super) fn detail_nav_actions(&self, depth: Depth) -> Vec<ActionDef> {
         let (into, out) = match depth {
+            Depth::Files if self.terdiff.is_some() => ("Go into the hunks", ""),
             Depth::Files => ("Go into the hunks", "Back to the history"),
             Depth::Hunks => ("Go into the lines", "Back to the files"),
             Depth::Lines => ("", "Back to the hunks"),
@@ -1340,7 +1359,9 @@ impl App {
         if depth != Depth::Lines {
             nav.push(act(Some(Key::ch('l')), into, Cmd::Descend).hint().direct());
         }
-        nav.push(act(Some(Key::ch('h')), out, Cmd::Ascend).hint().direct());
+        if !out.is_empty() {
+            nav.push(act(Some(Key::ch('h')), out, Cmd::Ascend).hint().direct());
+        }
         nav.extend([
             act(Some(Key::ch(' ')), "Fold or unfold file", Cmd::ToggleFold)
                 .hint()
@@ -1504,6 +1525,28 @@ impl App {
                             .hint()
                             .direct(),
                     );
+                }
+                v.extend(nav);
+                v
+            }
+            // Lines can't be selected, since there's nothing to do with
+            // them.
+            Source::Paths => {
+                let mut v = Vec::new();
+                if let Some((sec, fi)) =
+                    self.detail.rows.get(self.detail.cursor).and_then(Row::file)
+                    && let Some(f) = self.section_files(sec).get(fi)
+                    && f.new_path.is_some()
+                    && self
+                        .terdiff
+                        .as_ref()
+                        .is_some_and(|t| t.paths.new_file(f.path()).is_some())
+                {
+                    v.push(act(
+                        Some(Key::ch('o')),
+                        "Open file in editor",
+                        Cmd::OpenInEditor(f.path().to_owned()),
+                    ));
                 }
                 v.extend(nav);
                 v
@@ -1833,6 +1876,9 @@ impl App {
         if self.split.is_some() {
             v.retain(|a| super::split::allows(&a.cmd));
         }
+        if self.terdiff.is_some() {
+            v.retain(|a| crate::terdiff::allows(&a.cmd));
+        }
         v
     }
 
@@ -1960,6 +2006,11 @@ impl App {
     }
 
     pub fn run_cmd(&mut self, cmd: Cmd) {
+        // Nothing offers these in terdiff, but the tests can still send
+        // them.
+        if self.terdiff.is_some() && !crate::terdiff::allows(&cmd) {
+            return;
+        }
         if self.split.is_some() && !super::split::allows(&cmd) {
             self.set_status(
                 "Finish splitting the commit (b or a), or stop (Esc) first",
@@ -2757,7 +2808,11 @@ impl App {
             Cmd::FoldAll => self.fold_all(),
             Cmd::LoadFull => self.load_full(),
             Cmd::OpenInEditor(p) => {
-                self.suspend = Some(Suspend::Edit(self.repo.workdir.join(fs_path(&p))));
+                let file = match &self.terdiff {
+                    Some(t) => t.paths.new_file(&p),
+                    None => Some(self.repo.workdir.join(fs_path(&p))),
+                };
+                self.suspend = file.map(Suspend::Edit);
             }
             Cmd::TakeSide(p, ours) => {
                 self.spawn_op("Resolve", After::Nothing, move |r, _| async move {
@@ -3654,6 +3709,14 @@ impl App {
                     },
                     move |app, (full, texts)| app.put_full_diff(sec, full, Some(texts)),
                 );
+            }
+            // terdiff loads everything again, and from then on shows
+            // every diff in full, however often the files change.
+            Section::Commit if self.detail.source == Source::Paths => {
+                if let Some(t) = &mut self.terdiff {
+                    t.full = true;
+                    self.request_commit();
+                }
             }
             Section::Commit => {
                 let Some((id, base)) = self

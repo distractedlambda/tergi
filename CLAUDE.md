@@ -75,6 +75,14 @@ changes that documents need. Its loop is much simpler than tergi's:
 the only background work is watching the file and running Rex's
 command line for links (`src/rex.rs`).
 
+terdiff, which compares two files or folders, is tergi's `App` without
+a repository (`design/terdiff.md`). When `App::terdiff` is set, the
+detail pane fills the window and shows `Source::Paths`, which
+`src/terdiff/` reads, diffs and watches, and `terdiff::allows` keeps
+the commands to those that don't need a repository. Code that touches
+the repository, the history or the other panes has to leave terdiff
+alone, as `start`, `refresh` and `layout` do.
+
 The rest of this section is about tergi.
 
 ### Event loop

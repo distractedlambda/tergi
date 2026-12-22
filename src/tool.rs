@@ -22,15 +22,17 @@ pub const TERKIT: &str = "terkit";
 pub enum Tool {
     Tergi,
     Terdown,
+    Terdiff,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::Tergi, Tool::Terdown];
+    pub const ALL: [Tool; 3] = [Tool::Tergi, Tool::Terdown, Tool::Terdiff];
 
     pub fn name(self) -> &'static str {
         match self {
             Tool::Tergi => "tergi",
             Tool::Terdown => "terdown",
+            Tool::Terdiff => "terdiff",
         }
     }
 
@@ -39,6 +41,7 @@ impl Tool {
         match self {
             Tool::Tergi => "Yet another terminal Git client",
             Tool::Terdown => "Read Markdown in the terminal",
+            Tool::Terdiff => "Compare two files or folders in the terminal",
         }
     }
 
@@ -301,6 +304,10 @@ mod tests {
                 launch(Tool::Terdown, "/usr/bin/terdown", false),
                 args(&["-"])
             )
+        );
+        assert_eq!(
+            choose(args(&["terdiff", "a", "b"])),
+            Choice::Tool(launch(Tool::Terdiff, "terdiff", false), args(&["a", "b"]))
         );
         // Under its own name, a tool takes any argument as its own, even
         // the name of another tool.

@@ -159,7 +159,9 @@ parent's message, and `load` adds the third parent's files as
 untracked, with status `?`.
 
 Files are sorted by path. The full text of both sides is kept in
-`FileTexts`, for syntax highlighting.
+`FileTexts`, for syntax highlighting. `diff_contents` diffs each file,
+with the binary check and the line limit, and terdiff diffs the files
+it compares with it too (`terdiff.md`).
 
 ### Comparing two commits
 

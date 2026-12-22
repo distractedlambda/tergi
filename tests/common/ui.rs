@@ -14,9 +14,10 @@ use ratatui::layout::Rect;
 use tergi::app::cmd::{Cmd, Overlay};
 use tergi::app::doc::Row;
 use tergi::app::input::Target;
-use tergi::app::{App, AppEvent, Repo};
+use tergi::app::{App, AppEvent, Repo, Terdiff};
 use tergi::config::Config;
 use tergi::state::Store;
+use tergi::terdiff::Paths;
 use tergi::ui::draw::draw;
 
 use super::Scratch;
@@ -64,6 +65,25 @@ impl Ui {
         };
         let term = Terminal::new(TestBackend::new(140, 36)).expect("terminal");
         Ui { app, term, rt }
+    }
+
+    /// Open the app as terdiff, comparing `old` with `new`, in the folder
+    /// they're in.
+    pub fn terdiff(old: &Path, new: &Path) -> Ui {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let paths = Paths::new(old, new, &[], || panic!("read standard input")).expect("paths");
+        let here = old.parent().unwrap_or(old);
+        let app = {
+            let _in_rt = rt.enter();
+            let mut app = App::new(Repo::folder(here), Config::default(), None);
+            app.terdiff = Some(Terdiff::new(paths));
+            app.start();
+            app
+        };
+        let term = Terminal::new(TestBackend::new(140, 36)).expect("terminal");
+        let mut u = Ui { app, term, rt };
+        u.wait("the comparison", |u| u.app.detail.commit.is_some());
+        u
     }
 
     /// Handle one event, as the main loop does. Anything the app does in

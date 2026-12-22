@@ -440,8 +440,9 @@ impl App {
     pub fn ascend(&mut self) {
         self.detail.anchor = None;
         if self.detail.depth() == Depth::Files {
-            // While a commit is being split, the history takes no input.
-            if self.split.is_none() {
+            // While a commit is being split, the history takes no input,
+            // and terdiff has none.
+            if self.split.is_none() && self.terdiff.is_none() {
                 self.focus = Focus::History;
             }
         } else if let Some(i) = self.detail.parent_row() {

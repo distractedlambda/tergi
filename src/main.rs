@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         Choice::Tool(launch, args) => match launch.tool {
             Tool::Tergi => tergi::app::run::main(&launch, args),
             Tool::Terdown => tergi::terdown::run::main(&launch, args),
+            Tool::Terdiff => tergi::terdiff::run::main(&launch, args),
         },
         Choice::Terkit(args) => tool::terkit_main(args),
     }

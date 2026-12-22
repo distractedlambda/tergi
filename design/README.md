@@ -8,6 +8,8 @@ with the known gaps.
 - [terkit.md](terkit.md): the one executable that every tool is in, and
   how it picks a tool.
 - [terdown.md](terdown.md): terdown, the reader for Markdown documents.
+- [terdiff.md](terdiff.md): terdiff, which shows the differences
+  between two files or folders in tergi's detail pane.
 
 The rest are about tergi.
 

@@ -1,7 +1,8 @@
 # Tergi
 
 Tergi is yet another terminal Git client. It comes with
-[terdown](#terdown), a reader for Markdown documents.
+[terdown](#terdown), a reader for Markdown documents, and
+[terdiff](#terdiff), which compares two files or folders.
 
 > [!WARNING]
 > This project is vibe-coded; essentially all code (and much of the documentation) is AI-written. Testing is limited to my own personal use, and the automated test suite (which was written by Claude).
@@ -684,12 +685,54 @@ text_width = 100  # where documents wrap, 0 for the terminal's width
 
 It never changes the file, and it picks up changes to it as tergi does.
 
+## terdiff
+
+terdiff shows the differences between two files, or between two
+folders, the way tergi's detail pane shows a commit. It's that pane on
+its own, with the same word marks, syntax colors and side-by-side view
+(`t`), and it reads the files again whenever they change, so it can
+show a diff beside the editor that makes it.
+
+```sh
+terdiff old.rs new.rs
+terdiff before/ after/
+terdiff <(git show main:src/lib.rs) src/lib.rs
+```
+
+The keys and the mouse work as in [the detail pane](#the-detail-pane),
+except that there's no history to go back to. `.o` opens the file on
+the new side in your editor, `r` compares again, and `q` quits.
+
+When one side is a folder and the other a file, the file is compared
+with the one of the same name in the folder, as `diff` does.
+`/dev/null` stands for no file, so the other file shows up as added or
+deleted. `-` is standard input. In folders, links to files count as the
+files, and `.git` folders are left out.
+
+`--label` names a side in place of its path, as `diff --label` does:
+the first time for the old side, the second for the new one. The name
+also picks the language to color a file in. That's what `git difftool`
+needs, since it gives one side as a temporary file:
+
+```ini
+[diff]
+    tool = terdiff
+[difftool "terdiff"]
+    cmd = terdiff --label "$MERGED" --label "$MERGED" "$LOCAL" "$REMOTE"
+```
+
+Then `git difftool` shows each changed file in turn, and `git difftool
+-d` shows them all at once. terdiff uses tergi's config file, for the
+theme and the other settings of the detail pane.
+
 ## Limitations
 
 - tergi opens one repository at a time.
 - There is no search, file history or blame yet.
 - Merge conflicts are resolved by picking a side or editing the file.
   There is no three-way merge view.
+- terdiff doesn't look for renamed files in folders, and can't show a
+  patch, such as `git diff` prints, since it needs the whole files.
 
 ## License
 
