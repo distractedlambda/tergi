@@ -25,8 +25,9 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
 3. `git diff --cached` for the staged changes, if the status lists any.
    Before the first commit there is no HEAD to compare with, so it adds
    `--root`.
-4. It reads each untracked and conflicted file itself and diffs it
-   against nothing with imara-diff, so every line shows up as added.
+4. `git add -N` and `git diff` in a scratch index, for the untracked
+   and conflicted files. Every line shows up as added (see "Untracked
+   and conflicted files" below).
 5. `git diff --numstat` for the staged or unstaged files whose contents
    didn't change, if there are any, to find out which are binary (see
    "Limits").
@@ -57,8 +58,8 @@ show those. The parser marks them `too_large` and skips their lines, and
 `Workdir::load` drops them from the unstaged list. The conflicted section
 shows the whole file instead, conflict markers and all.
 
-Parsing the diffs and diffing untracked files can take a while for big
-changes, so that part runs on a blocking thread.
+Parsing the diffs can take a while for big changes, so that part runs
+on a blocking thread.
 
 ### Limits
 
@@ -66,21 +67,17 @@ Some changes are too big to show at once.
 
 - A file diff with more than 20,000 lines (`DEFAULT_LINE_LIMIT`) is
   marked `too_large` and its hunks are dropped.
-- Only the first 200 untracked files (`MAX_UNTRACKED_DIFFS`) are read.
-  The rest are listed without contents.
+- Only the first 200 untracked files (`MAX_UNTRACKED_DIFFS`) are
+  diffed. The rest are listed without contents.
 
 The detail pane shows a notice for such files. Pressing Enter on it runs
 `load_full`, which loads that one file again without the limits. When the
 result comes back, `put_full_diff` finds the file again by its paths,
 because the status may have reloaded in the meantime.
 
-Files of any size are read, as long as they are text. A file counts as
-binary if its first 8000 bytes contain a NUL byte. That is the same test
-git uses. Git hasn't looked at an untracked or conflicted file, so
-`read_worktree` reads its first 8000 bytes, and only reads the rest if
-there's no NUL byte in them. That way a huge binary file isn't read in
-full. For the other files, git's diff already says which are binary,
-and we don't read those at all.
+Git's diffs say which files are binary, by the `diff` attribute, which
+the `binary` attribute unsets, and otherwise by a NUL byte in the first
+8000 bytes. We don't read the texts of those.
 
 Git's diff only says so for contents that changed, though. A file
 renamed or copied without changes, or one whose mode alone changed, gets
@@ -97,13 +94,61 @@ list shows counts and whether texts are read; the notice in place of the
 diff still says "Renamed without changes" or "Mode changed", as it does
 for a text file.
 
-### Modes of new files
+### Untracked and conflicted files
 
-A patch that creates a file has to give its mode, and an untracked file
-has no mode in git yet. `FileModes` works out the mode git would record.
-A symlink is `120000`, and its contents are the path it points to. An
-executable file is `100755`, unless `core.fileMode` is false. We only ask
-git for `core.fileMode` once we find an executable file.
+Untracked files aren't in the index, and the index holds a conflicted
+file's stages, not the file on disk, so neither kind is in `git diff`.
+We still get their diffs from git, never by reading the files
+ourselves. Git compares the working tree after its clean filters and
+conversions: `core.autocrlf`, the `text`, `eol`, `ident` and
+`working-tree-encoding` attributes, and filter drivers such as
+git-lfs. Lines read from disk would have carriage returns, secrets or a
+file's whole contents where git stores LF line endings, `REDACTED` or a
+git-lfs pointer, and staging some of them would put those in the index.
+
+So `diff_new_files` puts the files in a scratch index of their own and
+diffs that:
+
+1. `git add -N --force --pathspec-from-file=- --pathspec-file-nul`, with
+   `GIT_INDEX_FILE` naming a file in a new temporary folder. `-N`
+   records each path and its mode but no contents. `--force` adds a
+   conflicted file that the ignore rules match, which git still tracks.
+   The paths come on stdin, so there can be any number of them.
+2. `git diff` with the unstaged diff's arguments and the same
+   `GIT_INDEX_FILE`. The scratch index holds nothing else, so the diff
+   lists exactly these files, as new ones, with git's binary test and
+   the modes git would record: `120000` for a symlink, whose contents are
+   the path it points to, and `100755` for an executable file, unless
+   `core.fileMode` is false.
+
+The temporary folder is outside the repository, so loading never writes
+to it, and two loads never share an index. `-c core.splitIndex=false`
+keeps git from putting part of the scratch index in the git directory.
+Both commands are reads to `Git`, so they stay out of the command log.
+
+A folder, such as a repository inside the working tree, which the status
+lists with a slash at the end, is left out. So is a path that isn't on
+disk, such as a file that both sides of a merge deleted, because
+`git add` fails as a whole for a path it can't find. If git fails
+anyway, as it would for a file deleted since `git status` ran, the files
+show no contents until the watcher's reload. When only some paths can't
+be added, such as ones outside a sparse checkout, git still writes the
+index, and the diff shows the rest.
+
+Git reads attributes for this from `.gitattributes` files on disk, and
+from the index only where there's no such file on disk. The scratch
+index has none, so a `.gitattributes` that is only in the index, as in
+a sparse checkout, doesn't apply to these files.
+
+Git reads each file and runs its clean filters on it, binary files
+too, which costs more than reading the start of a file to see that it's
+binary. Only the first 200 untracked files are diffed, so that stays
+bounded.
+
+The parser gives each file as added. `untracked_file` and
+`conflicted_file` turn them into the sections' files, and the text of a
+file is its added lines. Untracked files get the line limit, and
+conflicted files don't, because there's no "show anyway" for them.
 
 ## What a selection turns into
 
@@ -429,6 +474,11 @@ puts the cursor back on the same file and hunk by path (see
 - `tests/ops.rs` covers pattern-like paths, modes of untracked
   executables and symlinks, taking a side when one side deleted the
   file, and unstaging before the first commit.
+- `tests/filters.rs` sets up git's clean filters and conversions, a
+  textconv driver, the `diff` attribute and git-lfs. It checks that
+  untracked and conflicted files show what git would add, and that
+  staging lines of an untracked file stores that. The git-lfs test
+  skips itself where git-lfs isn't installed.
 - `tests/conflict_props.rs` gives a few files random versions in a base
   commit and two branches, and merges them. The versions are text,
   binary and executable files, symlinks, folders and missing files, so

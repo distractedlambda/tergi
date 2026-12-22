@@ -10,9 +10,9 @@ use crate::common;
 use std::sync::Arc;
 
 use common::Scratch;
-use tergi::git::diff::{FileDiff, LineKind};
+use tergi::git::diff::{FileDiff, FileStatus, LineKind};
 use tergi::git::ops::{ApplyMode, apply_lines};
-use tergi::git::workdir::Workdir;
+use tergi::git::workdir::{Workdir, load_full_untracked};
 
 async fn load(s: &Scratch) -> Workdir {
     Workdir::load(&s.git, 3, 100_000).await.expect("load")
@@ -68,4 +68,226 @@ async fn diffs_skip_textconv() {
 
     let wd = load(&s).await;
     assert_eq!(changes(&wd.staged[find(&wd.staged, "f.txt")]), ["+d"]);
+}
+
+/// Stage the lines of `f` that `texts` names, or every line if it's empty.
+async fn stage(s: &Scratch, f: &FileDiff, texts: &[&str]) {
+    let all = |_: usize, _: usize| true;
+    let some = select(f, texts);
+    let selected: &(dyn Fn(usize, usize) -> bool + Sync) =
+        if texts.is_empty() { &all } else { &some };
+    apply_lines(&s.git, f, ApplyMode::Stage, selected)
+        .await
+        .expect("stage");
+}
+
+/// A clean filter that takes a secret out of `*.env` files.
+fn scrub(s: &Scratch) {
+    s.sh(&["config", "filter.scrub.clean", "sed s/hunter2/REDACTED/"]);
+    s.write(".gitattributes", "*.env filter=scrub\n");
+}
+
+/// The lines of an untracked file have been through git's clean filter,
+/// so staging some of them stores what `git add` would.
+#[tokio::test]
+async fn untracked_files_go_through_clean_filters() {
+    let s = Scratch::new();
+    scrub(&s);
+    s.commit_all("attrs");
+    s.write("a.env", "user=alice\npassword=hunter2\n");
+    s.write("b.env", "user=alice\npassword=hunter2\n");
+
+    let wd = load(&s).await;
+    let i = find(&wd.untracked, "a.env");
+    let a = Arc::unwrap_or_clone(wd.untracked[i].clone());
+    assert_eq!(changes(&a), ["+user=alice", "+password=REDACTED"]);
+    assert_eq!(
+        wd.untracked_texts[i].new.as_deref(),
+        Some("user=alice\npassword=REDACTED\n")
+    );
+    stage(&s, &a, &[]).await;
+    let b = Arc::unwrap_or_clone(wd.untracked[find(&wd.untracked, "b.env")].clone());
+    stage(&s, &b, &["password=REDACTED"]).await;
+
+    assert_eq!(s.index("a.env"), "user=alice\npassword=REDACTED\n");
+    assert_eq!(s.index("b.env"), "password=REDACTED\n");
+    // The file on disk still has the secret, which the filter takes out
+    // again, so the rest of b.env is all that's left to stage.
+    assert_eq!(s.read("a.env"), "user=alice\npassword=hunter2\n");
+    assert_eq!(s.sh(&["status", "--porcelain"]), "A  a.env\nAM b.env\n");
+    assert_eq!(s.sh(&["diff", "--numstat"]), "1\t0\tb.env\n");
+}
+
+/// `core.autocrlf` and the `eol` attribute take carriage returns out of
+/// a file's lines as git adds it.
+#[tokio::test]
+async fn untracked_crlf_files() {
+    for (key, value) in [("core.autocrlf", "input"), ("core.autocrlf", "true")] {
+        let s = Scratch::new();
+        s.sh(&["config", key, value]);
+        s.write("a.txt", "one\r\ntwo\r\n");
+        let wd = load(&s).await;
+        assert_eq!(changes(&wd.untracked[0]), ["+one", "+two"], "{key}={value}");
+        stage(&s, &wd.untracked[0], &[]).await;
+        assert_eq!(s.index("a.txt"), "one\ntwo\n", "{key}={value}");
+        assert_eq!(s.sh(&["status", "--porcelain"]), "A  a.txt\n");
+    }
+
+    // With the attribute, git converts the file whatever is in the index,
+    // so lines with carriage returns would show up again as unstaged.
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.txt text eol=lf\n");
+    s.commit_all("attrs");
+    s.write("a.txt", "one\r\ntwo\r\n");
+    let wd = load(&s).await;
+    stage(&s, &wd.untracked[find(&wd.untracked, "a.txt")], &["two"]).await;
+    assert_eq!(s.index("a.txt"), "two\n");
+    let wd = load(&s).await;
+    assert_eq!(changes(&wd.unstaged[find(&wd.unstaged, "a.txt")]), ["+one"]);
+}
+
+/// Git decides which untracked files are binary, by the `diff`
+/// attribute and otherwise by a NUL byte.
+#[tokio::test]
+async fn untracked_files_that_the_diff_attribute_marks() {
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.lock -diff\n*.nul diff\n");
+    s.commit_all("attrs");
+    s.write("a.lock", "text\n");
+    s.write("b.nul", "a\0b\n");
+    s.write("c.bin", "a\0b\n");
+    let wd = load(&s).await;
+    let binary = |path| wd.untracked[find(&wd.untracked, path)].binary;
+    assert!(binary("a.lock"));
+    assert!(!binary("b.nul"));
+    assert!(binary("c.bin"));
+    assert_eq!(wd.untracked_texts[find(&wd.untracked, "a.lock")].new, None);
+    assert_eq!(
+        wd.untracked_texts[find(&wd.untracked, "b.nul")]
+            .new
+            .as_deref(),
+        Some("a\0b\n")
+    );
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// A file in another encoding has NUL bytes on disk, but git turns it
+/// into UTF-8 text as it adds it.
+#[tokio::test]
+async fn untracked_file_in_another_encoding() {
+    let s = Scratch::new();
+    s.write(
+        ".gitattributes",
+        "*.txt text working-tree-encoding=UTF-16LE\n",
+    );
+    s.commit_all("attrs");
+    std::fs::write(s.file("a.txt"), utf16("one\ntwo\n")).expect("write");
+    let wd = load(&s).await;
+    let i = find(&wd.untracked, "a.txt");
+    assert!(!wd.untracked[i].binary);
+    assert_eq!(wd.untracked_texts[i].new.as_deref(), Some("one\ntwo\n"));
+    stage(&s, &wd.untracked[i], &["two"]).await;
+    assert_eq!(s.index("a.txt"), "two\n");
+}
+
+/// "Show anyway" diffs the file through git too.
+#[tokio::test]
+async fn a_large_untracked_file_in_full() {
+    let s = Scratch::new();
+    s.sh(&["config", "core.autocrlf", "input"]);
+    s.write("a.txt", "1\r\n2\r\n3\r\n");
+    let wd = Workdir::load(&s.git, 3, 2).await.expect("load");
+    assert!(wd.untracked[0].too_large);
+    assert!(wd.untracked[0].hunks.is_empty());
+    let (f, texts) = load_full_untracked(&s.git, "a.txt".into(), 3).await;
+    assert!(!f.too_large);
+    assert_eq!(f.status, FileStatus::Untracked);
+    assert_eq!(changes(&f), ["+1", "+2", "+3"]);
+    assert_eq!(texts.new.as_deref(), Some("1\n2\n3\n"));
+}
+
+/// A repository inside the working tree shows up as an untracked folder,
+/// which has no contents. The files around it still do.
+#[tokio::test]
+async fn untracked_files_next_to_a_repository() {
+    let s = Scratch::new();
+    s.write("inner/x", "x\n");
+    s.write("z.txt", "z\n");
+    let inner = Scratch::new();
+    std::fs::rename(inner.dir.path().join(".git"), s.file("inner/.git")).expect("move");
+    let wd = load(&s).await;
+    let paths: Vec<String> = wd.untracked.iter().map(|f| f.path().to_string()).collect();
+    assert_eq!(paths, ["inner/", "z.txt"]);
+    assert!(wd.untracked[0].hunks.is_empty());
+    assert_eq!(changes(&wd.untracked[1]), ["+z"]);
+}
+
+/// Conflicted files show their text as git would add it. A file that
+/// both sides of a merge renamed is deleted in the working tree, and it
+/// shows no contents.
+#[tokio::test]
+async fn conflicted_files_go_through_clean_filters() {
+    let s = Scratch::new();
+    scrub(&s);
+    s.write("f.env", "a\n");
+    s.write("g.txt", "g\n");
+    s.commit_all("init");
+    s.sh(&["checkout", "-q", "-b", "other"]);
+    s.write("f.env", "theirs\n");
+    s.sh(&["mv", "g.txt", "theirs.txt"]);
+    s.commit_all("theirs");
+    s.sh(&["checkout", "-q", "-"]);
+    s.write("f.env", "ours\n");
+    s.sh(&["mv", "g.txt", "ours.txt"]);
+    s.commit_all("ours");
+    let _ = s.git.run(&["merge", "-q", "--no-edit", "other"]).await;
+    // While resolving the conflict, the user types in the secret.
+    s.write("f.env", &(s.read("f.env") + "password=hunter2\n"));
+
+    let wd = load(&s).await;
+    let paths: Vec<String> = wd.conflicted.iter().map(|f| f.path().to_string()).collect();
+    assert_eq!(paths, ["f.env", "g.txt", "ours.txt", "theirs.txt"]);
+    let f = &wd.conflicted[0];
+    assert_eq!(f.status, FileStatus::Conflicted);
+    assert!(changes(f).contains(&"+password=REDACTED".to_string()));
+    let text = wd.conflicted_texts[0].new.as_deref().expect("text");
+    assert!(text.contains("<<<<<<<") && text.ends_with("password=REDACTED\n"));
+    assert!(wd.conflicted[1].hunks.is_empty());
+    assert_eq!(wd.conflicted_texts[1].new, None);
+    assert_eq!(changes(&wd.conflicted[2]), ["+g"]);
+    assert_eq!(changes(&wd.conflicted[3]), ["+g"]);
+}
+
+/// git-lfs stores a pointer in place of the file, and staging part of an
+/// untracked file stores the pointer too. This needs `git lfs`, so it
+/// skips itself without it.
+#[tokio::test]
+async fn untracked_files_in_git_lfs() {
+    let s = Scratch::new();
+    let lfs = std::process::Command::new("git")
+        .current_dir(s.path())
+        .args(["lfs", "install", "--local"])
+        .output();
+    if !lfs.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: git-lfs isn't installed");
+        return;
+    }
+    s.write(
+        ".gitattributes",
+        "*.csv filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    s.commit_all("attrs");
+    s.write("a.csv", "id,name\n1,alice\n");
+    s.write("b.csv", "id,name\n1,alice\n");
+    s.sh(&["add", "a.csv"]);
+    let wd = load(&s).await;
+    let b = &wd.untracked[find(&wd.untracked, "b.csv")];
+    assert!(changes(b)[0].starts_with("+version https://git-lfs"));
+    stage(&s, b, &[]).await;
+    assert_eq!(s.index("b.csv"), s.index("a.csv"));
+    s.sh(&["commit", "-q", "-m", "both"]);
+    assert_eq!(s.sh(&["lfs", "ls-files", "--name-only"]), "a.csv\nb.csv\n");
 }

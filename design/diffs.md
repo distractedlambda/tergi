@@ -768,8 +768,10 @@ diff has them from `git cat-file`. For an unstaged file, the old side is
 in the index and the new side is on disk. For a symlink, the text on
 disk is the path it points to, which is what git stores. For a staged
 file, the old side is in HEAD and the new side is in the index. An
-untracked or conflicted file has only a new side, which is on disk.
-`Workdir::load` reads the index and HEAD versions with `read_blobs`,
+untracked or conflicted file has only a new side, which is the added
+lines of its diff. Git diffs those files as new ones, through its clean
+filters (see "Untracked and conflicted files" in `staging.md`), so
+that diff has every line. `Workdir::load` reads the index and HEAD versions with `read_blobs`,
 which runs `git cat-file --batch`. It skips files that git's diff calls
 binary. It asks for blobs by the ids in the diff's `index` lines, which
 `--full-index` makes complete. Asking by path wouldn't work for every
@@ -786,15 +788,15 @@ lines are plain:
 - A file on disk that can't be read gives no new side. It may have been
   deleted after `git status` ran, or it can't be opened. Something that
   isn't a regular file or a symlink, such as a FIFO, isn't read either.
-  An untracked or conflicted file that can't be read shows no lines at
-  all, because its lines come from the text.
+  An untracked or conflicted file that git couldn't diff shows no lines
+  at all.
 - A file on disk that has become binary since git diffed it gives no
   new side.
 - The id of a submodule names a commit in the submodule, which git
   usually reports as missing. Its lines are git's `Subproject commit`
   lines, and they rarely have a language anyway.
-- Untracked files after the first 200 aren't read. They have no lines
-  until the user asks for them with Enter, and that reads the text.
+- Untracked files after the first 200 aren't diffed. They have no
+  lines until the user asks for them with Enter, and that diffs them.
 
 The text we have needn't be what git diffed. An unstaged file can
 change on disk between `git diff` and reading it. The watcher then

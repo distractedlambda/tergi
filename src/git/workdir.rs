@@ -1,7 +1,7 @@
 //! Loading the working directory state: status plus the unstaged, staged
 //! and untracked diffs shown in the staging view.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::Arc;
 
@@ -9,8 +9,9 @@ use anyhow::Result;
 use bstr::{BStr, BString, ByteSlice as _};
 
 use super::cli::{Git, RunOpts};
-use super::commit::{BINARY_TEST_LEN, FileTexts, diff_texts, is_binary};
-use super::diff::{FileDiff, FileStatus, parse_unified};
+use super::commit::{FileTexts, is_binary};
+use super::context::Side;
+use super::diff::{FileDiff, FileStatus, LineKind, parse_unified};
 use super::status::{Entry, Status};
 use crate::git::ObjectId;
 use crate::util::fs_path;
@@ -54,7 +55,7 @@ const DIFF: &[&str] = &[
 /// file's text, which can't apply to the empty entry.
 const UNSTAGED: &str = "--no-renames";
 
-/// Only this many untracked files get their contents read and shown.
+/// Only this many untracked files get diffed and shown.
 const MAX_UNTRACKED_DIFFS: usize = 200;
 
 impl Workdir {
@@ -85,60 +86,48 @@ impl Workdir {
             None
         };
 
-        let mut conflicted_files = Vec::new();
-        for e in status.conflicted() {
-            let data = read_worktree(&git.workdir().join(fs_path(e.path()))).await;
-            conflicted_files.push((e.path().to_owned(), data));
-        }
+        // Untracked and conflicted files aren't in the index, so git diffs
+        // them as new files, in a scratch index of their own.
+        let new_paths: Vec<&BStr> = status
+            .untracked()
+            .take(MAX_UNTRACKED_DIFFS)
+            .chain(status.conflicted())
+            .map(Entry::path)
+            .collect();
+        let new_diff = diff_new_files(git, &new_paths, context).await;
 
-        let mut untracked_files = Vec::new();
-        let mut modes = FileModes::new(git);
-        for (i, e) in status.untracked().enumerate() {
-            untracked_files.push(if i < MAX_UNTRACKED_DIFFS {
-                read_untracked(&mut modes, e.path()).await
-            } else {
-                let mut f = FileDiff::new(FileStatus::Untracked, None, Some(e.path().to_owned()));
-                f.too_large = true;
-                Untracked { f, data: None }
-            });
-        }
-
-        // Parsing and diffing can take a while for big changes, so do it
-        // off the async threads.
+        // Parsing can take a while for big changes, so do it off the async
+        // threads.
         let mut wd = crate::util::blocking(move || {
             let mut unstaged =
                 unstaged_diff.map_or_else(Vec::new, |d| parse_unified(&d, line_limit));
             let staged = staged_diff.map_or_else(Vec::new, |d| parse_unified(&d, line_limit));
+            let mut new_files = new_files_by_path(&new_diff);
 
-            let mut conflicted = Vec::new();
-            let mut conflicted_texts = Vec::new();
-            for (path, data) in conflicted_files {
-                let mut f = FileDiff::new(
-                    FileStatus::Conflicted,
-                    Some(path.clone()),
-                    Some(path.clone()),
-                );
-                // `git diff` lists conflicted files as "unmerged" with a
-                // combined diff. We show them separately, so drop them from
-                // `unstaged`.
-                unstaged.retain(|u| u.path() != path.as_bstr());
-                let mut texts = FileTexts::default();
-                match data {
-                    Some(Contents::Binary) => f.binary = true,
-                    Some(Contents::Text(text)) => {
-                        f.hunks = diff_texts(b"", &text, context);
-                        f.old_path = Some(path);
-                        texts.new = Some(String::from_utf8_lossy(&text).into());
+            let (conflicted, conflicted_texts): (Vec<_>, Vec<_>) = status
+                .conflicted()
+                .map(|e| {
+                    // `git diff` lists conflicted files as "unmerged" with a
+                    // combined diff. We show them separately, so drop them
+                    // from `unstaged`.
+                    unstaged.retain(|u| u.path() != e.path());
+                    conflicted_file(e.path(), new_files.remove(e.path()))
+                })
+                .unzip();
+
+            let (untracked, untracked_texts): (Vec<_>, Vec<_>) = status
+                .untracked()
+                .enumerate()
+                .map(|(i, e)| {
+                    if i < MAX_UNTRACKED_DIFFS {
+                        untracked_file(e.path(), new_files.remove(e.path()), line_limit)
+                    } else {
+                        let path = Some(e.path().to_owned());
+                        let mut f = FileDiff::new(FileStatus::Untracked, None, path);
+                        f.too_large = true;
+                        (f, FileTexts::default())
                     }
-                    None => {}
-                }
-                conflicted.push(f);
-                conflicted_texts.push(texts);
-            }
-
-            let (untracked, untracked_texts): (Vec<_>, _) = untracked_files
-                .into_iter()
-                .map(|u| diff_untracked(u, context, line_limit))
+                })
                 .unzip();
 
             let arcs = |files: Vec<FileDiff>| files.into_iter().map(Arc::new).collect();
@@ -262,50 +251,26 @@ fn binary_paths(numstat: &[u8]) -> HashSet<BString> {
     binary
 }
 
-/// What a file in the working tree holds, as far as we read it.
-enum Contents {
-    Text(Vec<u8>),
-    /// A binary file, of which we only read the start.
-    Binary,
-}
-
-/// Read a file in the working tree the way git would store it. For a
-/// symlink, that is the path it points to, not the file there. Anything
-/// that is neither, such as a directory or a FIFO, and a file we can't
-/// read, give `None`. Opening a FIFO would wait for a writer.
-///
-/// A binary file can be huge, so we only read as much of it as
-/// `is_binary` looks at. Text files are read whatever their size.
-async fn read_worktree(path: &std::path::Path) -> Option<Contents> {
+/// The text of a file in the working tree, unless it's binary.
+async fn read_text(path: &std::path::Path) -> Option<Arc<str>> {
     use tokio::io::AsyncReadExt as _;
     let meta = tokio::fs::symlink_metadata(path).await.ok()?;
     if meta.is_symlink() {
         let target = tokio::fs::read_link(path).await.ok()?;
-        return Some(Contents::Text(target.into_os_string().into_encoded_bytes()));
+        let target = target.into_os_string().into_encoded_bytes();
+        return Some(String::from_utf8_lossy(&target).into());
     }
     if !meta.is_file() {
         return None;
     }
-    let mut file = tokio::fs::File::open(path).await.ok()?;
     let mut data = Vec::new();
-    (&mut file)
-        .take(BINARY_TEST_LEN as u64)
+    tokio::fs::File::open(path)
+        .await
+        .ok()?
         .read_to_end(&mut data)
         .await
         .ok()?;
-    if is_binary(&data) {
-        return Some(Contents::Binary);
-    }
-    file.read_to_end(&mut data).await.ok()?;
-    Some(Contents::Text(data))
-}
-
-/// The text of a file in the working tree, unless it's binary.
-async fn read_text(path: &std::path::Path) -> Option<Arc<str>> {
-    match read_worktree(path).await? {
-        Contents::Text(data) => Some(String::from_utf8_lossy(&data).into()),
-        Contents::Binary => None,
-    }
+    (!is_binary(&data)).then(|| String::from_utf8_lossy(&data).into())
 }
 
 /// Read the text of each blob. Ids that aren't there or aren't blobs, and
@@ -364,91 +329,155 @@ async fn read_blobs(git: &Git, ids: &[Option<ObjectId>]) -> Vec<Option<Arc<str>>
     texts
 }
 
-/// Works out the mode git would record for a new file.
-struct FileModes<'a> {
-    git: &'a Git,
-    /// Whether git looks at the executable bit, from `core.fileMode`. We
-    /// only ask once we find an executable file.
-    trust_executable: Option<bool>,
-}
-
-impl<'a> FileModes<'a> {
-    fn new(git: &'a Git) -> Self {
-        FileModes {
-            git,
-            trust_executable: None,
+/// Diff files that aren't in the index, untracked and conflicted ones, as
+/// new files, the way git would stage them. `git add -N` puts them in a
+/// scratch index with their modes but no contents, and `git diff` then
+/// compares those entries with the working tree. So git runs its clean
+/// filters and conversions on the files, decides which are binary, and
+/// gives each its mode, as it would for `git add`. The scratch index holds
+/// nothing else, so the diff lists only these files. `new_files_by_path`
+/// parses it.
+///
+/// Folders, such as a repository inside the working tree, are left out,
+/// and so are files that are gone, such as one that both sides of a merge
+/// deleted. If git fails, the result is empty, and the files show no
+/// contents until the next reload.
+async fn diff_new_files(git: &Git, paths: &[&BStr], context: u32) -> Vec<u8> {
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut list = Vec::new();
+    for p in paths {
+        if p.ends_with(b"/") {
+            continue;
         }
-    }
-
-    async fn regular(&mut self, meta: &std::fs::Metadata) -> &'static str {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o100 == 0 {
-            return "100644";
+        // `git add` fails as a whole if a path is gone, as it would be if
+        // the file was deleted after `git status` ran.
+        match tokio::fs::symlink_metadata(git.workdir().join(fs_path(p))).await {
+            Ok(meta) if !meta.is_dir() => {}
+            _ => continue,
         }
-        let trust = match self.trust_executable {
-            Some(t) => t,
-            None => {
-                let t = self
-                    .git
-                    .read_text(&["config", "--type=bool", "core.fileMode"])
-                    .await
-                    .map_or(true, |v| v.trim() != "false");
-                self.trust_executable = Some(t);
-                t
-            }
-        };
-        if trust { "100755" } else { "100644" }
+        list.extend(super::ops::pathspec(p).into_vec());
+        list.push(0);
     }
-}
-
-/// An untracked file with its mode filled in, and its contents if we
-/// could read them.
-struct Untracked {
-    f: FileDiff,
-    data: Option<Contents>,
-}
-
-async fn read_untracked(modes: &mut FileModes<'_>, rel: &BStr) -> Untracked {
-    let mut f = FileDiff::new(FileStatus::Untracked, None, Some(rel.to_owned()));
-    let path = modes.git.workdir().join(fs_path(rel));
-    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
-        return Untracked { f, data: None };
+    if list.is_empty() {
+        return Vec::new();
+    }
+    // The scratch index goes outside the repository, so that loading never
+    // writes to it, and two loads never share one.
+    let Ok(dir) = tempfile::Builder::new().prefix("tergi-index-").tempdir() else {
+        return Vec::new();
     };
-    if meta.is_symlink() {
-        // Git stores a symlink as a file that holds the path it points at.
-        f.new_mode = Some("120000".into());
-    } else if meta.is_file() {
-        f.new_mode = Some(modes.regular(&meta).await.into());
-    }
-    let data = read_worktree(&path).await;
-    Untracked { f, data }
+    let env = vec![("GIT_INDEX_FILE", dir.path().join("index").into_os_string())];
+    let add = RunOpts {
+        env: env.clone(),
+        stdin: Some(list),
+        ..Default::default()
+    };
+    // A split index would keep part of the scratch index in the git
+    // directory. `--force` adds conflicted files that the ignore rules
+    // match, which git still tracks. Git writes the index when only some
+    // paths can't be added, such as ones outside a sparse checkout, so we
+    // diff whatever it holds.
+    let _ = git
+        .read_opts(
+            &[
+                "-c",
+                "core.splitIndex=false",
+                "add",
+                "--intent-to-add",
+                "--force",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            &add,
+        )
+        .await;
+    let u = format!("-U{context}");
+    let mut args = [DIFF, &[UNSTAGED]].concat();
+    args.extend(["--full-index", &u]);
+    let diff = RunOpts {
+        env,
+        ..Default::default()
+    };
+    git.read_opts(&args, &diff)
+        .await
+        .map(|out| out.stdout)
+        .unwrap_or_default()
 }
 
-/// The diff for an untracked file, which adds every line, and its text.
-/// Files with more than `line_limit` lines are marked `too_large` instead.
-fn diff_untracked(u: Untracked, context: u32, line_limit: usize) -> (FileDiff, FileTexts) {
-    let Untracked { mut f, data } = u;
+/// The files in the output of `diff_new_files`, by path.
+fn new_files_by_path(diff: &[u8]) -> HashMap<BString, FileDiff> {
+    parse_unified(diff, usize::MAX)
+        .into_iter()
+        .map(|f| (f.path().to_owned(), f))
+        .collect()
+}
+
+/// An untracked file and its text, from its diff as a new file. Files
+/// with more than `line_limit` lines are marked `too_large` instead.
+/// Without a diff, the file shows no contents.
+fn untracked_file(path: &BStr, diff: Option<FileDiff>, line_limit: usize) -> (FileDiff, FileTexts) {
+    let Some(mut f) = diff else {
+        let f = FileDiff::new(FileStatus::Untracked, None, Some(path.to_owned()));
+        return (f, FileTexts::default());
+    };
+    f.status = FileStatus::Untracked;
+    if f.line_count() > line_limit {
+        f.too_large = true;
+        f.hunks.clear();
+    }
+    let new = side_text(&f, Side::New);
+    (f, FileTexts { old: None, new })
+}
+
+/// A conflicted file and its text, from its diff as a new file, which
+/// shows the whole file as added, conflict markers and all. Without a
+/// diff, the file shows no contents.
+fn conflicted_file(path: &BStr, diff: Option<FileDiff>) -> (FileDiff, FileTexts) {
+    let path = Some(path.to_owned());
+    let mut f = FileDiff::new(FileStatus::Conflicted, path.clone(), path);
     let mut texts = FileTexts::default();
-    match data {
-        Some(Contents::Binary) => f.binary = true,
-        Some(Contents::Text(data)) => {
-            f.hunks = diff_texts(b"", &data, context);
-            if f.line_count() > line_limit {
-                f.too_large = true;
-                f.hunks.clear();
-            }
-            texts.new = Some(String::from_utf8_lossy(&data).into());
-        }
-        None => {}
+    if let Some(d) = diff {
+        texts.new = side_text(&d, Side::New);
+        f.hunks = d.hunks;
+        f.binary = d.binary;
     }
     (f, texts)
+}
+
+/// One side of a file, put together from the lines of its diff. That's
+/// the whole side only when the diff has every line of the file, as the
+/// diff of a new file does. A binary file has no text, and neither does
+/// the old side of a new file or the new side of a deleted one.
+fn side_text(f: &FileDiff, side: Side) -> Option<Arc<str>> {
+    let (gone, other) = match side {
+        Side::Old => (f.is_new(), LineKind::Add),
+        Side::New => (f.is_deleted(), LineKind::Del),
+    };
+    if f.binary || f.too_large || gone {
+        return None;
+    }
+    let mut text = Vec::new();
+    for line in f.hunks.iter().flat_map(|h| &h.lines) {
+        if line.kind != other {
+            text.extend_from_slice(line.bytes());
+            if !line.no_eol {
+                text.push(b'\n');
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&text).into())
 }
 
 /// Load an untracked file's diff without the line limit, for "show
 /// anyway".
 pub async fn load_full_untracked(git: &Git, path: &BStr, context: u32) -> (FileDiff, FileTexts) {
-    let u = read_untracked(&mut FileModes::new(git), path).await;
-    crate::util::blocking(move || diff_untracked(u, context, usize::MAX)).await
+    let diff = diff_new_files(git, &[path], context).await;
+    let path = path.to_owned();
+    crate::util::blocking(move || {
+        let f = new_files_by_path(&diff).remove(path.as_bstr());
+        untracked_file(path.as_bstr(), f, usize::MAX)
+    })
+    .await
 }
 
 /// Load the diff of `file` again without the line limit, for "show anyway".

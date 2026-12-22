@@ -34,6 +34,8 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 shlex = "2"
 signal-hook = "0.4"
+# For the scratch index that untracked files are diffed in (`git::workdir`).
+tempfile = "3"
 toml = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "net", "io-util", "time", "sync", "fs", "signal"] }
 unicode-segmentation = "1"
@@ -50,7 +52,6 @@ proptest = "1"
 # For running tergi on a pseudo-terminal in tests/resume.rs.
 rustix = { version = "1", features = ["process", "pty", "termios"] }
 saphyr-parser = "0.3"
-tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

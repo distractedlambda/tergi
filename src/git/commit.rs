@@ -701,14 +701,14 @@ fn blob_data<'a>(side: &Side, blobs: &'a HashMap<ObjectId, Vec<u8>>) -> Cow<'a, 
 
 /// How many bytes at the start of a file `is_binary` looks at, as git
 /// does.
-pub const BINARY_TEST_LEN: usize = 8000;
+const BINARY_TEST_LEN: usize = 8000;
 
 pub fn is_binary(data: &[u8]) -> bool {
     data[..data.len().min(BINARY_TEST_LEN)].contains(&0)
 }
 
-/// Compute unified-diff hunks between two texts. They are bytes because an
-/// untracked file needn't be UTF-8, and staging its lines needs the bytes.
+/// Compute unified-diff hunks between two texts. They are bytes because a
+/// file needn't be UTF-8, and reverting its lines needs the bytes.
 pub fn diff_texts(old: &[u8], new: &[u8], context: u32) -> Vec<Hunk> {
     let old_lines: Vec<&[u8]> = old.split_inclusive(|&b| b == b'\n').collect();
     let new_lines: Vec<&[u8]> = new.split_inclusive(|&b| b == b'\n').collect();

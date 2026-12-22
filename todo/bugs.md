@@ -22,9 +22,8 @@ diff and allows the extra carriage return, so the colors are right.
 Other filters break more:
 
 - With `working-tree-encoding = UTF-16LE`, the file on disk has NUL
-  bytes, so `read_worktree` calls it binary and the new side has no
-  text. Added lines get no colors. An untracked file like that shows up
-  as binary, though `git add` would store text.
+  bytes, so `read_text` calls it binary and the new side has no text.
+  Added lines get no colors.
 - A clean filter that adds or drops lines puts every line after that
   at the wrong number in the text. With git-lfs, the index holds a
   pointer, so no line matches. Added lines get no colors, and no edge
@@ -40,50 +39,18 @@ with LF line endings, then write it back with CRLF line endings and
 lines 5 and 15 changed. Put the cursor on the first hunk's header and
 press `K`.
 
-## Staging part of an untracked file skips git's clean filters
-
-`read_worktree` in `src/git/workdir.rs` reads untracked files raw, and
-`diff_untracked` makes their diff, which adds every line, from those
-bytes. Staging the whole file runs `git add`, which applies
-`core.autocrlf`, the `text` and `eol` attributes, `ident` and filter
-drivers such as git-lfs. Staging a hunk or some lines of it goes
-through `ops::apply_lines` instead. That feeds `git apply --cached` a
-patch made of the raw lines, and git stores them as they are. So the
-index gets contents that `git add` would never store:
-
-- With `core.autocrlf` set to `input` or `true`, the lines keep their
-  carriage returns. Git leaves alone the carriage returns of a file
-  that has them in the index, so `git status` shows nothing wrong, and
-  the next commit has CRLF line endings. With `text eol=lf`, the file
-  shows up again in the unstaged changes, with every line changed.
-- With git-lfs, the index gets the file's contents instead of a
-  pointer. Once committed, the file is in git's own history, and
-  `git lfs ls-files` doesn't list it.
-- A clean filter that takes secrets out of a file doesn't run, so the
-  secret is staged. The unstaged changes then show the filter taking it
-  out.
-
-Binary files are safe, because they can only be staged whole.
-
-To see it, run `git config filter.scrub.clean 'sed s/hunter2/REDACTED/'`,
-commit `*.env filter=scrub` in `.gitattributes`, and write an untracked
-`a.env` with a line `password=hunter2`. Press Space on the hunk header
-of `a.env`. `git show :a.env` has `hunter2`. Pressing Space on the
-file's own row stores `REDACTED`.
-
-## Commit diffs and untracked files ignore the `diff` attribute
+## Commit diffs ignore the `diff` attribute
 
 A file that `.gitattributes` marks `binary` or `-diff`, such as a lock
-file, shows up as binary in the staged and unstaged lists, because
-those come from `git diff`. A commit's diff and an untracked file show
-its lines anyway. `files_of` in `src/git/commit.rs` and `read_worktree`
-in `src/git/workdir.rs` decide by a NUL byte alone, and never look at
-attributes. So the same file is a "Binary file" while it's staged,
-but shows every line once it's committed, where `git show` says
-`Binary files ... differ`. The other way round, a file with a NUL byte
-that the `diff` attribute marks as text has lines in `git diff`, and
-in tergi's staged and unstaged lists, but is binary in a commit's
-diff.
+file, shows up as binary in the staged, unstaged and untracked lists,
+because those come from `git diff`. A commit's diff shows its lines
+anyway. `files_of` in `src/git/commit.rs` decides by a NUL byte alone,
+and never looks at attributes. So the same file is a "Binary file"
+while it's staged, but shows every line once it's committed, where
+`git show` says `Binary files ... differ`. The other way round, a file
+with a NUL byte that the `diff` attribute marks as text has lines in
+`git diff`, and in tergi's working directory lists, but is binary in a
+commit's diff.
 
 To see it, commit `*.lock -diff` in `.gitattributes`, commit a change
 to `a.lock`, and look at that commit. Its lines show, while the same

@@ -557,8 +557,8 @@ async fn texts_for_conflicted_files() {
     assert!(s.read("f.rs").contains("<<<<<<<"));
 }
 
-/// Text files are read whatever their size. A binary file is only read
-/// as far as it takes to see that it's binary.
+/// Text files have their texts whatever their size, and binary files
+/// have none.
 #[tokio::test]
 async fn texts_of_large_files() {
     let s = Scratch::new();
