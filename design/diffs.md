@@ -6,7 +6,7 @@ untracked and conflicted files. This document explains where the diffs
 come from, how the pane turns them into rows, and how word marks and
 syntax colors are added.
 
-The diff model and the parser for `git diff` output are in
+The diff model and the parser for git's diffs are in
 `src/git/diff.rs`. Commit diffs are in `src/git/commit.rs`, word marks in
 `src/git/words.rs`, and syntax highlighting in `src/highlight/`. The
 rows are built in `src/app/doc.rs` and drawn by `draw_doc` in
@@ -120,7 +120,7 @@ the error.
 We use `git diff-tree` rather than `git diff`, because only it can keep
 running and answer one request after another. It reads
 `diff.renameLimit` from the config, but not `diff.renames`. So
-`start_diff_tree` reads that setting with `git config` and passes
+`start_diff_tree` reads that setting with `diff::Settings` and passes
 `-M`, `-C` or `--no-renames`, the way `git diff` would use it. Renames
 and copies then come out as `git show` shows them. Splitting a commit
 needs each file to have one path, so `commit::load_plain`, which loads
@@ -221,8 +221,9 @@ during the grace period and shows "Loading…" after it.
 
 ## Working directory diffs come from git
 
-The staged and unstaged diffs come from `git diff`, and `parse_unified`
-reads its output. The parser works on bytes, because git prints file
+The staged and unstaged diffs come from `git diff-index --cached` and
+`git diff-files` (see "Loading the working directory" in `staging.md`),
+and `parse_unified` reads their output. The parser works on bytes, because git prints file
 contents and file names as they are. A `FileDiff` keeps its paths as
 bytes too (see `running-git.md`).
 

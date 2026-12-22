@@ -3,7 +3,7 @@ use crate::common;
 use std::sync::Arc;
 
 use common::Scratch;
-use tergi::git::diff::{FileDiff, FileStatus, LineKind};
+use tergi::git::diff::{FileDiff, FileStatus, LineKind, parse_unified};
 use tergi::git::ops::{ApplyMode, apply_lines};
 use tergi::git::workdir::{Workdir, load_full_diff};
 
@@ -842,4 +842,51 @@ async fn binary_files_without_changes() {
     }
     assert_eq!(wd.unstaged_texts[0].old, None);
     assert_eq!(wd.unstaged_texts[0].new, None);
+}
+
+/// The staged and unstaged diffs come from git's plumbing, which doesn't
+/// read the settings that decide which lines a diff pairs up. tergi
+/// passes them on, so its hunks are the ones `git diff` shows. Myers,
+/// patience and histogram each split the first change differently, and
+/// the indent heuristic moves the blank line in the second.
+#[tokio::test]
+async fn diffs_follow_the_users_diff_settings() {
+    let (old, new) = ("z\nx\nz\nz\n}\ny\n", "z\n}\nz\n}\nz\nx\n");
+    let (old2, new2) = (
+        "b {\n  z\n  z\n  z\na {\n",
+        "b {\n  z\n\n  z\n  z\n  z\na {\n",
+    );
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let cases: &[Case] = &[
+        (old, new, &[]),
+        (old, new, &[("diff.algorithm", "patience")]),
+        (old, new, &[("diff.algorithm", "histogram")]),
+        (old2, new2, &[]),
+        (old2, new2, &[("diff.indentHeuristic", "false")]),
+    ];
+    let mut seen = Vec::new();
+    for (old, new, settings) in cases {
+        let s = Scratch::new();
+        for (key, value) in *settings {
+            s.sh(&["config", key, value]);
+        }
+        s.write("staged.txt", old);
+        s.write("unstaged.txt", old);
+        s.commit_all("init");
+        s.write("staged.txt", new);
+        s.write("unstaged.txt", new);
+        s.sh(&["add", "staged.txt"]);
+        let wd = Workdir::load(&s.git, 3, 100_000).await.expect("load");
+        let want = |args: &[&str]| parse_unified(s.sh(args), usize::MAX)[0].hunks.clone();
+        assert_eq!(
+            wd.staged[0].hunks,
+            want(&["diff", "--cached"]),
+            "{settings:?}"
+        );
+        assert_eq!(wd.unstaged[0].hunks, want(&["diff"]), "{settings:?}");
+        seen.push(wd.unstaged[0].hunks.clone());
+    }
+    // Each setting changes the diff of the case before it.
+    seen.dedup();
+    assert_eq!(seen.len(), cases.len());
 }

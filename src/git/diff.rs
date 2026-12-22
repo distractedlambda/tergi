@@ -1,9 +1,12 @@
-//! The diff model shared by commit diffs and working tree diffs, plus a parser
-//! for the unified diffs that `git diff` prints.
+//! The diff model shared by commit diffs and working tree diffs, a parser
+//! for the unified diffs that git prints, and the settings of the user's
+//! that we pass on to git's diff commands.
 
+use anyhow::Result;
 use bstr::{BStr, BString, ByteSlice as _};
 
 use crate::git::ObjectId;
+use crate::git::cli::{Git, RunOpts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineKind {
@@ -228,11 +231,110 @@ impl FileDiff {
     }
 }
 
+/// The options that every diff we parse passes, whichever command prints
+/// it. We only use git's plumbing commands for diffs, `diff-tree`,
+/// `diff-index` and `diff-files`, which ignore the settings that change
+/// how `git diff` prints, such as `diff.noprefix`, `diff.context`,
+/// `color.diff` and `diff.external`. They don't run textconv drivers
+/// either, which print their own text in place of a file's lines, so
+/// that a patch made of those lines wouldn't apply. These options say so
+/// anyway, in case that ever changes.
+pub const PLUMBING: &[&str] = &["--no-ext-diff", "--no-textconv"];
+
+/// The settings of the user's that decide which lines and files a diff
+/// pairs up, which `git diff` and `git show` read but git's plumbing
+/// doesn't. We read them and pass them on (`args`), so that our diffs
+/// are the ones the user would see from git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// `-M`, `-C` or `--no-renames`, from `diff.renames`. Git looks for
+    /// renames when it isn't set.
+    pub renames: &'static str,
+    /// `diff.algorithm`, if it's set.
+    pub algorithm: Option<String>,
+    /// `diff.indentHeuristic`, which is on unless it's set to false.
+    pub indent_heuristic: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            renames: "-M",
+            algorithm: None,
+            indent_heuristic: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Read the settings from the user's config. With `bool-or-str`, git
+    /// reads booleans the way it does for these settings and gives them
+    /// as `true` or `false`, and gives other values as they are.
+    pub async fn load(git: &Git) -> Result<Settings> {
+        let opts = RunOpts {
+            // Git exits with 1 when none of them are set.
+            ok_codes: vec![1],
+            ..RunOpts::default()
+        };
+        let args = [
+            "config",
+            "--type=bool-or-str",
+            "-z",
+            "--get-regexp",
+            r"^diff\.(renames|algorithm|indentheuristic)$",
+        ];
+        let out = git.read_opts(&args, &opts).await?;
+        Ok(Settings::parse(&out.stdout))
+    }
+
+    /// Read the output of `load`'s `git config`: a key, a newline and a
+    /// value for each setting, each ending with a NUL. Keys are in lower
+    /// case. When a setting is set more than once, the last one counts.
+    fn parse(out: &[u8]) -> Settings {
+        let mut settings = Settings::default();
+        for entry in out.split(|&b| b == 0) {
+            let entry = entry.to_str_lossy();
+            let Some((key, value)) = entry.split_once('\n') else {
+                continue;
+            };
+            match key {
+                "diff.renames" => {
+                    settings.renames = match value.to_ascii_lowercase().as_str() {
+                        "copies" | "copy" => "-C",
+                        "false" => "--no-renames",
+                        _ => "-M",
+                    }
+                }
+                "diff.algorithm" => settings.algorithm = Some(value.to_string()),
+                "diff.indentheuristic" => settings.indent_heuristic = value != "false",
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// The options that apply these settings. A diff that should never
+    /// find renames passes `renames` false, and plumbing then finds none.
+    pub fn args(&self, renames: bool) -> Vec<String> {
+        let mut args = Vec::new();
+        if renames {
+            args.push(self.renames.to_string());
+        }
+        if let Some(a) = &self.algorithm {
+            args.push(format!("--diff-algorithm={a}"));
+        }
+        if !self.indent_heuristic {
+            args.push("--no-indent-heuristic".to_string());
+        }
+        args
+    }
+}
+
 /// Files with more diff lines than this are marked `too_large` and their
 /// hunks are dropped, unless the caller asks for everything.
 pub const DEFAULT_LINE_LIMIT: usize = 20_000;
 
-/// Parse the output of `git diff` (without color, with `--no-ext-diff`).
+/// Parse a diff that git prints with `-p`, without color.
 ///
 /// The output is bytes, because git prints file contents as they are, and
 /// they need not be UTF-8.
@@ -547,6 +649,29 @@ mod tests {
 
     use super::*;
     use crate::git::patch::quote_path;
+
+    #[test]
+    fn settings_from_git_config() {
+        assert_eq!(Settings::parse(b""), Settings::default());
+        let out = b"diff.renames\ncopies\0diff.algorithm\nhistogram\0\
+diff.indentheuristic\nfalse\0";
+        let s = Settings::parse(out);
+        assert_eq!(s.renames, "-C");
+        assert_eq!(s.algorithm.as_deref(), Some("histogram"));
+        assert!(!s.indent_heuristic);
+        assert_eq!(
+            s.args(true),
+            ["-C", "--diff-algorithm=histogram", "--no-indent-heuristic"]
+        );
+        assert_eq!(
+            s.args(false),
+            ["--diff-algorithm=histogram", "--no-indent-heuristic"]
+        );
+        // The last value counts.
+        let s = Settings::parse(b"diff.renames\nCopy\0diff.renames\nfalse\0");
+        assert_eq!(s.renames, "--no-renames");
+        assert_eq!(Settings::parse(b"diff.renames\ntrue\0").renames, "-M");
+    }
 
     const SAMPLE: &str = "\
 diff --git a/src/a.rs b/src/a.rs

@@ -21,44 +21,60 @@ The app's side is `Unit` and `apply_unit` in `src/app/cmd.rs`, and
    `Status::ARGS`. It lists every untracked file, skips submodules that
    are only dirty, and lists ignored paths for the file watcher (see
    `watching.md`).
-2. `git diff` for the unstaged changes, if the status lists any.
-3. `git diff --cached` for the staged changes, if the status lists any.
-   Before the first commit there is no HEAD to compare with, so it adds
-   `--root`.
-4. `git add -N` and `git diff` in a scratch index, for the untracked
-   and conflicted files. Every line shows up as added (see "Untracked
-   and conflicted files" below).
-5. `git diff --numstat` for the staged or unstaged files whose contents
-   didn't change, if there are any, to find out which are binary (see
-   "Limits").
-6. `git cat-file --batch` for the old side of each staged and unstaged
+2. `git config` for the diff settings that we pass on to git (see
+   below).
+3. `git diff-files -p` for the unstaged changes, if the status lists
+   any.
+4. `git diff-index -p --cached` for the staged changes, if the status
+   lists any. It compares the index with HEAD, or before the first
+   commit with the empty tree, whose id `git hash-object -t tree` gives.
+5. `git add -N` and `git diff-files -p` in a scratch index, for the
+   untracked and conflicted files. Every line shows up as added (see
+   "Untracked and conflicted files" below).
+6. `--numstat` instead of `-p` for the staged or unstaged files whose
+   contents didn't change, if there are any, to find out which are
+   binary (see "Limits").
+7. `git cat-file --batch` for the old side of each staged and unstaged
    file. Its full texts, for syntax highlighting and for moving the
    edges of hunks, are that old side and the old side with the diff's
    hunks applied (see `diffs.md`).
 
-Both diffs use `--no-ext-diff`, `--no-textconv`, `--no-color` and
-`--full-index`. A textconv driver, which the `diff` attribute can name,
-would print its own text in place of the file's lines, such as each
-line with a number in front, and a patch made of those lines wouldn't
-apply. `git add -p` doesn't run them either. The full blob ids are for
-reading the old sides in step 6. `Git` also sets `color.ui=false`
-and `core.quotepath=false` on every command. They also
-pass `--src-prefix=a/` and `--dst-prefix=b/`, because the user's
-`diff.mnemonicPrefix` or `diff.noprefix` would change the prefixes that
-the parser strips from the paths.
+`Changes` builds the diff commands. They are git's plumbing, like the
+`git diff-tree` that commit diffs come from, so the user's settings
+that change how `git diff` prints don't apply. A textconv driver, which
+the `diff` attribute can name, would print its own text in place of the
+file's lines, such as each line with a number in front, and a patch
+made of those lines wouldn't apply. `git add -p` doesn't run them
+either. Plumbing doesn't run them, or external diff tools, and the
+commands also pass `--no-textconv` and `--no-ext-diff` (`PLUMBING`) to
+say so. `--full-index` gives the full blob ids for step 7. `Git` also
+sets `color.ui=false` and `core.quotepath=false` on every command.
 
-The staged diff finds renames, and copies, as the user's `diff.renames`
-says, the way `git diff --cached` does (see "Staged renames" below). The
-unstaged diff passes `--no-renames`. In the working tree, git can only
-pair a deleted file with one that `git add -N` added, whose index entry
-is empty. The lines of that rename would make a patch for the old
-file's text, which can't apply to the empty entry, so the two files
-show up as a deleted file and an added one.
+`git diff` and `git show` read a few settings that decide which lines
+and files a diff pairs up: `diff.renames`, `diff.algorithm` and
+`diff.indentHeuristic`. Plumbing doesn't, so `diff::Settings` reads
+them with one `git config --get-regexp` and passes them on, and the
+diffs are the ones the user would get from `git diff`.
 
-`git diff` lists a conflicted file as an unmerged combined diff. We don't
-show those. The parser marks them `too_large` and skips their lines, and
-`Workdir::load` drops them from the unstaged list. The conflicted section
-shows the whole file instead, conflict markers and all.
+The staged diff finds renames, and copies, as `diff.renames` says, the
+way `git diff --cached` does (see "Staged renames" below). The unstaged
+diff never does, which is what `git diff-files` does on its own. In the
+working tree, git can only pair a deleted file with one that `git add
+-N` added, whose index entry is empty. The lines of that rename would
+make a patch for the old file's text, which can't apply to the empty
+entry, so the two files show up as a deleted file and an added one.
+
+The staged diff passes `--ita-invisible-in-index`, which `git diff`
+uses too. Without it, `git diff-index --cached` shows each file that
+`git add -N` added as a new empty file, because that's what its index
+entry holds.
+
+The unstaged diff gives a conflicted file as an unmerged combined diff.
+We don't show those. The parser marks them `too_large` and skips their
+lines, and `Workdir::load` drops them from the unstaged list. The
+conflicted section shows the whole file instead, conflict markers and
+all. The staged diff only says `* Unmerged path`, which the parser
+skips.
 
 Parsing the diffs can take a while for big changes, so that part runs
 on a blocking thread.
@@ -85,7 +101,7 @@ the `binary` attribute unsets, and otherwise by a NUL byte in the first
 Git's diff only says so for contents that changed, though. A file
 renamed or copied without changes, or one whose mode alone changed, gets
 no `index` line and no `Binary files ... differ`, whatever it holds.
-For those files, `mark_unchanged_binaries` asks `git diff --numstat`,
+For those files, `mark_unchanged_binaries` asks for `--numstat`,
 which gives a binary file `-` for its counts, with the same arguments
 as the diff and their paths. Numstat decides the way the diff does, so
 a file that the `binary` or `-diff` attribute marks counts as binary
@@ -99,9 +115,9 @@ for a text file.
 
 ### Untracked and conflicted files
 
-`git diff` leaves out untracked files, which aren't in the index, and
-gives a conflicted file as a combined diff of its stages, not as the
-file on disk. We still get the diffs of both kinds from git, never by
+The unstaged diff leaves out untracked files, which aren't in the
+index, and gives a conflicted file as a combined diff of its stages,
+not as the file on disk. We still get the diffs of both kinds from git, never by
 reading the files ourselves. Git compares the working tree after its
 clean filters and conversions: `core.autocrlf`, the `text`, `eol`,
 `ident` and `working-tree-encoding` attributes, and filter drivers such
@@ -118,7 +134,7 @@ diffs that:
    records each path and its mode but no contents. `--force` adds a
    conflicted file that the ignore rules match, which git still tracks.
    The paths come on stdin, so there can be any number of them.
-2. `git diff` with the unstaged diff's arguments and the same
+2. `git diff-files -p` with the unstaged diff's arguments and the same
    `GIT_INDEX_FILE`. The scratch index holds nothing else, so the diff
    lists exactly these files, as new ones, with git's binary test and
    the modes git would record: `120000` for a symlink, whose contents are
@@ -450,6 +466,9 @@ puts the cursor back on the same file and hunk by path (see
   every selection of a few small diffs with context sizes from 0 up.
   `binary_files_without_changes` checks the binary flag of renames,
   copies and mode changes, by NUL bytes and by attributes.
+  `diffs_follow_the_users_diff_settings` checks that the staged and
+  unstaged hunks are `git diff`'s with each `diff.algorithm` and
+  `diff.indentHeuristic`.
 - `tests/patch_props.rs` makes random files and random edits, picks
   random lines, applies them with `apply_lines`, and checks the index or
   working tree against a small model. The model works out the rows of

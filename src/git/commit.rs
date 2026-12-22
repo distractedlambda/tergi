@@ -12,8 +12,8 @@ use imara_diff::{Algorithm, Diff, InternedInput};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::ObjectId;
-use super::cli::{Git, Process, RunOpts};
-use super::diff::{DiffLine, FileDiff, FileStatus, Hunk, LineKind};
+use super::cli::{Git, Process};
+use super::diff::{DiffLine, FileDiff, FileStatus, Hunk, LineKind, Settings};
 use super::log::parse_raw_date;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,7 +405,7 @@ async fn read_end(out: &mut (impl AsyncBufRead + Unpin)) -> Result<()> {
 async fn start_diff_tree(git: &Git, name: &'static str, renames: bool) -> Result<Process> {
     let generation = git.process_generation();
     let renames = if renames {
-        rename_flag(git).await?
+        Settings::load(git).await?.renames
     } else {
         "--no-renames"
     };
@@ -428,34 +428,6 @@ async fn start_diff_tree(git: &Git, name: &'static str, renames: bool) -> Result
         FORMAT,
     ];
     git.start_process(name, &args, generation)
-}
-
-/// The option that does what the user's `diff.renames` asks for. Like
-/// `git diff`, we look for renames when it isn't set.
-async fn rename_flag(git: &Git) -> Result<&'static str> {
-    let opts = RunOpts {
-        // Git exits with 1 when the setting isn't there.
-        ok_codes: vec![1],
-        ..RunOpts::default()
-    };
-    let config = |args: &'static [&'static str]| git.read_opts(args, &opts);
-    let value = match config(&["config", "--bool", "--get", "diff.renames"]).await {
-        Ok(out) => out.text(),
-        // "copies" isn't a boolean. Git looks for it before it reads the
-        // value as one.
-        Err(e) => {
-            let out = config(&["config", "--get", "diff.renames"]).await?.text();
-            if !matches!(out.trim().to_ascii_lowercase().as_str(), "copies" | "copy") {
-                return Err(e);
-            }
-            return Ok("-C");
-        }
-    };
-    Ok(if value.trim() == "false" {
-        "--no-renames"
-    } else {
-        "-M"
-    })
 }
 
 /// One side of a changed file in `git diff --raw`.

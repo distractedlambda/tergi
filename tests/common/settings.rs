@@ -23,6 +23,7 @@ const SETTINGS: &[(&str, &[&str])] = &[
     ("diff.noprefix", &["true"]),
     ("diff.renames", &["false", "true", "copies"]),
     ("diff.algorithm", &["minimal", "patience", "histogram"]),
+    ("diff.indentHeuristic", &["false"]),
     ("diff.context", &["0", "1", "7"]),
     ("diff.interHunkContext", &["2", "10"]),
     ("diff.suppressBlankEmpty", &["true"]),
