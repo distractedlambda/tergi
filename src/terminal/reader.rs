@@ -8,18 +8,20 @@
 //!
 //! Like crossterm, we read standard input when it is a terminal, and
 //! `/dev/tty` otherwise. On macOS, mio's kqueue can't wait on `/dev/tty`,
-//! so there tergi needs a terminal on standard input, as it always did.
+//! so there we read the terminal through standard output or standard
+//! error instead (`open`).
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, IsTerminal as _};
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token, Waker};
+use mio::{Events, Interest, Poll, Registry, Token, Waker};
+use rustix::fs::{OFlags, fcntl_getfl};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::parse::{Answers, Expect, Input, Parser};
@@ -27,28 +29,41 @@ use super::parse::{Answers, Expect, Input, Parser};
 const TTY: Token = Token(0);
 const WAKE: Token = Token(1);
 
-/// The terminal's input, standard input or `/dev/tty`.
-enum Tty {
-    Stdin(io::Stdin),
-    File(File),
+/// Open the terminal's input, and register it with `registry`.
+fn open(registry: &Registry) -> io::Result<OwnedFd> {
+    let stdin = io::stdin();
+    let tty = if stdin.is_terminal() {
+        stdin.as_fd().try_clone_to_owned()?
+    } else {
+        File::open("/dev/tty")?.into()
+    };
+    let Err(error) = register(registry, &tty) else {
+        return Ok(tty);
+    };
+    // On macOS, kqueue refuses `/dev/tty` with `EINVAL`, but takes the
+    // terminal's own device, such as `/dev/ttys001`. Terminals open that
+    // for reading and writing, and give it to the shell as standard
+    // input, output and error alike, so we can read it through the
+    // others. A redirection to a terminal only lets us write.
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    for fd in [stdout.as_fd(), stderr.as_fd()] {
+        if fd.is_terminal() && can_read(fd) {
+            let tty = fd.try_clone_to_owned()?;
+            if register(registry, &tty).is_ok() {
+                return Ok(tty);
+            }
+        }
+    }
+    Err(error)
 }
 
-impl Tty {
-    fn open() -> io::Result<Tty> {
-        let stdin = io::stdin();
-        if stdin.is_terminal() {
-            Ok(Tty::Stdin(stdin))
-        } else {
-            File::open("/dev/tty").map(Tty::File)
-        }
-    }
+fn register(registry: &Registry, tty: &OwnedFd) -> io::Result<()> {
+    registry.register(&mut SourceFd(&tty.as_raw_fd()), TTY, Interest::READABLE)
+}
 
-    fn fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Tty::Stdin(s) => s.as_fd(),
-            Tty::File(f) => f.as_fd(),
-        }
-    }
+/// Whether `fd` was opened for reading.
+fn can_read(fd: BorrowedFd<'_>) -> bool {
+    fcntl_getfl(fd).is_ok_and(|flags| flags & OFlags::RWMODE != OFlags::WRONLY)
 }
 
 /// What the terminal sends, and the questions we ask it.
@@ -177,13 +192,8 @@ impl Thread {
     /// Start reading the terminal, sending what comes to `tx`. A read that
     /// fails is sent too, and ends the thread.
     fn start(parser: Parser, tx: UnboundedSender<io::Result<Input>>) -> io::Result<Thread> {
-        let tty = Tty::open()?;
         let poll = Poll::new()?;
-        poll.registry().register(
-            &mut SourceFd(&tty.fd().as_raw_fd()),
-            TTY,
-            Interest::READABLE,
-        )?;
+        let tty = open(poll.registry())?;
         let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
         let thread = std::thread::Builder::new()
             .name("terminal input".into())
@@ -208,7 +218,7 @@ const BUFFER: usize = 4096;
 
 fn read(
     mut parser: Parser,
-    tty: &Tty,
+    tty: &OwnedFd,
     mut poll: Poll,
     tx: &UnboundedSender<io::Result<Input>>,
 ) -> Parser {
@@ -228,7 +238,7 @@ fn read(
         }
         // mio only reports when input arrives, so read all that's there.
         loop {
-            let waiting = match rustix::io::ioctl_fionread(tty.fd()) {
+            let waiting = match rustix::io::ioctl_fionread(tty) {
                 Ok(n) => usize::try_from(n).unwrap_or(usize::MAX),
                 Err(e) => {
                     let _ = tx.send(Err(e.into()));
@@ -238,7 +248,7 @@ fn read(
             if waiting == 0 {
                 break;
             }
-            let n = match rustix::io::read(tty.fd(), &mut buf[..waiting.min(BUFFER)]) {
+            let n = match rustix::io::read(tty, &mut buf[..waiting.min(BUFFER)]) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(rustix::io::Errno::INTR) => continue,

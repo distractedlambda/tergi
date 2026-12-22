@@ -169,8 +169,7 @@ dropped. `--anchor` starts terdown at a heading.
 `run` reads the file before it sets up the terminal, so a missing file
 is an error on the command line. With no file, or with `-`, it reads
 standard input when that isn't a terminal. The keys then come from
-`/dev/tty` (`terminal-input.md`), which mio can't wait on in macOS, so
-there terdown can't read standard input.
+`/dev/tty`, or on macOS from standard output (`terminal-input.md`).
 
 `config::watch_file` watches the file. It is the watcher of the config
 file (`config-and-themes.md`), which only reads the bytes now, so it

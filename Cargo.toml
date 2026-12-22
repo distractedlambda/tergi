@@ -29,7 +29,7 @@ redb = "5"
 ratatui = "0.30"
 # For reading the terminal (`terminal::reader`).
 mio = { version = "1", features = ["os-poll", "os-ext"] }
-rustix = "1"
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 shlex = "2"

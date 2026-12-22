@@ -66,8 +66,9 @@ would have to keep the two in step.
 - **Read** is what a pipe or standard input held: `-`, or the
   `/dev/fd/63` of the shell's `<(...)`. Those can be read only once,
   so `Paths::new` reads them when terdiff starts, before it takes the
-  terminal, and every load uses that. The keys then come from
-  `/dev/tty`, as in terdown (`terminal-input.md`).
+  terminal, and every load uses that. When standard input isn't a
+  terminal, the keys come from elsewhere, as in terdown
+  (`terminal-input.md`).
 
 When one side is a folder and the other a file, the file is compared
 with the file of the same name in the folder, as `diff` does. Every

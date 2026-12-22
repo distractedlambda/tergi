@@ -81,9 +81,16 @@ what it read. A lone Esc at the end of the input is the Esc key only if
 nothing more is waiting, since it could start a sequence.
 
 Like crossterm, we read standard input when it is a terminal, and
-`/dev/tty` otherwise. mio uses kqueue on macOS, which can't wait on
-`/dev/tty`, so there tergi needs a terminal on standard input, as it
-did with crossterm.
+`/dev/tty` otherwise. mio uses kqueue on macOS, which refuses `/dev/tty`
+with `EINVAL`, though it takes the terminal's own device, such as
+`/dev/ttys001`. So when mio can't wait on the first choice, `open` in
+`reader.rs` tries standard output and then standard error. Terminals
+open their device for reading and writing, and the shell passes it on as
+standard input, output and error alike, so the keys can be read from any
+of the three. A redirection, as in `2>/dev/ttys001`, opens it only for
+writing, so `open` skips those. We don't open the device by its name
+(`ttyname`) instead, because after `su` it still belongs to the other
+user.
 
 The window size comes from `SIGWINCH`, which the main loop gets from
 Tokio and turns into an `Event::Resize`, as crossterm did.
@@ -159,6 +166,9 @@ of date by then. The main loop asks:
   changes, sequences split between reads, reports that don't swallow the
   keys after them, gathering answers, `ESC ]` before and after a query,
   and the forms of colors.
+- `shows_a_pipe_as_it_comes` in `tests/tess.rs` types keys while
+  standard input is a pipe. On Linux they come from `/dev/tty`, and on
+  macOS from standard output.
 - `tests/terminal.rs` runs the executable on a pseudo-terminal with the
   harness in `tests/common/pty.rs`, which answers each query. In
   `the_theme_follows_the_terminal`, tergi draws in the colors it was
@@ -170,6 +180,10 @@ of date by then. The main loop asks:
 
 ## Known gaps
 
+- On macOS, no key can be read when standard input isn't a terminal and
+  neither standard output nor standard error is one that was opened for
+  reading, as in `ls | tess >/dev/tty 2>/dev/null`. The tool then quits
+  with "could not read from the terminal".
 - Keys reach tergi as crossterm's `Event`s, so the parser can only
   report what those can say.
 - A terminal that changes its colors without a scheme report, and

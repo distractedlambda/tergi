@@ -32,8 +32,8 @@ line:
 - Standard input that is the terminal too, with `-`, is read up to its
   end, Ctrl+D, first, since the keys come from it afterwards.
 
-The keys come from `/dev/tty` when standard input isn't a terminal
-(`terminal-input.md`).
+When standard input isn't a terminal, the keys come from `/dev/tty`, or
+on macOS from standard output (`terminal-input.md`).
 
 The main loop takes in what else has come after each event before it
 draws again, so a fast pipe doesn't draw a frame for every piece. It
@@ -190,9 +190,9 @@ A pipe can't come back, so tess reports `clear` in its place.
   file in its language and shows it again after it's replaced, shows a
   pipe's first line before the rest has come, searches and shows line
   numbers, and reports the file by its full path. The test of a pipe
-  runs tess in a session of its own with `setsid -c`, so that its
-  `/dev/tty` is the pseudo-terminal, which is only how Linux does it.
-  Into a pipe, tess copies its input as it is.
+  runs tess in a session of its own, so that its `/dev/tty` is the
+  pseudo-terminal. Perl sets that up, since macOS has no `setsid`
+  command. Into a pipe, tess copies its input as it is.
 
 ## Known gaps
 
@@ -203,10 +203,6 @@ A pipe can't come back, so tess reports `clear` in its place.
   less, which reads only as far as the reader goes. So a pipe that
   never ends, such as `yes`, fills the memory. A file is read whole
   before it shows.
-- On macOS, tess can't read the keys when standard input is a pipe,
-  since mio can't wait on `/dev/tty` there (`terminal-input.md`). A
-  file works, and so does `tess <(command)`, whose standard input is
-  still the terminal.
 - A file that keeps changing, such as a busy log, shows again only once
   its writes stop for 100 ms, and then it's read whole again.
 - Only the first 16 MiB get colors.

@@ -794,9 +794,7 @@ as tergi does.
   patch, such as `git diff` prints, since it needs the whole files.
 - tess shows escape sequences in its text, such as the colors of
   `git log --color`, as they are, and it reads all of a pipe, so a pipe
-  that never ends fills the memory. On macOS, neither tess nor terdown
-  can read the keys when standard input is a pipe. A file works there,
-  and so does `tess <(command)`.
+  that never ends fills the memory.
 
 ## License
 

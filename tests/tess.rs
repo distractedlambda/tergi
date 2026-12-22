@@ -85,12 +85,29 @@ fn shows_a_file_in_its_language_and_follows_it() {
     assert!(has(&out, "\x1b[?1000l"), "the mouse is given back");
 }
 
+/// A Perl script that runs a command in a session of its own, with
+/// standard output as the session's terminal. Its first argument is
+/// `TIOCSCTTY`, and the rest are the command. `setsid -c` does the same,
+/// but macOS doesn't have it.
+const IN_A_SESSION: &str = "use POSIX; \
+    my $tiocsctty = shift; \
+    POSIX::setsid() > 0 or die \"setsid: $!\"; \
+    ioctl(STDOUT, $tiocsctty + 0, 0) or die \"TIOCSCTTY: $!\"; \
+    exec @ARGV or die \"exec: $!\";";
+
+/// The `ioctl` that makes a terminal the session's own.
+const TIOCSCTTY: &str = if cfg!(target_os = "macos") {
+    // `_IO('t', 97)`
+    "536900705"
+} else {
+    "21518"
+};
+
 /// A pipe, as a shell makes one, shows as it comes. The pipe is standard
 /// input, so the keys come from `/dev/tty`, which is only there for a
-/// process whose session has the pseudo-terminal as its terminal.
-/// `setsid -c` makes that so, and it's Linux's. On macOS, tess can't
-/// read keys from `/dev/tty` anyway (`design/terminal-input.md`).
-#[cfg(target_os = "linux")]
+/// process whose session has the pseudo-terminal as its terminal. On
+/// macOS they come from standard output (`design/terminal-input.md`), but
+/// crossterm still turns on raw mode through `/dev/tty`.
 #[test]
 fn shows_a_pipe_as_it_comes() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -99,8 +116,16 @@ fn shows_a_pipe_as_it_comes() {
                   echo 'the second line'; } | \"$0\" tess";
     let exe = exe();
     let mut t = Terminal::run(
-        Path::new("setsid"),
-        &["-c", "sh", "-c", script, exe.to_str().expect("UTF-8")],
+        Path::new("perl"),
+        &[
+            "-e",
+            IN_A_SESSION,
+            TIOCSCTTY,
+            "sh",
+            "-c",
+            script,
+            exe.to_str().expect("UTF-8"),
+        ],
         dir.path(),
         None,
         |_: &mut Command, _: &Path| {},
