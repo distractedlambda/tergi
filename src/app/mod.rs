@@ -25,6 +25,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 
 use crate::config::Config;
+use crate::exe::Running;
 use crate::git::ObjectId;
 use crate::git::cli::{Git, RunOpts};
 use crate::git::commit::CommitDetail;
@@ -159,6 +160,9 @@ pub enum AppEvent {
     /// The config file changed. This holds the new config, or why the
     /// change can't be used.
     ConfigChanged(Result<Config, String>),
+    /// Whether another program is now where the running executable was
+    /// started from.
+    Updated(bool),
     /// A read started by `App::spawn_read` finished. This applies its
     /// result.
     ReadDone(Box<dyn FnOnce(&mut App) + Send>),
@@ -509,6 +513,12 @@ pub struct App {
     /// watched.
     pub config_path: Option<PathBuf>,
     config_watcher: Option<notify::RecommendedWatcher>,
+    /// The running executable, for noticing when it's updated. `start`
+    /// takes it. Without it, updates go unnoticed.
+    pub running: Option<Running>,
+    /// Whether the executable was updated since it was started, which the
+    /// top bar warns about.
+    pub updated: bool,
     pub theme: Theme,
     /// The colors the terminal reported, for the terminal theme.
     pub terminal_colors: Option<TerminalColors>,
@@ -725,6 +735,8 @@ impl App {
             cfg,
             config_path: None,
             config_watcher: None,
+            running: None,
+            updated: false,
             theme,
             terminal_colors: None,
             quit: false,
@@ -814,6 +826,12 @@ impl App {
         }
         self.spawn_ticker();
         self.watch_config();
+        if let Some(running) = self.running.take() {
+            let tx = self.tx.clone();
+            self.spawn(running.watch(move |updated| {
+                let _ = tx.send(AppEvent::Updated(updated));
+            }));
+        }
         self.open_store();
         self.read_repo_state();
         self.refresh(REFRESH_ALL);
@@ -1427,6 +1445,7 @@ impl App {
                     Level::Warn,
                 );
             }
+            AppEvent::Updated(updated) => self.updated = updated,
             AppEvent::Tick => {
                 if let Some((_, level, t)) = &self.status {
                     let ttl = if *level == Level::Error { 12 } else { 6 };

@@ -65,6 +65,33 @@ The release tarballs from CI hold terkit and the same links
 (`.github/workflows/ci.yml`). The workflow lists the tools itself, so
 a new tool goes there as well as in `Tool::ALL`.
 
+## Noticing an update
+
+When another terkit takes the place of the running one, tergi says so
+at the right end of the top bar until it's restarted. The code is in
+`src/exe.rs`, and `draw_topbar` in `src/ui/draw.rs` draws the warning.
+
+`Running::current` opens the executable when tergi starts and keeps it
+open. Installers and linkers put a new file at the path, so the open
+file still has the program that is running. `Running::watch` looks at
+the path every two seconds in the background. When the file there isn't
+the one from before, by its inode, size and modification time, it
+compares the contents with the open file. Installing the same build
+again is no update, so there is no warning for it. If the program that is
+running comes back, the warning goes away. While there is no file at the
+path, as in the middle of an update, nothing changes.
+
+It checks the path rather than watching the folder with notify. The
+folder may be one where much else changes, such as `target/debug`, or
+may itself be replaced, which would end the watch. Looking at one file
+costs next to nothing.
+
+A file that was written to in place counts as updated without a
+comparison, because the open file has the new contents too. Linux
+doesn't let anyone write to an executable while it runs, but macOS does.
+
+Only tergi does this. It's the tool that stays open for days.
+
 ## What the tools share
 
 Every tool is a module of the one crate, and they share its modules:
@@ -112,6 +139,9 @@ terminal can select text, with the wheel still scrolling.
 - The unit tests in `src/tool.rs` check which tool each command line
   picks, the commands that start a tool again, and that `--install`
   replaces links but nothing else.
+- The unit tests in `src/exe.rs` replace a file in several ways and check
+  which count as an update. `warns_when_terkit_was_updated` in
+  `tests/ui.rs` checks the warning.
 - `tests/terkit.rs` runs the executable: its help and its errors, the
   tools through links and by argument, and `--install`.
 - `a_link_reports_itself` in `tests/resume.rs` runs tergi through a
@@ -120,6 +150,10 @@ terminal can select text, with the wheel still scrolling.
 
 ## Known gaps
 
+- On Linux, an update that leaves the old executable where it was, and
+  only points a link such as `/usr/local/bin/terkit` at a new one, goes
+  unnoticed. The path that Linux gives for the running executable is the
+  one after links. macOS gives the link, so it works there.
 - The config file is still tergi's, `~/.config/tergi/config.toml`.
 - A link needs the exact name. A link called `tergi-dev` or `git-ui`
   runs terkit, not tergi. A shell script that runs `terkit tergi "$@"`

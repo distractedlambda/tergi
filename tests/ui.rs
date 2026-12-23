@@ -397,6 +397,45 @@ fn the_message_box_can_be_selected() {
     assert_eq!(ui.app.message.cursor(), (0, 0));
 }
 
+/// The top bar warns once another terkit takes the place of the running
+/// one, for as long as it's there.
+#[test]
+fn warns_when_terkit_was_updated() {
+    let s = repo_with_change();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = dir.path().join("terkit");
+    let install = |contents: &str| {
+        let new = dir.path().join("new");
+        std::fs::write(&new, contents).expect("write");
+        std::fs::rename(&new, &exe).expect("rename");
+    };
+    install("old");
+    let mut ui = Ui::open_with_exe(&s, &exe);
+    ui.wait_loaded(2);
+    let top = |ui: &Ui| ui.screen().lines().next().unwrap_or_default().to_owned();
+    assert!(!top(&ui).contains("updated"), "{}", top(&ui));
+
+    install("new");
+    ui.wait("the warning", |u| u.app.updated);
+    let long = "terkit was updated, restart tergi to use it";
+    assert!(top(&ui).trim_end().ends_with(long), "{}", top(&ui));
+    // The branch stays in view next to a shorter warning.
+    ui.term = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    ui.draw();
+    let short = top(&ui);
+    assert!(short.trim_end().ends_with(" terkit was updated"), "{short}");
+    assert!(short.contains("⎇ main"), "{short}");
+    for w in 1..80 {
+        ui.term = Terminal::new(TestBackend::new(w, 24)).expect("terminal");
+        ui.draw();
+    }
+    ui.term = Terminal::new(TestBackend::new(140, 36)).expect("terminal");
+
+    install("old");
+    ui.wait("the warning to go away", |u| !u.app.updated);
+    assert!(!top(&ui).contains("updated"), "{}", top(&ui));
+}
+
 /// A commit's message is selected as a whole, by the keys or by a click
 /// on any of its lines. Editing it rewords the commit.
 #[test]

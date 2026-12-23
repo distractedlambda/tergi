@@ -75,7 +75,9 @@ tergi path/to/repo
   `Signed-off-by:`, keep their lines, and editing a message shows it as
   it was written.
 - The **top bar** shows the repository, the current branch and its
-  upstream, and what tergi is busy with.
+  upstream, and what tergi is busy with. When terkit is updated while
+  tergi runs, it says so at the right end, since tergi has to be
+  restarted to use the new version.
 
 Drag the dividers between panes to resize them. When a rebase, merge,
 cherry-pick or revert stops partway, a banner appears with Continue,

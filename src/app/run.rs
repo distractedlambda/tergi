@@ -10,6 +10,7 @@ use clap::Parser;
 
 use crate::app::{App, AppEvent, REFRESH_ALL, Repo, Suspend};
 use crate::config::Config;
+use crate::exe::Running;
 use crate::program_status::Status;
 use crate::resume::Reporter;
 use crate::state::Store;
@@ -33,12 +34,14 @@ pub fn main(launch: &Launch, args: Vec<OsString>) -> ExitCode {
 }
 
 async fn run(launch: &Launch, path: &Path) -> Result<()> {
+    let running = Running::current().ok();
     let repo = Repo::open(path).await?;
     let resume = Reporter::from_env(Some(&launch.command(&[repo.workdir.as_os_str()])));
     let config_path = Config::path();
     let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     let mut app = App::new(repo, cfg, config_error);
     app.config_path = config_path;
+    app.running = running;
     app.store = Store::default_path().map(|p| Store::new(p, &app.repo.common_dir));
     serve(app, resume).await
 }

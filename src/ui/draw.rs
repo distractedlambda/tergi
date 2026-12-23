@@ -463,6 +463,14 @@ fn splitter(app: &App, buf: &mut Buffer, hits: &mut Hits, which: Splitter, x: u1
     hits.push((r, Target::Splitter(which)));
 }
 
+/// What the top bar says once terkit was updated, and what it says when
+/// there isn't room for that.
+const UPDATED: &str = "terkit was updated, restart tergi to use it";
+const UPDATED_SHORT: &str = "terkit was updated";
+
+/// How many columns the longer warning leaves for what tergi is busy with.
+const TOPBAR_ACTIVITY_MIN: u16 = 30;
+
 fn draw_topbar(app: &App, buf: &mut Buffer, r: Rect) {
     let t = &app.theme;
     fill(buf, r, t.bar);
@@ -515,7 +523,30 @@ fn draw_topbar(app: &App, buf: &mut Buffer, r: Rect) {
         }
     }
 
-    let start = r.right().saturating_sub(1);
+    let mut start = r.right().saturating_sub(1);
+
+    // The warning goes at the right end, over the end of the names if
+    // they reach that far.
+    if app.updated {
+        let columns = |s| u16::try_from(width(s, 1)).unwrap_or(u16::MAX);
+        let room = start.saturating_sub(x + 3 + TOPBAR_ACTIVITY_MIN + 3);
+        let text = if columns(UPDATED) <= room {
+            UPDATED
+        } else {
+            UPDATED_SHORT
+        };
+        let at = start.saturating_sub(columns(text)).max(r.x + 1);
+        put(buf, at - 1, r.y, " ", 1, base);
+        put(
+            buf,
+            at,
+            r.y,
+            text,
+            start.saturating_sub(at),
+            base.fg(t.warn),
+        );
+        start = at.saturating_sub(2);
+    }
 
     // Activity goes in the middle.
     let spin = SPINNER[(app

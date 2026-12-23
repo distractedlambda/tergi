@@ -16,6 +16,7 @@ use tergi::app::doc::Row;
 use tergi::app::input::Target;
 use tergi::app::{App, AppEvent, Repo, Terdiff};
 use tergi::config::Config;
+use tergi::exe::Running;
 use tergi::state::Store;
 use tergi::terdiff::Paths;
 use tergi::ui::draw::draw;
@@ -37,16 +38,26 @@ impl Ui {
     /// Open the app with a config file, which it saves settings to and
     /// watches.
     pub fn open_with_config(s: &Scratch, config: Option<&Path>) -> Ui {
-        Ui::open_with(s, config, None)
+        Ui::open_with(s, config, None, None)
     }
 
     /// Open the app with a database that it saves the hidden branches and
     /// the folds to.
     pub fn open_with_store(s: &Scratch, store: &Path) -> Ui {
-        Ui::open_with(s, None, Some(store))
+        Ui::open_with(s, None, Some(store), None)
     }
 
-    fn open_with(s: &Scratch, config: Option<&Path>, store: Option<&Path>) -> Ui {
+    /// Open the app as if `exe` were the executable that is running.
+    pub fn open_with_exe(s: &Scratch, exe: &Path) -> Ui {
+        Ui::open_with(s, None, None, Some(exe))
+    }
+
+    fn open_with(
+        s: &Scratch,
+        config: Option<&Path>,
+        store: Option<&Path>,
+        exe: Option<&Path>,
+    ) -> Ui {
         // The app's tasks run on the runtime's own threads, so the tests can
         // stay synchronous and poll the app with `try_recv`.
         let rt = tokio::runtime::Runtime::new().expect("runtime");
@@ -60,6 +71,7 @@ impl Ui {
             let mut app = App::new(repo, cfg, None);
             app.config_path = config.map(Path::to_path_buf);
             app.store = store.map(|p| Store::new(p.to_path_buf(), &app.repo.common_dir));
+            app.running = exe.map(|p| Running::open(p).expect("open the executable"));
             app.start();
             app
         };

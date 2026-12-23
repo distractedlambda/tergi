@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod config;
+pub mod exe;
 pub mod git;
 pub mod highlight;
 pub mod program_status;
