@@ -13,6 +13,7 @@
 use logos::Logos;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::unicode::{EMOJI, EMOJI_PRESENTATION, PUNCTUATION, SYMBOL};
 use super::{Kind, Tokens, racket};
 
 /// What a token is, as far as the lexer and the group comments care.
@@ -1081,47 +1082,33 @@ fn operator_len(s: &str) -> usize {
     0
 }
 
-/// The Unicode general categories that Racket's `char-symbolic?` and
-/// `char-punctuation?` check.
-#[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
-enum Category {
-    #[regex(r"\p{S}")]
-    Symbol,
-    #[regex(r"\p{P}")]
-    Punctuation,
+/// Racket's `char-symbolic?`.
+fn is_symbolic(c: char) -> bool {
+    SYMBOL.has(c)
+}
+
+/// Racket's `char-punctuation?`.
+fn is_punctuation(c: char) -> bool {
+    PUNCTUATION.has(c)
 }
 
 /// Emoji, approximately. The lexer has a list of emoji sequences from
 /// the Unicode standard, and we use Unicode properties instead.
-#[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Emoji {
     /// A character that is an emoji on its own.
-    #[regex(r"[\p{Emoji_Presentation}--[\x{1F1E6}-\x{1F1FF}]]")]
     Presentation,
     /// A character that is an emoji when `U+FE0F` follows it.
-    #[regex(r"[\p{Emoji}--\p{Emoji_Presentation}--\p{ASCII}]")]
     Text,
 }
 
-fn category(c: char) -> Option<Category> {
-    let mut buf = [0; 4];
-    Category::lexer(c.encode_utf8(&mut buf)).next()?.ok()
-}
-
-fn is_symbolic(c: char) -> bool {
-    category(c) == Some(Category::Symbol)
-}
-
-fn is_punctuation(c: char) -> bool {
-    category(c) == Some(Category::Punctuation)
-}
-
 fn emoji(c: char) -> Option<Emoji> {
-    if c.is_ascii() {
-        return None;
+    match c {
+        '\0'..='\x7F' | '\u{1F1E6}'..='\u{1F1FF}' => None,
+        _ if EMOJI_PRESENTATION.has(c) => Some(Emoji::Presentation),
+        _ if EMOJI.has(c) => Some(Emoji::Text),
+        _ => None,
     }
-    let mut buf = [0; 4];
-    Emoji::lexer(c.encode_utf8(&mut buf)).next()?.ok()
 }
 
 fn is_one_char_emoji(c: char) -> bool {

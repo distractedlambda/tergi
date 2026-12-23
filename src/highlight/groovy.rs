@@ -18,6 +18,7 @@ use std::ops::Range;
 
 use logos::Logos;
 
+use super::unicode::{COMBINING_MARK, CONNECTOR, CURRENCY, DIGIT, LETTER, LETTER_NUMBER, name_len};
 use super::{Kind, Tokens};
 
 /// What a token is, before we decide which words are keywords.
@@ -123,21 +124,13 @@ enum Stop {
     },
 }
 
-/// Java identifiers, without the characters that they ignore. Groovy's
+/// The length of the identifier at the start of `s`, or 0. Identifiers
+/// are Java's, without the characters that those ignore. Groovy's
 /// `JavaLetter` and `JavaLetterOrDigit` leave those out.
-#[derive(Logos)]
-enum Ident {
-    #[regex(r"[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*")]
-    Ident,
-}
-
-/// The length of the identifier at the start of `s`, or 0.
 fn ident_len(s: &str) -> usize {
-    let mut lex = Ident::lexer(s);
-    match lex.next() {
-        Some(Ok(Ident::Ident)) if lex.span().start == 0 => lex.span().end,
-        _ => 0,
-    }
+    let start = LETTER | LETTER_NUMBER | CURRENCY | CONNECTOR;
+    let part = start | DIGIT | COMBINING_MARK;
+    name_len(s, |c| start.has(c), |c| part.has(c))
 }
 
 /// The length of the name after a `$` in a GString, which can't have a

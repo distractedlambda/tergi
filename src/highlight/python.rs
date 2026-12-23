@@ -15,6 +15,7 @@ use std::ops::Range;
 
 use logos::{Lexer, Logos};
 
+use super::unicode::{XID_CONTINUE, XID_START, rest_of_name, whole_name};
 use super::{Kind, Tokens};
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +51,12 @@ enum Token {
     #[regex(r"0[bB](_?[01])+")]
     Number,
 
-    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*")]
+    // The patterns only match ASCII, and the callbacks go on from there
+    // (see `unicode`).
+    #[regex(r"[A-Za-z_][A-Za-z0-9_]*", |lex| rest_of_name(lex, |c| XID_CONTINUE.has(c)))]
+    #[regex(r"[^\x00-\x7F]", |lex| {
+        whole_name(lex, |c| XID_START.has(c), |c| XID_CONTINUE.has(c))
+    })]
     Word,
 
     #[token("...")]

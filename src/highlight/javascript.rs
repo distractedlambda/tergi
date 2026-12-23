@@ -23,12 +23,12 @@
 
 use logos::{Lexer, Logos};
 
+use super::unicode::{ID_CONTINUE, ID_START, rest_of_name, whole_name};
 use super::{Kind, Language, Tokens};
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
 // White space and line terminators, as the standard lists them.
 #[logos(skip r"[\t\n\x0B\x0C\r \u{A0}\u{FEFF}\u{2028}\u{2029}\p{Zs}]+")]
-#[logos(subpattern ident = r"[\p{ID_Start}$_][\p{ID_Continue}$\u{200C}\u{200D}]*")]
 enum Token {
     #[regex(r"//[^\n\r\u{2028}\u{2029}]*", allow_greedy = true)]
     #[token("/*", block_comment)]
@@ -51,8 +51,11 @@ enum Token {
     Number,
 
     // A word is a keyword or a name depending on where it is, so `lex`
-    // sorts them out. `#` starts the name of a private class member.
-    #[regex(r"#?(?&ident)")]
+    // sorts them out. `#` starts the name of a private class member. The
+    // patterns only match ASCII, and the callbacks go on from there (see
+    // `unicode`).
+    #[regex(r"#?[A-Za-z$_][A-Za-z0-9$_]*", |lex| rest_of_name(lex, is_part))]
+    #[regex(r"#?[^\x00-\x7F]", |lex| whole_name(lex, |c| ID_START.has(c), is_part), priority = 1)]
     Word,
 
     #[token("++")]
@@ -88,6 +91,11 @@ enum Token {
 
     #[token("@")]
     Decorator,
+}
+
+/// Whether `c` can go on with a name.
+fn is_part(c: char) -> bool {
+    ID_CONTINUE.has(c) || matches!(c, '$' | '\u{200C}' | '\u{200D}')
 }
 
 /// Skip to the end of a block comment. Block comments don't nest.

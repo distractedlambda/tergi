@@ -759,6 +759,16 @@ name unless the user turns off rainbow identifiers (see below). The theme maps k
 colors when the line is drawn, so switching themes doesn't need to lex
 anything again.
 
+Logos turns a pattern into a state machine over bytes, with a function
+for each state. A Unicode class such as `\p{XID_Start}` makes hundreds
+of those, tens of kilobytes of code for each lexer that has one. So the
+patterns only match the ASCII part of a name, or one character that
+isn't ASCII, and a callback goes on from there. It looks characters up
+in a table that all lexers share (`unicode.rs`). `build.rs` makes the
+table from the data in `regex-syntax`, the crate that Logos reads its
+patterns with. A lexer that needs another class adds it to `CLASSES`
+there.
+
 Only files that appear on screen are highlighted.
 `request_visible_highlights` runs while drawing, after the layout and
 before anything is drawn. It asks for every file with a row on screen

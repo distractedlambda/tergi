@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use logos::{Lexer, Logos};
 
+use super::unicode::{XID_CONTINUE, XID_START, non_ascii};
 use super::{Kind, Language, Tokens};
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +53,12 @@ enum Token {
     // A preprocessing number. It takes in letters, dots, signs after an
     // exponent and digit separators, so `0x1e+1` and `1'000` are each one
     // token, as they are for the compiler. Only an ASCII letter, digit or
-    // underscore can follow a digit separator.
-    #[regex(r"\.?[0-9](\p{XID_Continue}|(?&ucn)|\.|'[0-9A-Za-z_]|[eEpP][+-])*")]
+    // underscore can follow a digit separator. The pattern only matches
+    // ASCII, and `number_rest` goes on from there.
+    #[regex(
+        r"\.?[0-9]([0-9A-Za-z_]|(?&ucn)|\.|'[0-9A-Za-z_]|[eEpP][+-])*",
+        number_rest
+    )]
     Number,
 
     #[token("#")]
@@ -74,9 +79,73 @@ enum Token {
     #[regex(r"[()\[\]{};,:.]|::|\.\.\.|->|<%|%>")]
     Punctuation,
 
-    // Compilers allow `$` in names.
-    #[regex(r"([\p{XID_Start}_$]|(?&ucn))([\p{XID_Continue}$]|(?&ucn))*")]
+    // Compilers allow `$` in names. These patterns only match ASCII too.
+    #[regex(r"([A-Za-z_$]|(?&ucn))([0-9A-Za-z_$]|(?&ucn))*", name_rest)]
+    #[regex(r"[^\x00-\x7F]", name)]
     Ident,
+}
+
+/// The length of the universal character name at the start of `s`, or 0.
+fn ucn_len(s: &str) -> usize {
+    let digits = match s.as_bytes() {
+        [b'\\', b'u', ..] => 4,
+        [b'\\', b'U', ..] => 8,
+        _ => return 0,
+    };
+    match s.as_bytes().get(2..2 + digits) {
+        Some(hex) if hex.iter().all(u8::is_ascii_hexdigit) => 2 + digits,
+        _ => 0,
+    }
+}
+
+/// The length of the character at the start of `s`, or of the universal
+/// character name there, if it can go on with a name. Otherwise it's 0.
+fn name_part_len(s: &str) -> usize {
+    match s.chars().next() {
+        Some(c) if c == '$' || XID_CONTINUE.has(c) => c.len_utf8(),
+        _ => ucn_len(s),
+    }
+}
+
+/// The same for a number, which also takes in dots, digit separators and
+/// the signs of exponents.
+fn number_part_len(s: &str) -> usize {
+    match s.as_bytes() {
+        [b'.', ..] => 1,
+        [b'$', ..] => 0,
+        [b'\'', b, ..] if b.is_ascii_alphanumeric() || *b == b'_' => 2,
+        [b'e' | b'E' | b'p' | b'P', b'+' | b'-', ..] => 2,
+        _ => name_part_len(s),
+    }
+}
+
+/// Go on with a name or a number that Logos stopped at a character that
+/// isn't ASCII. `part` finds the length of the next part of it.
+fn rest(lex: &mut Lexer<Token>, part: fn(&str) -> usize) {
+    if non_ascii(lex.remainder()) {
+        while let n @ 1.. = part(lex.remainder()) {
+            lex.bump(n);
+        }
+    }
+}
+
+fn number_rest(lex: &mut Lexer<Token>) {
+    rest(lex, number_part_len);
+}
+
+fn name_rest(lex: &mut Lexer<Token>) {
+    rest(lex, name_part_len);
+}
+
+/// Read a name that starts with a character that isn't ASCII.
+fn name(lex: &mut Lexer<Token>) -> bool {
+    let starts = lex.slice().chars().all(|c| XID_START.has(c));
+    if starts {
+        while let n @ 1.. = name_part_len(lex.remainder()) {
+            lex.bump(n);
+        }
+    }
+    starts
 }
 
 /// The length of the line splice at the start of `s`, if it starts with

@@ -1929,6 +1929,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "redb",
+ "regex-syntax",
  "rustix",
  "saphyr-parser",
  "serde",

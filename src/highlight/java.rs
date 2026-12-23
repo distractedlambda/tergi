@@ -12,6 +12,10 @@ use std::ops::Range;
 
 use logos::{Lexer, Logos};
 
+use super::unicode::{
+    COMBINING_MARK, CONNECTOR, CURRENCY, DIGIT, FORMAT, LETTER, LETTER_NUMBER, rest_of_name,
+    whole_name,
+};
 use super::{Kind, Tokens};
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +36,13 @@ enum Token {
     #[regex(r"\.?[0-9]", number)]
     Number,
 
-    // Character.isJavaIdentifierStart and isJavaIdentifierPart, which
-    // take in currency symbols such as `$`, connectors such as `_`, and
-    // the control characters that names ignore.
+    // The patterns only match ASCII, and the callbacks go on from there
+    // (see `unicode`).
     #[regex(
-        r"[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}\p{Cf}\x00-\x08\x0E-\x1B\x7F-\u{9F}]*"
+        r"[A-Za-z$_][A-Za-z0-9$_\x00-\x08\x0E-\x1B\x7F]*",
+        |lex| rest_of_name(lex, is_part)
     )]
+    #[regex(r"[^\x00-\x7F]", |lex| whole_name(lex, is_start, is_part))]
     Word,
 
     // javac's operators, as the longest one that matches. Every prefix
@@ -78,6 +83,19 @@ enum Token {
 
     #[token("@")]
     At,
+}
+
+/// `Character.isJavaIdentifierStart`, which takes in currency symbols such
+/// as `$` and connectors such as `_`.
+fn is_start(c: char) -> bool {
+    (LETTER | LETTER_NUMBER | CURRENCY | CONNECTOR).has(c)
+}
+
+/// `Character.isJavaIdentifierPart`, which also takes in the control
+/// characters that names ignore.
+fn is_part(c: char) -> bool {
+    (LETTER | LETTER_NUMBER | CURRENCY | CONNECTOR | DIGIT | COMBINING_MARK | FORMAT).has(c)
+        || matches!(c, '\0'..='\x08' | '\x0E'..='\x1B' | '\x7F'..='\u{9F}')
 }
 
 /// Skip to the end of the line. A `\r` ends it too.

@@ -36,6 +36,7 @@ mod shrubbery;
 mod swift;
 mod tex;
 mod toml;
+mod unicode;
 mod verilog;
 mod vhdl;
 mod xml;

@@ -16,8 +16,7 @@
 //! as keywords, and which names belong to annotations and labels.
 //! `dev/reference/kotlin` checks both against the compiler.
 
-use logos::Logos;
-
+use super::unicode::{DIGIT, LETTER, name_len};
 use super::{Kind, Tokens};
 
 // ---------------------------------------------------------------------
@@ -311,29 +310,20 @@ struct Tok {
     ty: Ty,
 }
 
-#[derive(Logos)]
-enum Ident {
-    // `[:letter:]` and `[:digit:]` of JFlex are the Unicode categories L
-    // and Nd.
-    #[regex(r"[\p{L}_][\p{L}_\p{Nd}]*")]
-    Word,
-    #[regex(r"\p{Nd}")]
-    Digit,
+/// Whether `c` can go on with a name. `[:letter:]` and `[:digit:]` of
+/// JFlex are the Unicode categories L and Nd.
+fn ident_part(c: char) -> bool {
+    c == '_' || (LETTER | DIGIT).has(c)
 }
 
 /// The length of the name at the start of `s`, or 0.
 fn word_len(s: &str) -> usize {
-    let mut lex = Ident::lexer(s);
-    match lex.next() {
-        Some(Ok(Ident::Word)) => lex.span().end,
-        _ => 0,
-    }
+    name_len(s, |c| c == '_' || LETTER.has(c), ident_part)
 }
 
 /// Whether `s` starts with a character that can go on with a name.
 fn ident_part_at(s: &str) -> bool {
-    let mut lex = Ident::lexer(s);
-    lex.next().is_some_and(|t| t.is_ok())
+    s.starts_with(ident_part)
 }
 
 /// What the lexer is inside of.

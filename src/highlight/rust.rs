@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use logos::{Lexer, Logos};
 
+use super::unicode::{self, EMOJI, XID_CONTINUE, XID_START, non_ascii, run_len};
 use super::{Kind, Tokens};
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +23,6 @@ use super::{Kind, Tokens};
 // Where the body of the last string or character ends in its token, at
 // its closing quote or at the end of a token that has none.
 #[logos(extras = usize)]
-// An identifier or keyword, as the reference defines it with Unicode's
-// XID_Start and XID_Continue.
-#[logos(subpattern ident = r"[\p{XID_Start}_]\p{XID_Continue}*")]
-// An emoji that can't be part of an identifier.
-#[logos(subpattern emoji = r"[\p{Emoji}--[\p{ASCII}\p{XID_Continue}]]")]
 enum Token {
     #[regex(r"//[^\n]*", allow_greedy = true)]
     #[token("/*", block_comment)]
@@ -61,60 +57,66 @@ enum Token {
     #[regex(r"[()\[\]{},;:.#$]|::")]
     Punctuation,
 
-    #[regex(r"(?&ident)")]
-    // A raw identifier such as `r#type` is never a keyword.
-    #[regex(r"r#(?&ident)")]
+    // An identifier or keyword, as the reference defines it with Unicode's
+    // XID_Start and XID_Continue. A raw identifier such as `r#type` is
+    // never a keyword. The patterns only match ASCII, and the callbacks go
+    // on from there (see `unicode`).
+    #[regex(r"(r#)?[A-Za-z_][A-Za-z0-9_]*", word)]
+    #[regex(r"[^\x00-\x7F]", other_word, priority = 1)]
     Ident,
 
     // rustc's lexer reads an emoji, and the identifier characters and
     // emoji around it, as one invalid identifier, to report it.
-    #[regex(r"(?&ident)?(?&emoji)((?&emoji)|\p{XID_Continue})*")]
     InvalidIdent,
 
-    // The strict keywords, except reserved ones that nobody uses yet. Logos
-    // prefers the longest match, so a name that starts with a keyword is
-    // still an identifier.
-    #[token("Self")]
-    #[token("as")]
-    #[token("async")]
-    #[token("await")]
-    #[token("break")]
-    #[token("const")]
-    #[token("continue")]
-    #[token("crate")]
-    #[token("dyn")]
-    #[token("else")]
-    #[token("enum")]
-    #[token("extern")]
-    #[token("fn")]
-    #[token("for")]
-    #[token("if")]
-    #[token("impl")]
-    #[token("in")]
-    #[token("let")]
-    #[token("loop")]
-    #[token("match")]
-    #[token("mod")]
-    #[token("move")]
-    #[token("mut")]
-    #[token("pub")]
-    #[token("ref")]
-    #[token("return")]
-    #[token("self")]
-    #[token("static")]
-    #[token("struct")]
-    #[token("super")]
-    #[token("trait")]
-    #[token("type")]
-    #[token("unsafe")]
-    #[token("use")]
-    #[token("where")]
-    #[token("while")]
+    // `word` finds these.
     Keyword,
-
-    #[token("true")]
-    #[token("false")]
     Bool,
+}
+
+/// Go on with a word after its ASCII characters, and find out whether it's
+/// a keyword. These are the strict ones, except reserved ones that nobody
+/// uses yet.
+fn word(lex: &mut Lexer<Token>) -> Token {
+    if non_ascii(lex.remainder()) && rest_is_invalid(lex) {
+        return Token::InvalidIdent;
+    }
+    // Matching bytes is faster than matching a `str`, which compares it
+    // with one word after the other.
+    match lex.slice().as_bytes() {
+        b"true" | b"false" => Token::Bool,
+        b"Self" | b"as" | b"async" | b"await" | b"break" | b"const" | b"continue" | b"crate"
+        | b"dyn" | b"else" | b"enum" | b"extern" | b"fn" | b"for" | b"if" | b"impl" | b"in"
+        | b"let" | b"loop" | b"match" | b"mod" | b"move" | b"mut" | b"pub" | b"ref" | b"return"
+        | b"self" | b"static" | b"struct" | b"super" | b"trait" | b"type" | b"unsafe" | b"use"
+        | b"where" | b"while" => Token::Keyword,
+        _ => Token::Ident,
+    }
+}
+
+/// Read a word that starts with a character that isn't ASCII, if one can.
+fn other_word(lex: &mut Lexer<Token>) -> Result<Token, ()> {
+    let name = name_len(lex.slice()) > 0;
+    if !name && emoji_len(lex.slice()) == 0 {
+        return Err(());
+    }
+    if rest_is_invalid(lex) || !name {
+        return Ok(Token::InvalidIdent);
+    }
+    Ok(Token::Ident)
+}
+
+/// Skip the rest of a word. Returns whether there's an emoji in it, which
+/// makes it invalid. Emoji can't go on with a raw identifier.
+fn rest_is_invalid(lex: &mut Lexer<Token>) -> bool {
+    lex.bump(continue_len(lex.remainder()));
+    let invalid = !lex.slice().starts_with("r#") && emoji_len(lex.remainder()) > 0;
+    if invalid {
+        lex.bump(run_len(lex.remainder(), |c| {
+            XID_CONTINUE.has(c) || is_emoji(c)
+        }));
+    }
+    invalid
 }
 
 /// Skip to the end of a block comment. Block comments nest.
@@ -166,6 +168,11 @@ fn quoted(lex: &mut Lexer<Token>) {
 }
 
 /// Skip to a quote followed by as many `#`s as the string started with.
+///
+/// Logos calls every callback from one function. This one,
+/// `lifetime_or_char` and `number` are never inlined there, because they
+/// would make it save more registers for every word too.
+#[inline(never)]
 fn raw_string(lex: &mut Lexer<Token>) {
     let hashes = lex.slice().bytes().filter(|&b| b == b'#').count();
     let close = format!("\"{}", "#".repeat(hashes));
@@ -179,15 +186,22 @@ fn raw_string(lex: &mut Lexer<Token>) {
     }
 }
 
-fn unstarted_raw_string(lex: &mut Lexer<Token>) -> bool {
+fn unstarted_raw_string(lex: &mut Lexer<Token>) -> Result<Token, ()> {
+    // A raw identifier that starts with a letter that isn't ASCII.
+    let name = name_len(lex.remainder());
+    if lex.slice() == "r#" && name > 0 {
+        lex.bump(name);
+        return Ok(Token::Ident);
+    }
     lex.bump(lex.remainder().chars().next().map_or(0, char::len_utf8));
-    false
+    Err(())
 }
 
 /// Read what follows a `'` the way rustc's lexer does. It's a lifetime
 /// such as `'a` or a character such as `'a'`. rustc also reads more than
 /// one character between quotes as a character, so that it can report
 /// it, as in `'ab'`.
+#[inline(never)]
 fn lifetime_or_char(lex: &mut Lexer<Token>) -> Token {
     let rest = lex.remainder();
     let mut chars = rest.chars();
@@ -275,6 +289,7 @@ fn suffix(lex: &mut Lexer<Token>) {
 
 /// Find the end of a number the way rustc's lexer does, from its first
 /// digit.
+#[inline(never)]
 fn number(lex: &mut Lexer<Token>) {
     let first = lex.slice().as_bytes()[0];
     let rest = lex.remainder().as_bytes();
@@ -344,48 +359,27 @@ fn exponent(rest: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Characters that names are made of, for the callbacks.
-#[derive(Logos, PartialEq)]
-enum Word {
-    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*")]
-    Name,
-    // Characters that can continue a name but not start one, such as
-    // digits, and what follows them.
-    #[regex(r"[\p{XID_Continue}--[\p{XID_Start}_]]\p{XID_Continue}*")]
-    Rest,
-    // Emoji that can't be part of a name. rustc's lexer reads them as
-    // part of one, to report them.
-    #[regex(r"[\p{Emoji}--[\p{ASCII}\p{XID_Continue}]]+")]
-    Emoji,
+/// Whether `c` is an emoji that can't be part of a name. rustc's lexer
+/// reads them as part of one, to report them.
+fn is_emoji(c: char) -> bool {
+    !c.is_ascii() && EMOJI.has(c) && !XID_CONTINUE.has(c)
 }
 
 /// The length of the name at the start of `s`, or 0 if it doesn't start
 /// with one.
 fn name_len(s: &str) -> usize {
-    let mut lex = Word::lexer(s);
-    match lex.next() {
-        Some(Ok(Word::Name)) => lex.span().end,
-        _ => 0,
-    }
+    unicode::name_len(s, |c| c == '_' || XID_START.has(c), |c| XID_CONTINUE.has(c))
 }
 
 /// The length of the characters at the start of `s` that can continue a
 /// name.
 fn continue_len(s: &str) -> usize {
-    let mut lex = Word::lexer(s);
-    match lex.next() {
-        Some(Ok(Word::Name | Word::Rest)) => lex.span().end,
-        _ => 0,
-    }
+    run_len(s, |c| XID_CONTINUE.has(c))
 }
 
 /// The length of the emoji at the start of `s`.
 fn emoji_len(s: &str) -> usize {
-    let mut lex = Word::lexer(s);
-    match lex.next() {
-        Some(Ok(Word::Emoji)) => lex.span().end,
-        _ => 0,
-    }
+    run_len(s, is_emoji)
 }
 
 /// The length of the shebang line at the start of a file, such as

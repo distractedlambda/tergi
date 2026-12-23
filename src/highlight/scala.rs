@@ -14,8 +14,10 @@
 
 use std::ops::Range;
 
-use logos::Logos;
-
+use super::unicode::{
+    COMBINING_MARK, CURRENCY, DIGIT, ENCLOSING_MARK, FORMAT, ID_CONTINUE, ID_START, LETTER,
+    LETTER_NUMBER, MODIFIER_LETTER, MODIFIER_SYMBOL, SYMBOL,
+};
 use super::{Kind, Tokens};
 
 /// What a token is, before we decide which words are keywords.
@@ -176,68 +178,24 @@ const END_MARKERS: &[&str] = &[
     "if", "while", "for", "match", "try", "new", "throw", "given", "val", "this",
 ];
 
-/// `Character.isUnicodeIdentifierStart` for characters other than ASCII.
-/// The JDK takes it from Unicode's ID_Start, and adds U+2E2F.
-#[derive(Logos, PartialEq)]
-enum IdStart {
-    #[regex(r"[\p{ID_Start}\u{2E2F}]")]
-    Yes,
-}
-
-/// `Character.isUnicodeIdentifierPart` for characters other than ASCII:
-/// ID_Continue, U+2E2F and the characters that names ignore.
-#[derive(Logos, PartialEq)]
-enum IdPart {
-    #[regex(r"[\p{ID_Continue}\u{2E2F}\p{Cf}\u{80}-\u{9F}]")]
-    Yes,
-}
-
-/// Math and other symbols, which the scanner reads as operator characters.
-#[derive(Logos, PartialEq)]
-enum Special {
-    #[regex(r"[\p{Sm}\p{So}]")]
-    Yes,
-}
-
-/// The characters that can start the name of an XML tag.
-#[derive(Logos, PartialEq)]
-enum XmlStart {
-    #[regex(r"[\p{Ll}\p{Lu}\p{Lo}\p{Lt}\p{Nl}_]")]
-    Yes,
-}
-
-/// The characters that can go on with the name of an XML tag.
-#[derive(Logos, PartialEq)]
-enum XmlPart {
-    #[regex(r"[\p{Ll}\p{Lu}\p{Lo}\p{Lt}\p{Nl}_\p{Mc}\p{Me}\p{Mn}\p{Lm}\p{Nd}.:\-]")]
-    Yes,
-}
-
-fn one<'s, L>(c: char, buf: &'s mut [u8; 4]) -> bool
-where
-    L: Logos<'s, Source = str, Extras = ()> + PartialEq,
-{
-    let mut lex = L::lexer(c.encode_utf8(buf));
-    matches!(lex.next(), Some(Ok(_))) && lex.remainder().is_empty()
-}
-
-/// `Character.isUnicodeIdentifierStart`.
+/// `Character.isUnicodeIdentifierStart`. The JDK takes it from Unicode's
+/// ID_Start, and adds U+2E2F.
 fn unicode_start(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphabetic();
     }
-    one::<IdStart>(c, &mut [0; 4])
+    ID_START.has(c) || c == '\u{2E2F}'
 }
 
-/// `Character.isUnicodeIdentifierPart`, which takes in some control
-/// characters.
+/// `Character.isUnicodeIdentifierPart`: ID_Continue, U+2E2F and the
+/// characters that names ignore, some of which are control characters.
 fn unicode_part(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphanumeric()
             || c == '_'
             || matches!(c, '\0'..='\x08' | '\x0E'..='\x1B' | '\x7F');
     }
-    one::<IdPart>(c, &mut [0; 4])
+    (ID_CONTINUE | FORMAT).has(c) || matches!(c, '\u{2E2F}' | '\u{80}'..='\u{9F}')
 }
 
 /// The scanner's `isIdentifierStart`.
@@ -252,7 +210,7 @@ fn ident_part(c: char) -> bool {
 
 /// The scanner's `isSpecial`: a math or other symbol.
 fn special(c: char) -> bool {
-    !c.is_ascii() && one::<Special>(c, &mut [0; 4])
+    !c.is_ascii() && SYMBOL.has(c) && !(CURRENCY | MODIFIER_SYMBOL).has(c)
 }
 
 /// The scanner's `isOperatorPart`.
@@ -266,14 +224,14 @@ fn xml_start(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphabetic() || c == '_';
     }
-    c.len_utf16() == 1 && one::<XmlStart>(c, &mut [0; 4])
+    c.len_utf16() == 1 && (LETTER | LETTER_NUMBER).has(c) && !MODIFIER_LETTER.has(c)
 }
 
 fn xml_part(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphanumeric() || "_.:-".contains(c);
     }
-    c.len_utf16() == 1 && one::<XmlPart>(c, &mut [0; 4])
+    c.len_utf16() == 1 && (LETTER | LETTER_NUMBER | DIGIT | COMBINING_MARK | ENCLOSING_MARK).has(c)
 }
 
 fn is_keyword(w: &str) -> bool {

@@ -207,10 +207,13 @@ highlighting (`highlight/`) lexes the files that come on screen while
 drawing, so the frame already has their colors, up to a budget per
 frame. Larger files go to a background worker, whose results are
 matched to the current document by generation. Each language has its
-own lexer, written with Logos. Colors come from lexing alone.
-Identifiers that get no other color are colored by their names. The
-highlighter always lexes the full text of each side of a diff, never a
-hunk on its own, so a lexer may look ahead across lines.
+own lexer, written with Logos. Colors come from lexing alone. The
+lexers' patterns avoid large Unicode classes such as `\p{XID_Start}`,
+which would add a lot of code to the executable. Callbacks look
+characters up in a table instead (`highlight/unicode.rs`), which
+`build.rs` makes. Identifiers that get no other color are colored by
+their names. The highlighter always lexes the full text of each side of
+a diff, never a hunk on its own, so a lexer may look ahead across lines.
 
 `ui/draw.rs` draws in two phases. First it computes the layout and stores
 it in `App::areas`. Between the phases, it gets the colors of the files
