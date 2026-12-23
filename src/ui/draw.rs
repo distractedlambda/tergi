@@ -559,6 +559,10 @@ fn draw_topbar(app: &App, buf: &mut Buffer, r: Rect) {
     }
 }
 
+/// How many columns each name in terdiff's top bar keeps before the counts
+/// next to them are cut off.
+const TOPBAR_NAME_MIN: u16 = 10;
+
 /// terdiff's top bar names the two sides, and says how many files differ
 /// and how many lines were added and removed.
 fn draw_terdiff_topbar(app: &App, paths: &crate::terdiff::Paths, buf: &mut Buffer, r: Rect) {
@@ -567,9 +571,34 @@ fn draw_terdiff_topbar(app: &App, paths: &crate::terdiff::Paths, buf: &mut Buffe
     let bold = base.add_modifier(Modifier::BOLD);
     let end = r.right().saturating_sub(1);
     let room = |x: u16| end.saturating_sub(x);
+    // The counts, each with the gap in front of it.
+    let mut counts = Vec::new();
+    if let Some(c) = &app.detail.commit
+        && !c.files.is_empty()
+    {
+        let (mut adds, mut dels) = (0, 0);
+        for f in &c.files {
+            let (a, d) = f.added_removed();
+            adds += a;
+            dels += d;
+        }
+        if paths.folders() {
+            let n = c.files.len();
+            let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
+            counts.push((3, files, t.dim));
+        }
+        counts.push((2, format!("+{adds}"), t.add_fg));
+        counts.push((1, format!("−{dels}"), t.del_fg));
+    }
+    let counts_width: u16 = counts
+        .iter()
+        .map(|(gap, s, _)| gap + u16::try_from(width(s, 1)).unwrap_or(u16::MAX))
+        .fold(0, u16::saturating_add);
+    // Each name gets at most half of what the counts leave, so that both
+    // names and the counts show. In a narrow window, the names come first.
+    let names = r.width.saturating_sub(6);
+    let half = (names.saturating_sub(counts_width) / 2).max(TOPBAR_NAME_MIN.min(names / 2));
     let (old, new) = (paths.old_name.to_string(), paths.new_name.to_string());
-    // Each name gets at most half the bar, so that both show.
-    let half = r.width.saturating_sub(6) / 2;
     let mut x = put(
         buf,
         r.x + 1,
@@ -587,37 +616,9 @@ fn draw_terdiff_topbar(app: &App, paths: &crate::terdiff::Paths, buf: &mut Buffe
         room(x + 1),
         bold,
     );
-    let Some(c) = &app.detail.commit else { return };
-    if c.files.is_empty() {
-        return;
+    for (gap, s, color) in counts {
+        x = put(buf, x + gap, r.y, &s, room(x + gap), base.fg(color));
     }
-    let (mut adds, mut dels) = (0, 0);
-    for f in &c.files {
-        let (a, d) = f.added_removed();
-        adds += a;
-        dels += d;
-    }
-    let n = c.files.len();
-    if paths.folders() {
-        let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
-        x = put(buf, x + 3, r.y, &files, room(x + 3), base.fg(t.dim));
-    }
-    x = put(
-        buf,
-        x + 2,
-        r.y,
-        &format!("+{adds}"),
-        room(x + 2),
-        base.fg(t.add_fg),
-    );
-    put(
-        buf,
-        x + 1,
-        r.y,
-        &format!("−{dels}"),
-        room(x + 1),
-        base.fg(t.del_fg),
-    );
 }
 
 fn draw_banner(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {

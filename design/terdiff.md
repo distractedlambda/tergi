@@ -178,11 +178,14 @@ what it had.
 
 ## The window
 
-The top bar names the two sides, the new one after an arrow, each
-cut from its start to half the bar if it's too long, since a path's
-end says the most (`ui::text::truncate_start`). After them come the
-counts: how many files differ, for folders, and how many lines were
-added and removed.
+The top bar names the two sides, the new one after an arrow. After
+them come the counts: how many files differ, for folders, and how many
+lines were added and removed. A name that's too long is cut from its
+start, since a path's end says the most (`ui::text::truncate_start`).
+Each name gets at most half of the room that the counts leave, so the
+counts show however long the paths are. Only in a narrow window, where
+the names would get shorter than `TOPBAR_NAME_MIN`, are the counts cut
+off instead.
 
 The terminal's title is `terdiff:` and the last parts of the two
 names, or one of them when they're the same or the other side is
@@ -231,10 +234,11 @@ through (see "Folders").
   to start it again and clears that when it quits, compares folders,
   and reads a pipe. Its other tests drive the App as terdiff with
   `Ui::terdiff`: the pane is the whole window, the keys that would
-  leave it do nothing, and the menus offer only what `allows`. A
-  change to the files loads them again and keeps the folds and the
-  cursor, "Show anyway" lasts across changes, and the editor opens the
-  new side's file.
+  leave it do nothing, and the menus offer only what `allows`. Long
+  names in the top bar leave room for the counts. A change to the
+  files loads them again and keeps the folds and the cursor, "Show
+  anyway" lasts across changes, and the editor opens the new side's
+  file.
 - `tests/terkit.rs` checks terdiff's help, and that a missing path is
   an error before terdiff takes the terminal.
 - `terdiff_sessions` in `tests/ui_props.rs` takes random steps in

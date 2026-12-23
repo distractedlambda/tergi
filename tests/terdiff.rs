@@ -188,6 +188,25 @@ fn the_pane_is_the_whole_window() {
 }
 
 #[test]
+fn long_names_leave_room_for_the_counts() {
+    let deep = "a-folder-with-a-long-name/".repeat(5);
+    let (old, new) = (format!("{deep}old"), format!("{deep}new"));
+    let dir = folder(&[
+        (&format!("{old}/x.txt"), "1\n"),
+        (&format!("{new}/x.txt"), "2\n"),
+        (&format!("{new}/y.txt"), "y\n"),
+    ]);
+    let d = dir.path();
+    let u = Ui::terdiff(&d.join(&old), &d.join(&new));
+    let screen = u.screen();
+    let bar = screen.lines().next().expect("the top bar");
+    // Both names are cut from the start.
+    assert!(bar.starts_with(" …"), "{bar}");
+    assert!(bar.contains("name/old → …"), "{bar}");
+    assert!(bar.contains("name/new   2 files  +2 −1"), "{bar}");
+}
+
+#[test]
 fn changes_load_again_and_keep_the_pane_as_it_was() {
     let dir = folder(&[
         ("a/one.txt", "1\n"),
