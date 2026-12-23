@@ -11,6 +11,7 @@ pub mod tab;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -1116,6 +1117,13 @@ impl App {
 
     /// Run `fut` in the background, as one of the App's tasks.
     fn spawn(&mut self, fut: impl Future<Output = ()> + Send + 'static) {
+        self.spawn_boxed(Box::pin(fut));
+    }
+
+    /// The futures are boxed because Tokio's code for running a task is
+    /// compiled again for every type of future, which adds up with this
+    /// many of them.
+    fn spawn_boxed(&mut self, fut: Pin<Box<dyn Future<Output = ()> + Send>>) {
         self.tasks.spawn_on(fut, &self.rt);
     }
 
@@ -1837,27 +1845,42 @@ impl App {
         F: Future<Output = Result<String>> + Send + 'static,
     {
         let label = label.into();
+        if let Some(progress) = self.start_op(&label) {
+            let op = f(self.repo.clone(), progress);
+            self.finish_op(label, after, Box::pin(op));
+        }
+    }
+
+    /// Get ready to run an operation, unless one is running already.
+    fn start_op(&mut self, label: &str) -> Option<Progress> {
         if let Some(b) = &self.busy {
             self.set_status(
                 format!("Please wait: {} is still running", b.label),
                 Level::Warn,
             );
-            return;
+            return None;
         }
         self.busy = Some(Busy {
-            label: label.clone(),
+            label: label.to_string(),
             progress: String::new(),
             since: Instant::now(),
         });
         self.finished = None;
         self.update_animating();
-        let repo = self.repo.clone();
         let tx = self.tx.clone();
-        let tx2 = tx.clone();
-        let progress: Progress = Arc::new(move |s: String| {
-            let _ = tx2.send(AppEvent::Progress(s));
-        });
-        let op = f(repo, progress);
+        Some(Arc::new(move |s: String| {
+            let _ = tx.send(AppEvent::Progress(s));
+        }))
+    }
+
+    /// Run `op` in the background, and handle its result when it's done.
+    fn finish_op(
+        &mut self,
+        label: String,
+        after: After,
+        op: Pin<Box<dyn Future<Output = Result<String>> + Send>>,
+    ) {
+        let tx = self.tx.clone();
         self.spawn(async move {
             let result = op.await;
             let _ = tx.send(AppEvent::OpDone(OpResult {

@@ -2,6 +2,7 @@
 //! from async code, numbering background requests, and turning git's paths
 //! into file system paths.
 
+use std::any::Any;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -11,8 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Run blocking work on Tokio's blocking pool. If `f` panics, the panic
 /// carries on in the caller, so it reaches whoever is waiting on the task.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    // Boxed so that Tokio's code for a task is only compiled once, as in
+    // `App::spawn_boxed`.
+    let f: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send> = Box::new(|| Box::new(f()));
     match tokio::task::spawn_blocking(f).await {
-        Ok(v) => v,
+        Ok(v) => *v.downcast().expect("`f` returns a `T`"),
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         // The work was cancelled because the runtime is shutting down. The
         // caller is about to be dropped too, so just wait for that.
