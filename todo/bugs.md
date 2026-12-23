@@ -105,3 +105,59 @@ it in the untracked section. About ten runs since then passed, so it
 looks like a race. One guess is a working directory load that started
 before the unstage finished, which dropped the fold that `MoveFolds`
 moved (see "Folding" in `design/diffs.md`). The cause is unknown.
+
+## A burst of mouse moves draws a frame for each
+
+The main loop means to handle everything that's queued before it draws
+again, so that a burst of mouse moves or wheel steps costs one frame
+(`design/background-work.md`). But it only takes in the app's own events
+that way, with `App::try_recv`. What the terminal sends comes on a
+channel of its own, in `Reader`, since tergi reads the terminal itself,
+and `work` in `src/app/run.rs` takes one thing from it for each frame.
+The loops of terdown and tess do the same. A frame is quick, so it only
+shows when frames are slow, as over a slow connection.
+
+`Reader` would need a way to take what has come without waiting, and
+the loops would have to stop taking input once a key quits or suspends.
+
+## A cancelled search in tess goes on from a match that moved
+
+When a file changes while tess's search prompt is open, and other than
+by growing, Esc brings back the search from before with the match it was
+at in the old text. The next `n` goes on from there if that line is on
+screen, though the match may be somewhere else now. `Viewer::set_text` in
+`src/tess/mod.rs` forgets the current match of the search being typed, but
+not the one of `Prompt::before`. terdown's forgets both.
+
+## "No matches" in tess stays after a pipe brings one
+
+Type a search in tess that finds nothing yet, while a pipe is still
+bringing text. When the text comes that has a match, the match is marked,
+but the bar still says "No matches", and Enter says "Not found". The next
+key in the prompt, or `n`, finds it. `Prompt::note` in `src/tess/mod.rs`
+is what the search found when the last key was typed, and new text
+doesn't change it.
+
+## A small file can show without colors in tess for a moment
+
+tess lexes a text of up to 1 MiB before it draws it, so that it never
+shows plain. But if a large file is replaced with a small one while the
+large one is being lexed in the background, the small one shows plain
+until that's done. `Viewer::lex` in `src/tess/mod.rs` does nothing while
+`lexing` is set, whatever the size of the text.
+
+## tess blames standard output when it can't read a pipe
+
+With standard output that isn't a terminal, tess copies its input there.
+When reading the input fails, the error says "could not write to
+standard output". `copy` in `src/tess/run.rs` gives every error of
+`std::io::copy` that context, and those of reading are among them.
+
+## Copying leaves out characters that take no columns
+
+terdown and tess leave characters without a width, such as a zero-width
+space (U+200B) or a bidi override, out of the text that a drag copies,
+unless they're part of a letter. To see it, select a word with a
+zero-width space in it. The `text` functions in `src/terdown/select.rs`
+and `src/tess/select.rs` put the text together from `ui::text::cells`,
+which skips what isn't drawn.
