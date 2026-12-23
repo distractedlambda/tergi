@@ -92,8 +92,9 @@ writing, so `open` skips those. We don't open the device by its name
 (`ttyname`) instead, because after `su` it still belongs to the other
 user.
 
-The window size comes from `SIGWINCH`, which the main loop gets from
-Tokio and turns into an `Event::Resize`, as crossterm did.
+The window size comes from `SIGWINCH`, which `Session::next`
+(`src/terminal/session.rs`) gets from Tokio and turns into an
+`Event::Resize`, as crossterm did.
 
 ## The parser
 

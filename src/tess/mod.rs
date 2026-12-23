@@ -12,7 +12,6 @@ pub mod select;
 pub mod text;
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use crossterm::event::{
@@ -42,8 +41,6 @@ pub struct Viewer {
     /// What the text is called in the bar: the path it was opened with,
     /// or "standard input".
     pub name: String,
-    /// The file to read again with `r`, if it's a file that can be.
-    pub path: Option<PathBuf>,
     text: Text,
     /// Counts the times the text was replaced, as when the file changes,
     /// so that colors for one that was replaced aren't used.
@@ -158,7 +155,6 @@ impl Viewer {
         let theme = Theme::named(&cfg.theme).unwrap_or_default();
         Viewer {
             name,
-            path: None,
             text: Text::new(cfg.tab_width),
             generation: 0,
             loading: false,

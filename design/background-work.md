@@ -5,13 +5,14 @@ slow runs in the background, and its results come back as events. This
 document explains the loop, the kinds of background work, and the rules
 that keep the UI right when results arrive late or out of order.
 
-The loop is `run` in `src/app/run.rs`. Everything else is in
-`src/app/mod.rs`, apart from `util::blocking` and `util::Generation` in
+The loop is `work` in `src/app/run.rs`, which `serve` calls. What every
+tool's loop does with the terminal is in `src/terminal/session.rs`
+(`terkit.md`). Everything else is in `src/app/mod.rs`, apart from `util::blocking` and `util::Generation` in
 `src/util.rs`.
 
 ## The loop
 
-`run` repeats these steps:
+`work` repeats these steps:
 
 1. Draw a frame. The frame is wrapped in the terminal's synchronized
    update sequences, so the terminal shows it all at once and never a

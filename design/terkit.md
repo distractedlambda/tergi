@@ -73,11 +73,19 @@ Every tool is a module of the one crate, and they share its modules:
   input (`terminal-input.md`). `terminal::take` handles what every
   tool does with the terminal's input, such as asking for its colors
   again, and passes on the rest.
+- `terminal::session`: what every main loop does with the terminal. A
+  `Session` takes the terminal and gives it back, waits for its colors
+  before the first frame, draws frames, sends the title and the
+  pointer's shape when they change, waits for input or a new size, and
+  lets an editor or the shell have the terminal for a while. It also
+  sends the reports that bring the tool back. The loops themselves stay
+  apart, since each tool waits for other things besides.
 - `theme` and `highlight`: themes, and syntax highlighting.
 - `ui::text`: measuring and drawing text (`text-width.md`).
 - `config`: the config file, `~/.config/tergi/config.toml`. terdown
   reads the theme and a few other settings from it, and its own table,
   `[terdown]`. tess reads the theme and a few other settings.
+  `config::follow` watches it for them.
 - `resume`: the reports that bring a tool back.
 - `ui::markdown`: drawing Markdown, for tergi's commit messages and for
   terdown's documents.

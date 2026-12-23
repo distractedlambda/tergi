@@ -158,8 +158,8 @@ changed while nothing watched it. There is no stack to go forward
 again. A search stays on in the next document, as in less.
 
 When the viewer shows another file, the main loop (`Shown` in `run.rs`)
-watches that one instead, and reports the command that opens it to the
-terminal. A change to the file before can still come in after that,
+watches that one instead, and has the `Session` report the command that
+opens it to the terminal. A change to the file before can still come in after that,
 from a read that the old watcher had started, so each change carries
 the number of the watch it came from, and those of an older watch are
 dropped. `--anchor` starts terdown at a heading.

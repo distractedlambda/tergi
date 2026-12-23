@@ -6,6 +6,7 @@
 
 pub mod parse;
 pub mod reader;
+pub mod session;
 
 use std::io::{Stdout, Write, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};

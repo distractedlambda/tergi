@@ -7,9 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use notify::RecommendedWatcher;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::link::{self, Target};
@@ -17,8 +15,8 @@ use super::{How, Request, Viewer};
 use crate::config::{self, Config};
 use crate::resume::Reporter;
 use crate::rex::{self, Rex, Side};
-use crate::terminal::reader::Reader;
-use crate::terminal::{self, ANSWER_WAIT, Mouse, Took};
+use crate::terminal::session::Session;
+use crate::terminal::{self, Mouse, Took};
 use crate::theme::Theme;
 use crate::tool::{self, Launch};
 use crate::ui::markdown;
@@ -51,7 +49,6 @@ pub fn main(launch: &Launch, args: Vec<OsString>) -> ExitCode {
 /// What the main loop waits for.
 enum Next {
     Terminal(Took),
-    Resize,
     /// The file changed, and this is what it holds now, or why it
     /// couldn't be read. The number says which time `Shown` started
     /// watching, since the viewer may show another file by now.
@@ -107,149 +104,88 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
 
     // Changes to the file and to the config come in on one channel.
     let (tx, mut changes) = unbounded_channel::<Next>();
-    let mut watchers = Vec::new();
-    if let Some(p) = config_path
-        .as_deref()
-        .filter(|p| p.parent().is_some_and(|d| d.is_dir()))
-    {
-        let tx = tx.clone();
-        // Without a watcher, the config stays as it was, which is all
-        // that matters here.
-        if let Ok((w, run)) = config::watch(p, move |c| {
-            let _ = tx.send(Next::Config(c));
-        }) {
-            watchers.push(w);
-            tokio::spawn(run);
-        }
-    }
+    let to_loop = tx.clone();
+    let _watcher = config::follow(config_path.as_deref(), move |c| {
+        let _ = to_loop.send(Next::Config(c));
+    });
 
-    let mut winch = signal(SignalKind::window_change())?;
-    terminal::install_panic_hook();
     // terdown takes the mouse to follow links, and selects text itself.
-    let mut term = terminal::setup(Mouse::Capture).context("could not set up the terminal")?;
-    let mut input = match Reader::start() {
-        Ok(input) => input,
-        Err(e) => {
-            terminal::restore();
-            return Err(anyhow::Error::from(e).context("could not read from the terminal"));
-        }
-    };
-
+    let mut session = Session::start(Mouse::Capture)?;
     let mut shown = Shown::default();
     let rex = Rex::from_env();
-    let result = async {
-        // Draw the first frame in the terminal's colors, if it answers in
-        // time.
-        input.ask(true);
-        if let Some(a) = input.wait_for_answers(ANSWER_WAIT).await? {
-            viewer.set_terminal_colors(terminal::answered(&mut input, &a)?);
+    // Draw the first frame in the terminal's colors, if it answers in time.
+    let colors = session.colors().await?;
+    take(&mut viewer, colors);
+    shown.update(&mut viewer, &mut session, launch, &tx);
+    loop {
+        // A link or going back may have shown another file.
+        if viewer.path != shown.path {
+            shown.update(&mut viewer, &mut session, launch, &tx);
         }
-        shown.update(&mut viewer, launch, &tx);
-        let mut title = None;
-        let mut pointer = "default";
-        loop {
-            // A link or going back may have shown another file.
-            if viewer.path != shown.path {
-                shown.update(&mut viewer, launch, &tx);
-            }
-            crossterm::execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
-            term.draw(|f| super::draw::draw(&mut viewer, f))?;
-            crossterm::execute!(term.backend_mut(), EndSynchronizedUpdate)?;
-            let t = viewer.title();
-            if t != title {
-                terminal::set_title(t.as_deref());
-                title = t;
-            }
-            let shape = viewer.pointer();
-            if shape != pointer {
-                terminal::set_pointer(shape);
-                pointer = shape;
-            }
-            if let Some(text) = viewer.clipboard.take() {
-                terminal::copy(&text);
-            }
+        session.draw(|f| super::draw::draw(&mut viewer, f))?;
+        session.show(viewer.title(), viewer.pointer());
+        if let Some(text) = viewer.clipboard.take() {
+            terminal::copy(&text);
+        }
 
-            let next = tokio::select! {
-                i = input.next() => {
-                    let i = i.context("could not read from the terminal")?;
-                    Next::Terminal(terminal::take(&mut input, i)?)
-                }
-                Some(()) = winch.recv() => Next::Resize,
-                Some(change) = changes.recv() => change,
+        let next = tokio::select! {
+            took = session.next() => Next::Terminal(took?),
+            Some(change) = changes.recv() => change,
+        };
+        match next {
+            Next::Terminal(took) => take(&mut viewer, took),
+            // The viewer showed another file since this one changed.
+            Next::File(g, _) if g != shown.generation => {}
+            Next::File(_, Ok(bytes)) => viewer.set_text(text(bytes)),
+            Next::File(_, Err(e)) => {
+                viewer.message = Some((format!("Couldn't read the file again: {e}"), true));
+            }
+            Next::Config(Ok(cfg)) => viewer.set_config(cfg),
+            Next::Config(Err(e)) | Next::Failed(e) => viewer.message = Some((e, true)),
+        }
+        if viewer.quit {
+            session.quit();
+            return Ok(());
+        }
+        if let Some(Request::Open(target, how)) = viewer.request.take() {
+            let to = Opener {
+                launch,
+                rex: rex.as_ref(),
+                tx: &tx,
             };
-            match next {
-                Next::Terminal(Took::Event(e)) => viewer.handle(&e),
-                Next::Terminal(Took::Colors(c)) => viewer.set_terminal_colors(c),
-                Next::Terminal(Took::Nothing) => {}
-                // The next frame lays the document out for the new size.
-                Next::Resize => {}
-                // The viewer showed another file since this one changed.
-                Next::File(g, _) if g != shown.generation => {}
-                Next::File(_, Ok(bytes)) => viewer.set_text(text(bytes)),
-                Next::File(_, Err(e)) => {
-                    viewer.message = Some((format!("Couldn't read the file again: {e}"), true));
-                }
-                Next::Config(Ok(cfg)) => viewer.set_config(cfg),
-                Next::Config(Err(e)) | Next::Failed(e) => viewer.message = Some((e, true)),
-            }
-            if viewer.quit {
-                break;
-            }
-            if let Some(Request::Open(target, how)) = viewer.request.take() {
-                let to = Opener {
-                    launch,
-                    rex: rex.as_ref(),
-                    tx: &tx,
-                };
-                to.open(&mut viewer, target, how).await;
-            }
-            if std::mem::take(&mut viewer.reload) {
-                match &viewer.path {
-                    Some(p) => match tokio::fs::read(p).await {
-                        Ok(bytes) => viewer.set_text(text(bytes)),
-                        Err(e) => {
-                            viewer.message = Some((format!("Couldn't read the file: {e}"), true));
-                        }
-                    },
-                    None => {
-                        viewer.message = Some(("Standard input can't be read again".into(), false));
+            to.open(&mut viewer, target, how).await;
+        }
+        if std::mem::take(&mut viewer.reload) {
+            match &viewer.path {
+                Some(p) => match tokio::fs::read(p).await {
+                    Ok(bytes) => viewer.set_text(text(bytes)),
+                    Err(e) => {
+                        viewer.message = Some((format!("Couldn't read the file: {e}"), true));
                     }
+                },
+                None => {
+                    viewer.message = Some(("Standard input can't be read again".into(), false));
                 }
-            }
-            if std::mem::take(&mut viewer.suspend) {
-                input.stop();
-                terminal::restore();
-                let _ = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
-                terminal::resume(&mut term)?;
-                shown.report();
-                input.resume()?;
-                input.ask(true);
-                if let Some(a) = input.wait_for_answers(ANSWER_WAIT).await? {
-                    viewer.set_terminal_colors(terminal::answered(&mut input, &a)?);
-                }
-                // Restoring the terminal gave back its title and its
-                // pointer.
-                title = None;
-                pointer = "default";
             }
         }
-        anyhow::Ok(())
+        if std::mem::take(&mut viewer.suspend) {
+            let colors = session.suspend().await?;
+            take(&mut viewer, colors);
+        }
     }
-    .await;
-
-    if viewer.quit
-        && let Some(r) = &shown.resume
-    {
-        terminal::write_raw(&r.clear());
-    }
-    input.stop();
-    terminal::restore();
-    drop(watchers);
-    result
 }
 
-/// The file the viewer shows, which is watched for changes, and the
-/// command that the terminal is told brings it back.
+/// Handle what the terminal sent. A new size needs nothing, since each
+/// frame lays the document out for the size there is.
+fn take(viewer: &mut Viewer, took: Took) {
+    match took {
+        Took::Event(e) => viewer.handle(&e),
+        Took::Colors(c) => viewer.set_terminal_colors(c),
+        Took::Nothing => {}
+    }
+}
+
+/// The file the viewer shows, which is watched for changes.
 #[derive(Default)]
 struct Shown {
     path: Option<PathBuf>,
@@ -257,13 +193,18 @@ struct Shown {
     /// How many times this started watching a file. Changes reported for
     /// an earlier one are no longer of the file shown.
     generation: u64,
-    resume: Option<Reporter>,
 }
 
 impl Shown {
     /// Watch the file that `viewer` shows now, and report the command
     /// that opens it again.
-    fn update(&mut self, viewer: &mut Viewer, launch: &Launch, tx: &UnboundedSender<Next>) {
+    fn update(
+        &mut self,
+        viewer: &mut Viewer,
+        session: &mut Session,
+        launch: &Launch,
+        tx: &UnboundedSender<Next>,
+    ) {
         self.path = viewer.path.clone();
         self.generation += 1;
         self.watcher = None;
@@ -289,14 +230,7 @@ impl Shown {
             .as_ref()
             .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()));
         let command = full.as_ref().map(|p| launch.command(&[p.as_os_str()]));
-        self.resume = Reporter::from_env(command.as_deref());
-        self.report();
-    }
-
-    fn report(&self) {
-        if let Some(r) = &self.resume {
-            terminal::write_raw(&r.report());
-        }
+        session.set_resume(Reporter::from_env(command.as_deref()));
     }
 }
 

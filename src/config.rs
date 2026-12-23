@@ -271,6 +271,19 @@ pub fn watch(
     })
 }
 
+/// Watch the config file at `path` in the background, for as long as the
+/// watcher this gives is kept. When it can't be watched, the config stays
+/// as it was, which is all that matters to the tools that never write it.
+pub fn follow(
+    path: Option<&Path>,
+    report: impl Fn(Result<Config, String>) + Send + 'static,
+) -> Option<RecommendedWatcher> {
+    let path = path.filter(|p| p.parent().is_some_and(Path::is_dir))?;
+    let (watcher, run) = watch(path, report).ok()?;
+    tokio::spawn(run);
+    Some(watcher)
+}
+
 /// Watch a file, such as the config file, or a file that terdown or tess
 /// shows. Each time it changes, the future reads it and passes what it
 /// read, or why it couldn't, to `report`. The watcher has to be kept

@@ -7,16 +7,14 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::{Colors, Viewer};
 use crate::config::{self, Config};
 use crate::highlight::{self, Language};
 use crate::resume::Reporter;
-use crate::terminal::reader::Reader;
-use crate::terminal::{self, ANSWER_WAIT, Mouse, Took};
+use crate::terminal::session::Session;
+use crate::terminal::{self, Mouse, Took};
 use crate::tool::{self, Launch};
 
 /// Page through text in the terminal, scrolling long lines sideways.
@@ -68,7 +66,6 @@ pub fn main(launch: &Launch, args: Vec<OsString>) -> ExitCode {
 /// What the main loop waits for.
 enum Next {
     Terminal(Took),
-    Resize,
     /// The next piece of a pipe's text.
     Piece(Vec<u8>),
     /// The pipe has closed, or couldn't be read, and why.
@@ -80,126 +77,101 @@ enum Next {
     Lexed(Colors),
 }
 
-/// Where the text comes from.
+/// The text to show.
 enum Input {
-    /// A file, which is read at once and watched for changes.
-    File(PathBuf, Vec<u8>),
+    /// Text that was read at once: a file's, or what came from standard
+    /// input when that's the terminal too.
+    Whole(Vec<u8>),
     /// Something to read a piece at a time, as it comes: standard input,
     /// or a file that isn't a regular one, such as a named pipe or the
-    /// `<(...)` of a shell. Its path, if it has one, may name its
-    /// language.
-    Pipe(Option<PathBuf>, Box<dyn Read + Send>),
-    /// Text read before the terminal was set up, from standard input when
-    /// that's the terminal too.
-    Read(Vec<u8>),
+    /// `<(...)` of a shell.
+    Pipe(Box<dyn Read + Send>),
 }
 
-/// Open what the command line names.
-fn open(file: Option<PathBuf>) -> Result<Input> {
-    let stdin = || -> Result<Input> {
+/// Open what the command line names, and give its path, if it has one.
+fn open(file: Option<PathBuf>) -> Result<(Option<PathBuf>, Input)> {
+    let mut stdin = std::io::stdin();
+    if file.is_none() && stdin.is_terminal() {
+        bail!("give it a file to show, or pipe text to it");
+    }
+    let mut bytes = Vec::new();
+    let Some(p) = file.filter(|p| p.as_os_str() != "-") else {
+        if !stdin.is_terminal() {
+            return Ok((None, Input::Pipe(Box::new(stdin))));
+        }
         // The keys come from the terminal too, so the text has to come
         // first, up to the end of the input (Ctrl+D).
-        if std::io::stdin().is_terminal() {
-            let mut bytes = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut bytes)
-                .context("could not read standard input")?;
-            return Ok(Input::Read(bytes));
-        }
-        Ok(Input::Pipe(None, Box::new(std::io::stdin())))
+        stdin
+            .read_to_end(&mut bytes)
+            .context("could not read standard input")?;
+        return Ok((None, Input::Whole(bytes)));
     };
-    match file {
-        Some(p) if p.as_os_str() == "-" => stdin(),
-        Some(p) => {
-            let mut f = std::fs::File::open(&p)
-                .with_context(|| format!("could not read {}", p.display()))?;
-            let meta = f
-                .metadata()
-                .with_context(|| format!("could not read {}", p.display()))?;
-            if meta.is_dir() {
-                bail!("{} is a folder", p.display());
-            }
-            if !meta.is_file() {
-                return Ok(Input::Pipe(Some(p), Box::new(f)));
-            }
-            let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)
-                .with_context(|| format!("could not read {}", p.display()))?;
-            Ok(Input::File(p, bytes))
-        }
-        None if !std::io::stdin().is_terminal() => stdin(),
-        None => bail!("give it a file to show, or pipe text to it"),
+    let why = || format!("could not read {}", p.display());
+    let mut f = std::fs::File::open(&p).with_context(why)?;
+    let meta = f.metadata().with_context(why)?;
+    if meta.is_dir() {
+        bail!("{} is a folder", p.display());
     }
+    let input = if meta.is_file() {
+        f.read_to_end(&mut bytes).with_context(why)?;
+        Input::Whole(bytes)
+    } else {
+        Input::Pipe(Box::new(f))
+    };
+    Ok((Some(p), input))
 }
 
 async fn run(launch: &Launch, cli: Cli) -> Result<()> {
-    let source = open(cli.file)?;
+    let (path, input) = open(cli.file)?;
     if !std::io::stdout().is_terminal() {
-        return copy(source);
+        return copy(input);
     }
     let config_path = Config::path();
     let (cfg, config_error) = config_path.as_deref().map(Config::load).unwrap_or_default();
     let (tx, mut changes) = unbounded_channel::<Next>();
-    // The file that `r` reads again and that's watched, if it's one that
-    // can be read again, and the path that names the language, if there's
-    // one.
-    let (file, path) = match &source {
-        Input::File(p, _) => (Some(p.clone()), Some(p.clone())),
-        Input::Pipe(p, _) => (None, p.clone()),
-        Input::Read(_) => (None, None),
-    };
     let name = path
         .as_ref()
         .map_or_else(|| "standard input".to_owned(), |p| p.display().to_string());
+    // The file that `r` reads again and that's watched, if it can be read
+    // again.
+    let file = path.as_deref().filter(|_| matches!(input, Input::Whole(_)));
     let mut viewer = Viewer::new(name, cfg);
     viewer.numbers = cli.line_numbers;
-    viewer.path.clone_from(&file);
     if let Some(e) = config_error {
         viewer.message = Some((e, true));
     }
-    match source {
-        Input::File(_, bytes) | Input::Read(bytes) => {
+    match input {
+        Input::Whole(bytes) => {
             viewer.push(&bytes);
             viewer.end();
         }
-        Input::Pipe(_, from) => {
+        Input::Pipe(from) => {
             viewer.loading = true;
             stream(from, tx.clone())?;
         }
     }
     // A file's name or its `#!` line picks its language, unless the
-    // command line names one. A pipe has only its name, if it has one.
-    let lang = match &cli.lang {
+    // command line names one. A pipe has only its name, if it has one,
+    // since none of its text has come yet.
+    viewer.lang = match &cli.lang {
         Some(l) => l.lang,
-        None => path.as_ref().and_then(|p| {
-            let text = file.as_ref().map(|_| viewer.text().as_str());
-            highlight::language_of(&p.to_string_lossy(), text.as_slice())
-        }),
+        None => path
+            .as_ref()
+            .and_then(|p| highlight::language_of(&p.to_string_lossy(), &[viewer.text().as_str()])),
     };
-    viewer.lang = lang;
 
-    let mut watchers = Vec::new();
-    if let Some(p) = config_path
-        .as_deref()
-        .filter(|p| p.parent().is_some_and(|d| d.is_dir()))
-    {
-        let tx = tx.clone();
-        // Without a watcher, the config stays as it was, which is all
-        // that matters here.
-        if let Ok((w, run)) = config::watch(p, move |c| {
-            let _ = tx.send(Next::Config(c));
-        }) {
-            watchers.push(w);
-            tokio::spawn(run);
-        }
-    }
-    if let Some(p) = &file {
+    let to_loop = tx.clone();
+    let _config_watcher = config::follow(config_path.as_deref(), move |c| {
+        let _ = to_loop.send(Next::Config(c));
+    });
+    let mut _file_watcher = None;
+    if let Some(p) = file {
         let tx = tx.clone();
         match config::watch_file(p, move |r| {
             let _ = tx.send(Next::File(r));
         }) {
             Ok((w, run)) => {
-                watchers.push(w);
+                _file_watcher = Some(w);
                 tokio::spawn(run);
             }
             Err(e) => {
@@ -210,9 +182,7 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
 
     // The terminal may start the command again somewhere else, so the
     // file goes by its full path. Text from a pipe can't come back.
-    let full = file
-        .as_ref()
-        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()));
+    let full = file.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_owned()));
     let lang_arg = cli
         .lang
         .map(|l| OsString::from(format!("--lang={}", l.name)));
@@ -226,122 +196,58 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
         launch.command(&args)
     });
     let resume = Reporter::from_env(command.as_deref());
-    let report = || {
-        if let Some(r) = &resume {
-            terminal::write_raw(&r.report());
-        }
-    };
 
-    let mut winch = signal(SignalKind::window_change())?;
-    terminal::install_panic_hook();
     // tess takes the mouse for the wheel, and selects text itself.
-    let mut term = terminal::setup(Mouse::Capture).context("could not set up the terminal")?;
-    let mut input = match Reader::start() {
-        Ok(input) => input,
-        Err(e) => {
-            terminal::restore();
-            return Err(anyhow::Error::from(e).context("could not read from the terminal"));
+    let mut session = Session::start(Mouse::Capture)?;
+    // Draw the first frame in the terminal's colors, if it answers in time.
+    let colors = session.colors().await?;
+    apply(&mut viewer, Next::Terminal(colors));
+    session.set_resume(resume);
+    loop {
+        if let Some(job) = viewer.lex() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let colors = crate::util::blocking(move || job.run()).await;
+                let _ = tx.send(Next::Lexed(colors));
+            });
         }
-    };
+        session.draw(|f| super::draw::draw(&mut viewer, f))?;
+        session.show(viewer.title(), viewer.pointer());
+        if let Some(text) = viewer.clipboard.take() {
+            terminal::copy(&text);
+        }
 
-    let result = async {
-        // Draw the first frame in the terminal's colors, if it answers in
-        // time.
-        input.ask(true);
-        if let Some(a) = input.wait_for_answers(ANSWER_WAIT).await? {
-            viewer.set_terminal_colors(terminal::answered(&mut input, &a)?);
-        }
-        report();
-        let mut title = None;
-        let mut pointer = "default";
-        loop {
-            if let Some(job) = viewer.lex() {
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    let colors = crate::util::blocking(move || job.run()).await;
-                    let _ = tx.send(Next::Lexed(colors));
-                });
-            }
-            crossterm::execute!(term.backend_mut(), BeginSynchronizedUpdate)?;
-            term.draw(|f| super::draw::draw(&mut viewer, f))?;
-            crossterm::execute!(term.backend_mut(), EndSynchronizedUpdate)?;
-            let t = viewer.title();
-            if t != title {
-                terminal::set_title(t.as_deref());
-                title = t;
-            }
-            let shape = viewer.pointer();
-            if shape != pointer {
-                terminal::set_pointer(shape);
-                pointer = shape;
-            }
-            if let Some(text) = viewer.clipboard.take() {
-                terminal::copy(&text);
-            }
-
-            let next = tokio::select! {
-                i = input.next() => {
-                    let i = i.context("could not read from the terminal")?;
-                    Next::Terminal(terminal::take(&mut input, i)?)
-                }
-                Some(()) = winch.recv() => Next::Resize,
-                Some(change) = changes.recv() => change,
-            };
-            apply(&mut viewer, next);
-            // Take in what else has come, such as more pieces of a pipe,
-            // before drawing again, but not so much that the keys wait.
-            for _ in 0..DRAIN {
-                match changes.try_recv() {
-                    Ok(next) => apply(&mut viewer, next),
-                    Err(_) => break,
-                }
-            }
-            if viewer.quit {
-                break;
-            }
-            if std::mem::take(&mut viewer.reload) {
-                match &viewer.path {
-                    Some(p) => match tokio::fs::read(p).await {
-                        Ok(bytes) => viewer.set_text(&bytes),
-                        Err(e) => {
-                            viewer.message = Some((format!("Couldn't read the file: {e}"), true));
-                        }
-                    },
-                    None => {
-                        viewer.message = Some(("A pipe can't be read again".into(), false));
-                    }
-                }
-            }
-            if std::mem::take(&mut viewer.suspend) {
-                input.stop();
-                terminal::restore();
-                let _ = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
-                terminal::resume(&mut term)?;
-                report();
-                input.resume()?;
-                input.ask(true);
-                if let Some(a) = input.wait_for_answers(ANSWER_WAIT).await? {
-                    viewer.set_terminal_colors(terminal::answered(&mut input, &a)?);
-                }
-                // Restoring the terminal gave back its title and its
-                // pointer.
-                title = None;
-                pointer = "default";
+        let next = tokio::select! {
+            took = session.next() => Next::Terminal(took?),
+            Some(change) = changes.recv() => change,
+        };
+        apply(&mut viewer, next);
+        // Take in what else has come, such as more pieces of a pipe,
+        // before drawing again, but not so much that the keys wait.
+        for _ in 0..DRAIN {
+            match changes.try_recv() {
+                Ok(next) => apply(&mut viewer, next),
+                Err(_) => break,
             }
         }
-        anyhow::Ok(())
+        if viewer.quit {
+            session.quit();
+            return Ok(());
+        }
+        if std::mem::take(&mut viewer.reload) {
+            match file {
+                Some(p) => {
+                    let read = tokio::fs::read(p).await;
+                    apply(&mut viewer, Next::File(read));
+                }
+                None => viewer.message = Some(("A pipe can't be read again".into(), false)),
+            }
+        }
+        if std::mem::take(&mut viewer.suspend) {
+            let colors = session.suspend().await?;
+            apply(&mut viewer, Next::Terminal(colors));
+        }
     }
-    .await;
-
-    if viewer.quit
-        && let Some(r) = &resume
-    {
-        terminal::write_raw(&r.clear());
-    }
-    input.stop();
-    terminal::restore();
-    drop(watchers);
-    result
 }
 
 /// How many more events the main loop takes in after one before it
@@ -354,10 +260,11 @@ const PIECE: usize = 64 << 10;
 
 fn apply(viewer: &mut Viewer, next: Next) {
     match next {
+        // A new size needs nothing, since each frame lays the text out for
+        // the size there is.
         Next::Terminal(Took::Event(e)) => viewer.handle(&e),
         Next::Terminal(Took::Colors(c)) => viewer.set_terminal_colors(c),
-        // The next frame lays the text out for the new size.
-        Next::Terminal(Took::Nothing) | Next::Resize => {}
+        Next::Terminal(Took::Nothing) => {}
         Next::Piece(bytes) => viewer.push(&bytes),
         Next::End(e) => {
             viewer.end();
@@ -384,24 +291,19 @@ fn stream(mut from: Box<dyn Read + Send>, tx: UnboundedSender<Next>) -> Result<(
         .name("tess-input".into())
         .spawn(move || {
             let mut buf = vec![0; PIECE];
-            loop {
+            let error = loop {
                 match from.read(&mut buf) {
-                    Ok(0) => {
-                        let _ = tx.send(Next::End(None));
-                        return;
-                    }
+                    Ok(0) => break None,
                     Ok(n) => {
                         if tx.send(Next::Piece(buf[..n].to_vec())).is_err() {
                             return;
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        let _ = tx.send(Next::End(Some(e.to_string())));
-                        return;
-                    }
+                    Err(e) => break Some(e.to_string()),
                 }
-            }
+            };
+            let _ = tx.send(Next::End(error));
         })
         .context("could not start reading")?;
     Ok(())
@@ -412,8 +314,8 @@ fn stream(mut from: Box<dyn Read + Send>, tx: UnboundedSender<Next>) -> Result<(
 fn copy(input: Input) -> Result<()> {
     let mut out = std::io::stdout().lock();
     let r = match input {
-        Input::File(_, bytes) | Input::Read(bytes) => out.write_all(&bytes),
-        Input::Pipe(_, mut from) => std::io::copy(&mut from, &mut out).map(|_| ()),
+        Input::Whole(bytes) => out.write_all(&bytes),
+        Input::Pipe(mut from) => std::io::copy(&mut from, &mut out).map(|_| ()),
     };
     match r.and_then(|()| out.flush()) {
         // Whatever reads it, such as `head`, has all it wanted.
