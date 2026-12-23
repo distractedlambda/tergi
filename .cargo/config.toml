@@ -1,5 +1,12 @@
+# `force-unwind-tables=no` makes the executables about 3% smaller. It
+# leaves out how to unwind the stack from the middle of a function's
+# prologue or epilogue. Only profilers and debuggers stop there. The
+# backtrace of a panic unwinds from calls, and those entries stay. On
+# macOS it changes nothing.
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+rustflags = ["-Cforce-unwind-tables=no"]
 
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
+rustflags = ["-Cforce-unwind-tables=no"]
