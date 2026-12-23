@@ -49,8 +49,14 @@ impl<'a> Cell<'a> {
 /// Graphemes with no width, such as a bidi override on its own, are left
 /// out, so they never reach the terminal.
 pub fn cells(text: &str, tab: usize) -> impl Iterator<Item = Cell<'_>> {
+    cells_from(text, tab, 0)
+}
+
+/// Split text into graphemes as `cells` does, for text that starts at
+/// column `col`, such as the rest of a line. That sets how far its tabs
+/// reach, and the columns are counted from the start of the line.
+pub fn cells_from(text: &str, tab: usize, mut col: usize) -> impl Iterator<Item = Cell<'_>> {
     let tab = tab.max(1);
-    let mut col = 0;
     text.grapheme_indices(true).filter_map(move |(byte, g)| {
         let width = if g == "\t" {
             tab - col % tab
@@ -133,6 +139,21 @@ pub fn draw(
     skip: usize,
     max: usize,
     tab: usize,
+    style: impl FnMut(&Cell) -> Style,
+) -> u16 {
+    draw_cells(buf, x, y, cells(text, tab), skip, max, style)
+}
+
+/// Draw cells on row `y` as `draw` does. They can leave out some of the
+/// columns before `skip`, which saves splitting the start of a long line
+/// into graphemes (`cells_from`).
+pub fn draw_cells<'a>(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    cells: impl Iterator<Item = Cell<'a>>,
+    skip: usize,
+    max: usize,
     mut style: impl FnMut(&Cell) -> Style,
 ) -> u16 {
     if max == 0 || !buf.area.contains(Position::new(x, y)) {
@@ -140,7 +161,7 @@ pub fn draw(
     }
     let right = usize::from(buf.area.right()).min(usize::from(x) + max);
     let mut end = x;
-    for cell in cells(text, tab) {
+    for cell in cells {
         if cell.col < skip {
             continue;
         }

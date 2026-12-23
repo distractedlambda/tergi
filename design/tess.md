@@ -56,10 +56,21 @@ Windows's line ends looks as it should. Any other control character
 shows as `�`, as tergi shows them in diffs.
 
 Sideways scrolling stops at the end of the widest line, so `Text` keeps
-that width. Each new line is measured as it comes, and the last line
-again when it grows. Most lines are ASCII without tabs, whose width is
-their length, so they skip splitting into graphemes. Tabs reach
-multiples of `tab_width` from tergi's config.
+that width. Each new line is measured as it comes. When the last line
+grows, measuring goes on from its last cell, which may have grown too,
+as with an accent. Otherwise a long line that comes in many pieces would
+be measured from its start for each one. Most lines are ASCII, where
+every byte is a cell and only tabs are wider than a column, so they skip
+splitting into graphemes. Tabs reach multiples of `tab_width` from
+tergi's config.
+
+A file without newlines, such as minified JavaScript, can be one line of
+many megabytes, so a frame only looks at the part of each line that's on
+screen. `Text::part` finds its bytes, and the colors, the search's marks
+and the drawing go by those. If the line is ASCII without tabs up to the
+right edge, its columns are its bytes, and finding the part takes no
+time. Otherwise it means splitting the line into graphemes from its
+start to the right edge.
 
 The view keeps its first line, `scroll`, and the columns scrolled off
 the left, `hscroll`. Both stop where the text ends, as in terdown. `$`
@@ -77,7 +88,9 @@ come.
 
 When the file changes, the view keeps its first line, since an edit is
 most likely where the reader is. If it follows the end, it stays at the
-end, which suits a log that grows.
+end, which suits a log that grows. When the new text starts with all of
+the old, as a log's does, only the rest is split into lines and measured,
+and the colors, the search's match and the selection stay.
 
 ## Colors
 
@@ -95,16 +108,23 @@ too. `Viewer::lex` lexes the text before each frame when it has grown
 or been replaced since. A text up to `DRAW_LEX_BYTES` (1 MiB) is lexed
 then and there, so that it never shows plain. A larger one is lexed in
 the background, on a copy of the text, by a `LexJob`, and shows plain
-until its colors come back. Only one job runs at a time. If more has
-come by the time it's done, the next frame starts another, on all that
-has come. So a pipe that keeps bringing text is lexed again and again,
-from its start each time, but never twice at once.
+until its colors come back. Only one job runs at a time.
+
+A pipe that brings a line now and then would have all its text lexed
+again for each one, from the start. That took all of a core for 8 MiB of
+Rust with a line every 20 ms. So while a pipe is open, its text is only
+lexed again when the screen comes within 64 KiB (`LEX_AHEAD`) of the end
+of what was lexed, or when there's twice as much as then
+(`Viewer::colored`). When the pipe ends, the rest is lexed. A view that
+follows the end of a pipe still has all of it lexed for each frame that
+shows more.
 
 The text in a pipe doesn't change once it has come, so the colors of
 its start stay right while more comes, except near the end of what was
-lexed, where a token may go on into what came after. The next lexing
-gets that right. A file that changes gets new text, and `generation`
-counts those, so that the colors of the text before are dropped.
+lexed, where a token may go on into what came after. The 64 KiB keep
+that off the screen, and the next lexing gets it right. A file that
+changes other than by growing gets new text, and `generation` counts
+those, so that colors found for the text before are dropped.
 
 Only the lines in the first 16 MiB get colors (`LEX_LIMIT`). That takes
 about 60 ms to lex, and its tokens take up to about 50 MB, at 12 bytes
@@ -169,15 +189,16 @@ A pipe can't come back, so tess reports `clear` in its place.
 ## Tests
 
 - The unit tests in `src/tess/text.rs` check how text splits into
-  lines, pieces that end in the middle of a character, and the widths
-  of lines. A property test checks that where a pipe splits the text
-  doesn't change it, and that it decodes as `String::from_utf8_lossy`
-  does.
+  lines, pieces that end in the middle of a character, the widths of
+  lines, and which part of a line is on screen. Property tests check
+  that where a pipe splits the text doesn't change it or its widths,
+  that it decodes as `String::from_utf8_lossy` does, and that the part of
+  a line on screen has the same cells as the whole line does there.
 - The unit tests in `src/tess/mod.rs` scroll and count, scroll
   sideways and toggle line numbers, follow the end as pieces come and
   as the file changes, type searches and go through their matches,
-  lex small texts at once and large ones in the background, and select
-  and copy with the mouse. A property test takes random steps, with
+  lex small texts at once, large ones in the background and a pipe's
+  again only when it's needed, and select and copy with the mouse. A property test takes random steps, with
   keys, pieces of a pipe, new text, sizes, drags and the wheel, and
   checks that the view stays in the text and that drawing doesn't
   panic.
@@ -206,6 +227,9 @@ A pipe can't come back, so tess reports `clear` in its place.
 - A file that keeps changing, such as a busy log, shows again only once
   its writes stop for 100 ms, and then it's read whole again.
 - Only the first 16 MiB get colors.
+- In a line of many megabytes that isn't ASCII, or has tabs, each frame
+  far to the right takes long, since it splits the line up from its
+  start: about a third of a second at 10 MB in a dev build.
 - Search takes plain text, not regular expressions, and keeps no
   history. There is no count of matches.
 - tess shows one text. It has no list of files, marks, or a way to

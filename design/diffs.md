@@ -3221,7 +3221,7 @@ numbers, and a bar in the accent color, which marks a modified file in
 the file headers. It joins the pieces into one text with `inline_text`
 and draws that, coloring each cell by the piece it's in. A removed
 piece takes its syntax colors from the removed line, and the other
-pieces from the added line. `SpanColors` looks those up for both lines
+pieces from the added line. `SpanColors` in `src/theme.rs` looks those up for both lines
 as the cells go by, and `draw_code` uses it too.
 
 ## Tests

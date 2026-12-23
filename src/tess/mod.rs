@@ -18,7 +18,7 @@ use crossterm::event::{
 };
 
 use crate::config::Config;
-use crate::highlight::{DRAW_LEX_BYTES, Kind, Language};
+use crate::highlight::{DRAW_LEX_BYTES, Kind, Language, LineSpans};
 use crate::theme::{TerminalColors, Theme};
 use crate::ui::select::{Place, Selection};
 use crate::ui::textarea::{Outcome, TextArea};
@@ -35,6 +35,10 @@ const SIDEWAYS: usize = 8;
 /// How much of a text gets colors: the lines in its first 16 MiB. Lexing
 /// that takes about 60 ms, and its tokens take up to about 50 MB.
 const LEX_LIMIT: usize = 16 << 20;
+
+/// How much text that was lexed there should be below the screen while
+/// more comes. The last token that was lexed may go on into what comes.
+const LEX_AHEAD: usize = 64 << 10;
 
 /// The text on screen, and where the reader is in it.
 pub struct Viewer {
@@ -98,16 +102,20 @@ pub struct Prompt {
     pub field: TextArea,
     /// Whether it searches up the text, after `?`.
     pub back: bool,
-    /// Where the view was, and the search before this one, which come
-    /// back if the prompt is cancelled.
-    scroll: usize,
-    hscroll: usize,
-    follow: bool,
+    /// Where the view was (`scroll`, `hscroll` and `follow`), and the
+    /// search before this one, which come back if the prompt is cancelled.
+    view: (usize, usize, bool),
     before: Option<Search>,
-    /// Whether the first match is only past an end of the text.
-    wrapped: bool,
+    /// What to say about the first match once the query is submitted, as
+    /// in `Viewer::message`.
+    note: Option<(String, bool)>,
+}
+
+impl Prompt {
     /// Whether the query, which isn't empty, has no match.
-    pub missing: bool,
+    pub fn missing(&self) -> bool {
+        matches!(self.note, Some((_, true)))
+    }
 }
 
 /// The tokens of the start of a text, as byte ranges.
@@ -204,7 +212,11 @@ impl Viewer {
     /// line on, as near as the lines allow. The edit is most likely where
     /// the reader is.
     pub fn set_text(&mut self, bytes: &[u8]) {
-        if bytes == self.text.as_str().as_bytes() {
+        // A log only grows, and what was there stays as it was.
+        if let Some(more) = bytes.strip_prefix(self.text.as_str().as_bytes()) {
+            self.text.push(more);
+            self.text.finish();
+            self.clamp();
             return;
         }
         self.text = Text::whole(bytes, self.cfg.tab_width);
@@ -237,17 +249,28 @@ impl Viewer {
         }
     }
 
-    /// Where the text to lex ends: the end of the last line that starts
-    /// in the first `LEX_LIMIT` bytes.
+    /// Where the text to lex ends: the end of the last line that's all in
+    /// the first `LEX_LIMIT` bytes.
     fn lex_end(&self) -> usize {
-        let text = self.text.as_str();
-        if text.len() <= LEX_LIMIT {
-            return text.len();
+        let len = self.text.as_str().len();
+        if len <= LEX_LIMIT {
+            return len;
         }
-        text.as_bytes()[..LEX_LIMIT]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1)
+        self.text.start(self.text.line_at(LEX_LIMIT))
+    }
+
+    /// Whether the colors there are will do for now. While a pipe brings
+    /// text a little at a time, they only have to reach past the screen.
+    /// The rest gets its colors once there is twice as much, so that the
+    /// text isn't lexed from its start each time a line comes, and when
+    /// the pipe ends.
+    fn colored(&self) -> bool {
+        let Some(c) = &self.colors else {
+            return false;
+        };
+        let end = self.lex_end();
+        let shown = self.text.start(self.shown().end);
+        c.len >= end || (self.loading && c.len >= shown + LEX_AHEAD && end < 2 * c.len)
     }
 
     /// Get colors for text that has none yet. A text small enough is
@@ -256,14 +279,10 @@ impl Viewer {
     /// goes to `set_colors`. Only one job runs at a time.
     pub fn lex(&mut self) -> Option<LexJob> {
         let lang = self.lang?;
-        let end = self.lex_end();
-        let done = self
-            .colors
-            .as_ref()
-            .is_some_and(|c| c.generation == self.generation && c.len >= end);
-        if done || self.lexing {
+        if self.lexing || self.colored() {
             return None;
         }
+        let end = self.lex_end();
         let text = &self.text.as_str()[..end];
         if end <= DRAW_LEX_BYTES {
             self.colors = Some(Colors::lex(lang, text, self.generation));
@@ -281,36 +300,31 @@ impl Viewer {
     /// replaced since.
     pub fn set_colors(&mut self, colors: Colors) {
         self.lexing = false;
-        if colors.generation != self.generation {
-            return;
-        }
-        if self.colors.as_ref().is_none_or(|c| c.len <= colors.len) {
+        if colors.generation == self.generation {
             self.colors = Some(colors);
         }
     }
 
-    /// The tokens on line `i` that have colors, as byte ranges of the
-    /// line, in order.
-    pub fn tokens(&self, i: usize) -> Vec<(Range<usize>, Kind)> {
-        let Some(c) = self
-            .colors
-            .as_ref()
-            .filter(|c| c.generation == self.generation)
-        else {
+    /// The tokens that have colors in `part`, which is bytes of line `i`.
+    /// They are whole, as far as they are on the line.
+    pub fn tokens(&self, i: usize, part: &Range<usize>) -> LineSpans {
+        let Some(c) = &self.colors else {
             return Vec::new();
         };
         let start = self.text.start(i);
         let end = start + self.text.line(i).len();
-        let first = c.tokens.partition_point(|t| t.1 as usize <= start);
-        let mut out = Vec::new();
-        for &(s, e, kind) in &c.tokens[first..] {
-            let (s, e) = (s as usize, e as usize);
-            if s >= end {
-                break;
-            }
-            out.push((s.max(start) - start..e.min(end) - start, kind));
-        }
-        out
+        let first = c
+            .tokens
+            .partition_point(|t| t.1 as usize <= start + part.start);
+        c.tokens[first..]
+            .iter()
+            .map(|&(s, e, kind)| (s as usize, e as usize, kind))
+            .take_while(|&(s, ..)| s < start + part.end)
+            .map(|(s, e, kind)| {
+                let (s, e) = (s.max(start) - start, e.min(end) - start);
+                (s as u32, e as u32, kind)
+            })
+            .collect()
     }
 
     /// How many columns the line numbers take, with a blank after them,
@@ -371,19 +385,12 @@ impl Viewer {
         self.follow = false;
         self.scroll = self.scroll.saturating_add_signed(delta);
         self.clamp();
-        if delta > 0 && self.scroll == self.max_scroll() {
-            self.follow = true;
-        }
+        self.follow = delta > 0 && self.scroll == self.max_scroll();
     }
 
     fn hscroll_by(&mut self, delta: isize) {
         self.hscroll = self.hscroll.saturating_add_signed(delta);
         self.clamp();
-    }
-
-    fn top(&mut self) {
-        self.follow = false;
-        self.scroll = 0;
     }
 
     fn bottom(&mut self) {
@@ -461,7 +468,7 @@ impl Viewer {
                 KeyCode::Char('b') => self.scroll_by(-rows),
                 KeyCode::Char('d') => self.scroll_by(half),
                 KeyCode::Char('u') => self.scroll_by(-half),
-                KeyCode::Home => self.top(),
+                KeyCode::Home => self.go_to_line(1),
                 KeyCode::End => self.bottom(),
                 _ => {}
             }
@@ -493,10 +500,7 @@ impl Viewer {
             KeyCode::Char('b') | KeyCode::PageUp => self.scroll_by(-rows),
             KeyCode::Char('d') => self.scroll_by(half),
             KeyCode::Char('u') => self.scroll_by(-half),
-            KeyCode::Char('g' | '<') | KeyCode::Home => match count {
-                Some(line) => self.go_to_line(line),
-                None => self.top(),
-            },
+            KeyCode::Char('g' | '<') | KeyCode::Home => self.go_to_line(count.unwrap_or(1)),
             KeyCode::Char('G' | '>') | KeyCode::End => match count {
                 Some(line) => self.go_to_line(line),
                 None => self.bottom(),
@@ -590,27 +594,22 @@ impl Viewer {
         }
     }
 
-    /// The columns to mark as selected on line `i`.
+    /// The columns to mark as selected on line `i`, which may go on past
+    /// its end.
     pub fn selected(&self, i: usize) -> Option<Range<usize>> {
-        self.selection?.cols(i, 0, self.text.measure(i))
+        self.selection?.cols(i, 0, usize::MAX)
     }
 
-    /// The matches on line `i`, as byte ranges, and whether each one is
-    /// the current match.
-    pub fn marks(&self, i: usize) -> Vec<(Range<usize>, bool)> {
+    /// The matches on line `i` that start before its byte `end`, as byte
+    /// ranges, and whether each one is the current match.
+    pub fn marks(&self, i: usize, end: usize) -> Vec<(Range<usize>, bool)> {
         let Some(s) = &self.search else {
             return Vec::new();
         };
-        s.in_line(self.text.line(i))
+        let at = s.current.as_ref().filter(|h| h.line == i);
+        s.in_line(self.text.line(i), end)
             .into_iter()
-            .map(|r| {
-                let current = s.current.as_ref()
-                    == Some(&Hit {
-                        line: i,
-                        bytes: r.clone(),
-                    });
-                (r, current)
-            })
+            .map(|r| (r.clone(), at.is_some_and(|h| h.bytes == r)))
             .collect()
     }
 
@@ -619,12 +618,9 @@ impl Viewer {
         self.prompt = Some(Prompt {
             field: TextArea::new(false),
             back,
-            scroll: self.scroll,
-            hscroll: self.hscroll,
-            follow: self.follow,
+            view: (self.scroll, self.hscroll, self.follow),
             before: self.search.take(),
-            wrapped: false,
-            missing: false,
+            note: None,
         });
     }
 
@@ -659,30 +655,15 @@ impl Viewer {
             return;
         };
         let query = p.field.text();
-        if self.search.as_ref().map(|s| s.query.as_str()) == Some(query.as_str()) {
+        if self.search.as_ref().is_some_and(|s| s.query == query) {
             return;
         }
-        let (scroll, back) = (p.scroll, p.back);
-        self.scroll = scroll;
-        self.hscroll = p.hscroll;
-        self.follow = p.follow;
-        self.search = None;
-        let (mut wrapped, mut missing) = (false, false);
-        if !query.is_empty() {
-            let s = Search::new(query, back);
-            let next = s.next(&self.text, None, back, scroll..scroll + self.rows());
-            self.search = Some(s);
-            match next {
-                Some((hit, w)) => {
-                    wrapped = w;
-                    self.go(hit);
-                }
-                None => missing = true,
-            }
-        }
+        let back = p.back;
+        (self.scroll, self.hscroll, self.follow) = p.view;
+        self.search = (!query.is_empty()).then(|| Search::new(query, back));
+        let note = self.find(back);
         if let Some(p) = &mut self.prompt {
-            p.wrapped = wrapped;
-            p.missing = missing;
+            p.note = note;
         }
     }
 
@@ -694,20 +675,14 @@ impl Viewer {
             return;
         };
         if p.field.text().is_empty() {
-            self.search = p.before.map(|mut s| {
+            self.search = p.before;
+            if let Some(s) = &mut self.search {
                 s.back = p.back;
-                s
-            });
+            }
             self.next_match(false);
             return;
         }
-        match &self.search {
-            Some(s) if p.missing => {
-                self.message = Some((format!("Not found: {}", s.query), true));
-            }
-            Some(_) if p.wrapped => self.message = Some((wrapped_message(p.back), false)),
-            _ => {}
-        }
+        self.message = p.note;
     }
 
     /// Put the view and the search back as they were before the prompt.
@@ -715,9 +690,7 @@ impl Viewer {
         let Some(p) = self.prompt.take() else {
             return;
         };
-        self.scroll = p.scroll;
-        self.hscroll = p.hscroll;
-        self.follow = p.follow;
+        (self.scroll, self.hscroll, self.follow) = p.view;
         self.search = p.before;
         self.clamp();
     }
@@ -729,24 +702,30 @@ impl Viewer {
             self.message = Some(("Nothing to search for yet: type / first".into(), false));
             return;
         };
-        let back = s.back != reverse;
+        self.message = self.find(s.back != reverse);
+    }
+
+    /// Go to the next match from the current one or the screen, up the
+    /// text if `back`, and give what to say about it, as in `message`.
+    fn find(&mut self, back: bool) -> Option<(String, bool)> {
+        let s = self.search.as_ref()?;
         let rows = self.scroll..self.scroll + self.rows();
         match s.next(&self.text, s.current.as_ref(), back, rows) {
             Some((hit, wrapped)) => {
                 self.go(hit);
-                if wrapped {
-                    self.message = Some((wrapped_message(back), false));
-                }
+                wrapped.then(|| (wrapped_message(back), false))
             }
-            None => self.message = Some((format!("Not found: {}", s.query), true)),
+            None => Some((format!("Not found: {}", s.query), true)),
         }
     }
 
     /// Make `hit` the current match, and bring it into view if it isn't
     /// all on screen, in the middle of it.
     fn go(&mut self, hit: Hit) {
-        let from = self.text.col(hit.line, hit.bytes.start);
-        let to = self.text.col(hit.line, hit.bytes.end);
+        let Range {
+            start: from,
+            end: to,
+        } = self.text.cols(hit.line, &hit.bytes);
         let line = hit.line;
         if let Some(s) = &mut self.search {
             s.current = Some(hit);
@@ -962,8 +941,8 @@ mod tests {
                 bytes: 2..8
             })
         );
-        assert_eq!(v.marks(5), [(2..8, true)]);
-        assert_eq!(v.marks(45), [(6..12, false)]);
+        assert_eq!(v.marks(5, 13), [(2..8, true)]);
+        assert_eq!(v.marks(45, 18), [(6..12, false)]);
         press(&mut v, KeyCode::Enter);
         assert!(v.prompt.is_none() && v.message.is_none());
         // `n` goes on to a match off screen, and puts it in the middle.
@@ -985,7 +964,7 @@ mod tests {
         assert_eq!(v.scroll, 41);
         press(&mut v, KeyCode::Char('x'));
         assert_eq!(v.scroll, 0);
-        assert!(v.prompt.as_ref().unwrap().missing);
+        assert!(v.prompt.as_ref().unwrap().missing());
         press(&mut v, KeyCode::Enter);
         assert_eq!(
             v.message.as_ref().unwrap(),
@@ -1026,29 +1005,76 @@ mod tests {
         assert_eq!(v.hscroll, 0);
     }
 
+    /// The tokens on line `i`.
+    fn tokens(v: &Viewer, i: usize) -> LineSpans {
+        v.tokens(i, &(0..v.text.line(i).len()))
+    }
+
     #[test]
     fn lexes_small_texts_at_once_and_large_ones_in_the_background() {
         let mut v = viewer("fn main() {}\n// done\n");
-        assert!(v.tokens(0).is_empty());
+        assert!(tokens(&v, 0).is_empty());
         v.lang = Some(Language::Rust);
         assert!(v.lex().is_none());
-        assert!(v.tokens(0).contains(&(0..2, Kind::Keyword)));
-        assert_eq!(v.tokens(1), [(0..7, Kind::Comment)]);
+        assert!(tokens(&v, 0).contains(&(0, 2, Kind::Keyword)));
+        assert_eq!(tokens(&v, 1), [(0, 7, Kind::Comment)]);
         assert!(v.lex().is_none(), "nothing more to do");
 
         let big = "// a comment\n".repeat(DRAW_LEX_BYTES / 13 + 1);
         v.set_text(big.as_bytes());
-        assert!(v.tokens(0).is_empty());
+        assert!(tokens(&v, 0).is_empty());
         let job = v.lex().unwrap();
         assert!(v.lex().is_none(), "one job at a time");
         // A job for a text that was replaced since is dropped.
-        v.set_text(format!("{big}x").as_bytes());
+        v.set_text(format!("/{big}").as_bytes());
         v.set_colors(job.run());
-        assert!(v.tokens(0).is_empty());
+        assert!(tokens(&v, 0).is_empty());
         let job = v.lex().unwrap();
         v.set_colors(job.run());
-        assert_eq!(v.tokens(0), [(0..12, Kind::Comment)]);
+        assert_eq!(tokens(&v, 0), [(0, 13, Kind::Comment)]);
         assert!(v.lex().is_none());
+        // A text that only grew keeps its colors until it's lexed again.
+        v.set_text(format!("/{big}// more\n").as_bytes());
+        assert_eq!(tokens(&v, 0), [(0, 13, Kind::Comment)]);
+        assert!(v.lex().is_some());
+    }
+
+    #[test]
+    fn lexes_a_pipe_again_only_when_it_has_to() {
+        let mut v = Viewer::new("standard input".into(), Config::default());
+        v.loading = true;
+        v.lang = Some(Language::Rust);
+        v.layout(80, 10);
+        let lexed = |v: &mut Viewer| {
+            assert!(v.lex().is_none());
+            v.colors.as_ref().unwrap().len
+        };
+        let line = b"// a comment\n";
+        let lines = |n: usize| line.repeat(n);
+        // A little text is lexed each time more comes.
+        v.push(&lines(10));
+        assert_eq!(lexed(&mut v), 130);
+        v.push(line);
+        assert_eq!(lexed(&mut v), 143);
+        // Once there's enough of it past the screen, the rest waits, until
+        // there's twice as much.
+        v.push(&lines(9_989));
+        assert_eq!(lexed(&mut v), 130_000);
+        v.push(&lines(9_999));
+        assert_eq!(lexed(&mut v), 130_000);
+        v.push(line);
+        assert_eq!(lexed(&mut v), 260_000);
+        // Going there gives it colors, and so does the end of the pipe.
+        v.push(line);
+        assert_eq!(lexed(&mut v), 260_000);
+        keys(&mut v, "G");
+        assert_eq!(lexed(&mut v), 260_013);
+        assert_eq!(tokens(&v, 20_000), [(0, 12, Kind::Comment)]);
+        keys(&mut v, "g");
+        v.push(line);
+        assert_eq!(lexed(&mut v), 260_013);
+        v.end();
+        assert_eq!(lexed(&mut v), 260_026);
     }
 
     #[test]
@@ -1068,7 +1094,7 @@ mod tests {
         // margin.
         mouse(&mut v, MouseEventKind::Down(left), 7, 0);
         mouse(&mut v, MouseEventKind::Drag(left), 6, 1);
-        assert_eq!(v.selected(0), Some(6..10));
+        assert_eq!(v.selected(0), Some(6..usize::MAX));
         assert_eq!(v.selected(1), Some(0..6));
         mouse(&mut v, MouseEventKind::Up(left), 6, 1);
         assert_eq!(v.clipboard.take().as_deref(), Some("line\nsecond"));

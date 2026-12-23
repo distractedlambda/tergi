@@ -50,9 +50,14 @@ impl Search {
         }
     }
 
-    /// The matches in `line`, in order, as byte ranges. They don't
-    /// overlap.
-    pub fn in_line(&self, line: &str) -> Vec<Range<usize>> {
+    /// The matches in `line` that start before byte `end`, in order, as
+    /// byte ranges. They don't overlap. There may be some that start later
+    /// too.
+    pub fn in_line(&self, line: &str, end: usize) -> Vec<Range<usize>> {
+        // A character takes up to four bytes, and its lowercase at least
+        // one, so a match that starts before `end` ends before this.
+        let end = end.saturating_add(4 * self.needle.len());
+        let line = &line[..line.ceil_char_boundary(end)];
         let mut out = Vec::new();
         self.find(line, &mut Folded::default(), &mut out);
         out
@@ -63,31 +68,24 @@ impl Search {
         if self.needle.is_empty() {
             return;
         }
-        if !self.fold {
-            out.extend(
-                line.match_indices(self.needle.as_str())
-                    .map(|(i, m)| i..i + m.len()),
-            );
+        let needle = self.needle.as_str();
+        if self.fold && !line.is_ascii() {
+            folded.fold(line);
+            let found = folded.text.match_indices(needle);
+            out.extend(found.map(|(i, m)| folded.source(i)..folded.source_end(i + m.len())));
             return;
         }
         // Lowercase ASCII is as long as the text it comes from, so the
         // matches are where they are in the line.
-        if line.is_ascii() {
+        let text = if self.fold {
             folded.text.clear();
             folded.text.push_str(line);
             folded.text.make_ascii_lowercase();
-            out.extend(
-                folded
-                    .text
-                    .match_indices(self.needle.as_str())
-                    .map(|(i, m)| i..i + m.len()),
-            );
-            return;
-        }
-        folded.fold(line);
-        for (i, m) in folded.text.match_indices(self.needle.as_str()) {
-            out.push(folded.source(i)..folded.source_end(i + m.len()));
-        }
+            &folded.text
+        } else {
+            line
+        };
+        out.extend(text.match_indices(needle).map(|(i, m)| i..i + m.len()));
     }
 
     /// The match to go to next, up the text if `back`, and whether the
@@ -108,48 +106,31 @@ impl Search {
             return None;
         }
         let from = from.filter(|h| rows.contains(&h.line) && h.line < n);
+        let start = match from {
+            Some(h) => h.line,
+            None if back => rows.end.min(n).saturating_sub(1),
+            None => rows.start.min(n - 1),
+        };
         let mut folded = Folded::default();
         let mut found = Vec::new();
-        let mut matches = |line: usize, found: &mut Vec<Range<usize>>| {
-            self.find(text.line(line), &mut folded, found);
-        };
-        let hit = |line: usize, bytes: &Range<usize>| Hit {
-            line,
-            bytes: bytes.clone(),
-        };
-        if back {
-            let start = from.map_or(rows.end.min(n).saturating_sub(1), |h| h.line);
-            for line in (0..=start).rev() {
-                matches(line, &mut found);
-                let before = |m: &&Range<usize>| {
-                    from.is_none_or(|h| line < h.line || m.start < h.bytes.start)
-                };
-                if let Some(m) = found.iter().rfind(before) {
-                    return Some((hit(line, m), false));
-                }
-            }
-            for line in (start..n).rev() {
-                matches(line, &mut found);
-                if let Some(m) = found.last() {
-                    return Some((hit(line, m), true));
-                }
-            }
-        } else {
-            let start = from.map_or(rows.start, |h| h.line);
-            for line in start..n {
-                matches(line, &mut found);
-                let after = |m: &&Range<usize>| {
-                    from.is_none_or(|h| line > h.line || m.start > h.bytes.start)
-                };
-                if let Some(m) = found.iter().find(after) {
-                    return Some((hit(line, m), false));
-                }
-            }
-            for line in 0..=start.min(n - 1) {
-                matches(line, &mut found);
-                if let Some(m) = found.first() {
-                    return Some((hit(line, m), true));
-                }
+        // The line it starts from comes first, for the matches past the
+        // one it's at, and again last, for all of them.
+        for k in 0..=n {
+            let line = (start + if back { n - k } else { k }) % n;
+            self.find(text.line(line), &mut folded, &mut found);
+            let past = |m: &&Range<usize>| match from {
+                Some(h) if k == 0 && back => m.start < h.bytes.start,
+                Some(h) if k == 0 => m.start > h.bytes.start,
+                _ => true,
+            };
+            let next = if back {
+                found.iter().rfind(past)
+            } else {
+                found.iter().find(past)
+            };
+            if let Some(bytes) = next.cloned() {
+                let wrapped = k == n || if back { line > start } else { line < start };
+                return Some((Hit { line, bytes }, wrapped));
             }
         }
         None
@@ -161,21 +142,19 @@ impl Search {
 struct Folded {
     text: String,
     /// For each character of the line, where its lowercase starts in
-    /// `text`, and where it is in the line.
+    /// `text`, and where it is in the line, and then the ends of both.
     chars: Vec<(usize, usize)>,
-    /// The length of the line.
-    len: usize,
 }
 
 impl Folded {
     fn fold(&mut self, line: &str) {
         self.text.clear();
         self.chars.clear();
-        self.len = line.len();
         for (i, c) in line.char_indices() {
             self.chars.push((self.text.len(), i));
             self.text.extend(c.to_lowercase());
         }
+        self.chars.push((self.text.len(), line.len()));
     }
 
     /// Where the character of the line that byte `at` of the lowercase
@@ -188,8 +167,7 @@ impl Folded {
     /// Where the character of the line ends whose lowercase ends at byte
     /// `at`, or goes on past it.
     fn source_end(&self, at: usize) -> usize {
-        let i = self.chars.partition_point(|&(f, _)| f < at);
-        self.chars.get(i).map_or(self.len, |&(_, s)| s)
+        self.chars[self.chars.partition_point(|&(f, _)| f < at)].1
     }
 }
 
@@ -205,7 +183,8 @@ mod tests {
     fn ignores_case_unless_the_query_has_capitals() {
         let found = |query: &str, line: &str| -> Vec<(usize, usize)> {
             let s = Search::new(query.into(), false);
-            s.in_line(line).iter().map(|r| (r.start, r.end)).collect()
+            let found = s.in_line(line, line.len());
+            found.iter().map(|r| (r.start, r.end)).collect()
         };
         let line = "Rust and rust, RUST.";
         assert_eq!(found("rust", line), [(0, 4), (9, 13), (15, 19)]);

@@ -1,13 +1,12 @@
 //! Drawing tess: the lines on screen, and a bar under them.
 
-use std::ops::Range;
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 
-use super::{MARGIN, Viewer};
-use crate::ui::text::{self, put, truncate, width};
+use super::{MARGIN, Prompt, Viewer};
+use crate::theme::SpanColors;
+use crate::ui::text::{cells_from, draw_cells, put, truncate, width};
 use crate::util::one_line;
 
 pub fn draw(v: &mut Viewer, f: &mut Frame) {
@@ -21,7 +20,7 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
     let x = area.x + v.text_x();
     let room = v.room();
     let syntax = t.syntax_colors(v.cfg.rainbow_identifiers);
-    let tab = v.text().tab();
+    let cols = v.hscroll..v.hscroll + room;
     for (y, i) in (area.y..).zip(v.shown()) {
         if gutter > 0 {
             let digits = usize::from(gutter - 1);
@@ -35,37 +34,31 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
                 Style::default().fg(t.dim),
             );
         }
+        // A line can be very long, so only the part on screen is looked
+        // at.
         let line = v.text().line(i);
-        let colors: Vec<(Range<usize>, Option<Color>)> = v
-            .tokens(i)
-            .into_iter()
-            .map(|(r, kind)| {
-                let color = syntax.color(kind, &line[r.clone()]);
-                (r, color)
-            })
-            .collect();
+        let (part, col) = v.text().part(i, &cols);
+        let spans = v.tokens(i, &part);
+        let mut colors = SpanColors::new(line, Some(&spans));
         // What the search found keeps the colors of the text. The match
         // the search is at is drawn in reverse, as less draws them all,
         // which stands out from the others and keeps the text as
         // readable as it was.
-        let marks = v.marks(i);
+        let marks = v.marks(i, part.end);
         let selected = v.selected(i);
-        let (mut c, mut m) = (0, 0);
-        text::draw(buf, x, y, line, v.hscroll, room, tab, |cell| {
+        let mut m = 0;
+        let cells = cells_from(&line[part.clone()], v.text().tab(), col);
+        draw_cells(buf, x, y, cells, v.hscroll, room, |cell| {
+            let byte = part.start + cell.byte;
             let mut style = Style::default();
-            while colors.get(c).is_some_and(|(r, _)| r.end <= cell.byte) {
-                c += 1;
+            if let Some(color) = colors.at(byte, syntax) {
+                style = style.fg(color);
             }
-            if let Some((r, Some(color))) = colors.get(c)
-                && r.start <= cell.byte
-            {
-                style = style.fg(*color);
-            }
-            while marks.get(m).is_some_and(|(r, _)| r.end <= cell.byte) {
+            while marks.get(m).is_some_and(|(r, _)| r.end <= byte) {
                 m += 1;
             }
             if let Some((r, current)) = marks.get(m)
-                && r.start <= cell.byte
+                && r.start <= byte
             {
                 style = if *current {
                     style.add_modifier(Modifier::REVERSED)
@@ -104,7 +97,7 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     if let Some(lang) = v.lang {
         right(lang.name(), Style::default());
     }
-    if v.prompt.as_ref().is_some_and(|p| p.missing) {
+    if v.prompt.as_ref().is_some_and(Prompt::missing) {
         right("No matches", Style::default().fg(t.error));
     }
     if let Some(n) = v.count {

@@ -24,7 +24,7 @@ use crate::git::rebase::RepoState;
 use crate::git::refs::LabelKind;
 use crate::git::words::{Piece, inline_text};
 use crate::highlight::{DRAW_LEX_BYTES, LineSpans};
-use crate::theme::{SyntaxColors, Theme};
+use crate::theme::{SpanColors, SyntaxColors, Theme};
 use crate::ui::markdown;
 use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::text::{self, put, put_line, put_prose, truncate, truncate_start, width};
@@ -1923,49 +1923,6 @@ fn line_colors(t: &Theme, kind: LineKind) -> (Color, Color) {
         LineKind::Add => (t.add_bg, t.add_emph),
         LineKind::Del => (t.del_bg, t.del_emph),
         LineKind::Context => (t.bg, t.bg),
-    }
-}
-
-/// Looks up the syntax colors of a line's bytes, which have to be asked
-/// for in order.
-struct SpanColors<'a> {
-    line: &'a str,
-    spans: Option<&'a LineSpans>,
-    /// The first span that doesn't end before the last byte asked for.
-    i: usize,
-    /// The color of the span at `i`. It can depend on the span's text, so
-    /// it's looked up once for each span rather than for each cell.
-    color: Option<(usize, Option<Color>)>,
-}
-
-impl<'a> SpanColors<'a> {
-    fn new(line: &'a str, spans: Option<&'a LineSpans>) -> Self {
-        SpanColors {
-            line,
-            spans,
-            i: 0,
-            color: None,
-        }
-    }
-
-    fn at(&mut self, byte: usize, colors: SyntaxColors) -> Option<Color> {
-        let sp = self.spans?;
-        while self.i < sp.len() && (sp[self.i].1 as usize) <= byte {
-            self.i += 1;
-        }
-        let &(s, e, kind) = sp.get(self.i)?;
-        if byte < s as usize || e as usize <= byte {
-            return None;
-        }
-        match self.color {
-            Some((i, color)) if i == self.i => color,
-            _ => {
-                let name = self.line.get(s as usize..e as usize).unwrap_or("");
-                let color = colors.color(kind, name);
-                self.color = Some((self.i, color));
-                color
-            }
-        }
     }
 }
 
