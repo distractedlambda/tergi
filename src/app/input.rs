@@ -1310,6 +1310,6 @@ pub fn palette_filter(items: &[ActionDef], query: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, a)| crate::util::fuzzy_score(query.trim(), &a.label).map(|s| (s, i)))
         .collect();
-    scored.sort();
+    scored.sort_unstable();
     scored.into_iter().map(|(_, i)| i).collect()
 }

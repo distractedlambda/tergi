@@ -1080,7 +1080,7 @@ impl App {
             .collect();
         let paths = (folded != doc::default_folds(&c.files)).then(|| {
             let mut paths: Vec<BString> = folded.iter().cloned().collect();
-            paths.sort();
+            paths.sort_unstable();
             paths
         });
         self.save(state::Change::CommitFolds(key.clone(), paths));
@@ -1458,8 +1458,8 @@ impl App {
         }
         let differ = |a: &[ObjectId], b: &[ObjectId]| {
             let (mut a, mut b) = (a.to_vec(), b.to_vec());
-            a.sort();
-            b.sort();
+            a.sort_unstable();
+            b.sort_unstable();
             a != b
         };
         let changed_tips =

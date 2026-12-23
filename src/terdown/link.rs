@@ -218,7 +218,7 @@ fn readme(dir: &Path) -> Option<PathBuf> {
                 && p.is_file()
         })
         .collect();
-    found.sort();
+    found.sort_unstable();
     let best = found
         .iter()
         .position(|p| p.file_name().is_some_and(|n| n == "README.md"))

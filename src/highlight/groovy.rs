@@ -1612,10 +1612,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
             colored.push((tok.r.clone(), kind));
         }
     }
-    colored.sort_by_key(|(r, _)| r.start);
-    for (r, kind) in colored {
-        out.push(r, kind);
-    }
+    out.push_sorted(colored);
 }
 
 #[cfg(test)]

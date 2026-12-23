@@ -845,11 +845,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
         annotation: None,
     };
     state.run();
-    let mut colored = state.out;
-    colored.sort_by_key(|(r, _)| r.start);
-    for (r, kind) in colored {
-        out.push(r, kind);
-    }
+    out.push_sorted(state.out);
 }
 
 #[cfg(test)]

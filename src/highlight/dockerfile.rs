@@ -50,11 +50,7 @@ const INSTRUCTIONS: &[&str] = &[
 pub fn lex(text: &str, out: &mut Tokens) {
     let mut lexer = Lexer::new(text);
     lexer.run();
-    let mut toks = lexer.out;
-    toks.sort_by_key(|(r, _)| r.start);
-    for (r, kind) in toks {
-        out.push(r, kind);
-    }
+    out.push_sorted(lexer.out);
 }
 
 /// A line of the source, without its line break or the carriage returns

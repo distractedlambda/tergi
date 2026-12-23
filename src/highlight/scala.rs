@@ -1154,10 +1154,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
             colored.push((tok.start..tok.end, kind));
         }
     }
-    colored.sort_by_key(|(r, _)| r.start);
-    for (r, kind) in colored {
-        out.push(r, kind);
-    }
+    out.push_sorted(colored);
 }
 
 /// What `Words` knows about where a token is.

@@ -96,10 +96,25 @@ impl Tokens {
         self.0.push((r, kind));
     }
 
+    /// Add tokens that can be out of order, in the order they start.
+    fn push_sorted(&mut self, mut tokens: Vec<(Range<usize>, Kind)>) {
+        sort(&mut tokens);
+        for (r, kind) in tokens {
+            self.push(r, kind);
+        }
+    }
+
     /// Each token, in order.
     pub fn iter(&self) -> impl Iterator<Item = (Range<usize>, Kind)> + '_ {
         self.0.iter().cloned()
     }
+}
+
+/// Sort tokens by where they start. Lexers call this instead of sorting
+/// tokens themselves, because each `sort_by_key` in the code compiles the
+/// whole sort again.
+fn sort(tokens: &mut [(Range<usize>, Kind)]) {
+    tokens.sort_by_key(|(r, _)| r.start);
 }
 
 /// The language that the info string of a fenced code block in Markdown

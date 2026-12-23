@@ -125,7 +125,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
     lexer.eval();
     lexer.finish();
     let mut toks = lexer.toks;
-    toks.sort_by_key(|(r, _)| r.start);
+    super::sort(&mut toks);
     let mut last = 0;
     for (r, kind) in toks {
         // Nothing should overlap, but if something does, the token that

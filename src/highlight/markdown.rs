@@ -29,11 +29,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
     }
     p.close_leaf();
     p.lex_inlines();
-    let mut toks = p.out;
-    toks.sort_by_key(|(r, _)| r.start);
-    for (r, kind) in toks {
-        out.push(r, kind);
-    }
+    out.push_sorted(p.out);
 }
 
 /// The language that the info string of a fenced code block names, as in
