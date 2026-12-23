@@ -7,27 +7,15 @@ use std::path::Path;
 use std::process::Command;
 
 use bstr::ByteSlice as _;
-use sha2::{Digest as _, Sha256};
 use tergi::util::base64;
 
-use crate::common::pty::{Terminal, exe};
+use crate::common::pty::{Terminal, exe, has, reports};
 
 const TOKEN: &str = "a-token-for-terdown";
 
 /// Start `terkit terdown <file>` in `dir`.
 fn terdown(dir: &Path, file: &str, token: Option<&str>) -> Terminal {
-    Terminal::run(
-        &exe(),
-        &["terdown", file],
-        dir,
-        token,
-        |_: &mut Command, _: &Path| {},
-        Vec::new(),
-    )
-}
-
-fn has(out: &[u8], s: &str) -> bool {
-    out.find(s.as_bytes()).is_some()
+    Terminal::tool(&["terdown", file], dir, token)
 }
 
 #[test]
@@ -262,15 +250,8 @@ fn reports_the_file_by_its_full_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("doc.md"), "Text.\n").expect("write");
     let mut t = terdown(dir.path(), "doc.md", Some(TOKEN));
-    t.wait_for("a report", |out| has(out, "\x1b]7577;"), || {});
-    let out = t.output();
-    let start = out.find(b"\x1b]7577;").expect("a report") + 7;
-    let end = start + out[start..].find(b"\x1b\\").expect("the end of the report");
-    let report = std::str::from_utf8(&out[start..end]).expect("UTF-8");
-    let (body, mac) = report.rsplit_once(":mac=").expect("a mac");
-    let hash = Sha256::digest(format!("{body}:{TOKEN}").as_bytes());
-    let expected: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(mac, expected);
+    t.wait_for("a report", |out| !reports(out, TOKEN).is_empty(), || {});
+    let report = reports(&t.output(), TOKEN).remove(0);
     // terdown makes the path absolute from the folder it runs in, which
     // on macOS is the temporary folder after its links.
     let file = dir
@@ -285,7 +266,7 @@ fn reports_the_file_by_its_full_path() {
     ]
     .map(base64)
     .join(",");
-    assert!(body.ends_with(&format!(":argv={argv}")), "{body}");
+    assert!(report.ends_with(&format!(":argv={argv}")), "{report}");
     t.type_bytes(b"q");
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");

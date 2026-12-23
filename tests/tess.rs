@@ -12,7 +12,7 @@ use tergi::highlight::Kind;
 use tergi::theme::Theme;
 use tergi::util::base64;
 
-use crate::common::pty::{Terminal, exe};
+use crate::common::pty::{Terminal, exe, has, reports};
 
 const TOKEN: &str = "a-token-for-tess";
 
@@ -20,18 +20,7 @@ const TOKEN: &str = "a-token-for-tess";
 fn tess(dir: &Path, args: &[&str], token: Option<&str>) -> Terminal {
     let mut all = vec!["tess"];
     all.extend(args);
-    Terminal::run(
-        &exe(),
-        &all,
-        dir,
-        token,
-        |_: &mut Command, _: &Path| {},
-        Vec::new(),
-    )
-}
-
-fn has(out: &[u8], s: &str) -> bool {
-    out.find(s.as_bytes()).is_some()
+    Terminal::tool(&all, dir, token)
 }
 
 /// The text color that the terminal was last told to use before the
@@ -186,12 +175,9 @@ fn reports_the_file_by_its_full_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("notes"), "Text.\n").expect("write");
     let mut t = tess(dir.path(), &["-N", "--lang", "md", "notes"], Some(TOKEN));
-    t.wait_for("a report", |out| has(out, "\x1b]7577;"), || {});
+    t.wait_for("a report", |out| !reports(out, TOKEN).is_empty(), || {});
     t.wait_for("the language", |out| has(out, "Markdown"), || {});
-    let out = t.output();
-    let start = out.find(b"\x1b]7577;").expect("a report") + 7;
-    let end = start + out[start..].find(b"\x1b\\").expect("the end of the report");
-    let report = std::str::from_utf8(&out[start..end]).expect("UTF-8");
+    let report = reports(&t.output(), TOKEN).remove(0);
     // tess makes the path absolute from the folder it runs in, which on
     // macOS is the temporary folder after its links.
     let file = dir
@@ -208,7 +194,7 @@ fn reports_the_file_by_its_full_path() {
     ]
     .map(base64)
     .join(",");
-    assert!(report.contains(&format!(":argv={argv}:mac=")), "{report}");
+    assert!(report.ends_with(&format!(":argv={argv}")), "{report}");
     t.type_bytes(b"q");
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");

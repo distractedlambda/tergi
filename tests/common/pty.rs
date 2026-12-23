@@ -13,6 +13,7 @@ use bstr::{BStr, ByteSlice as _};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
+use sha2::{Digest as _, Sha256};
 use tergi::resume;
 
 use super::Scratch;
@@ -75,8 +76,13 @@ impl Terminal {
         Terminal::run(&exe(), &["tergi"], repo.path(), token, setup, answers)
     }
 
+    /// Run terkit with `args`, a tool's name and its arguments, in `dir`.
+    pub fn tool(args: &[&str], dir: &Path, token: Option<&str>) -> Terminal {
+        Terminal::run(&exe(), args, dir, token, |_, _| {}, Vec::new())
+    }
+
     /// Run `program` with `args` in `dir`, as `start_answering` runs
-    /// tergi. terdown's tests run it this way.
+    /// tergi.
     pub fn run(
         program: &Path,
         args: &[&str],
@@ -220,6 +226,32 @@ impl Terminal {
         let _ = self.ended.recv_timeout(TIMEOUT);
         (status, self.output())
     }
+}
+
+/// Whether `s` is somewhere in `out`.
+pub fn has(out: &[u8], s: &str) -> bool {
+    out.find(s.as_bytes()).is_some()
+}
+
+/// The bodies of the reports in `out`, without their `mac`, after checking
+/// that each `mac` is right for `token`.
+pub fn reports(out: &[u8], token: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = out;
+    while let Some(i) = rest.find(b"\x1b]7577;") {
+        rest = &rest[i + 7..];
+        let Some(end) = rest.find(b"\x1b\\") else {
+            break;
+        };
+        let report = std::str::from_utf8(&rest[..end]).expect("UTF-8 report");
+        let (body, mac) = report.rsplit_once(":mac=").expect("a mac");
+        let hash = Sha256::digest(format!("{body}:{token}").as_bytes());
+        let expected: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(mac, expected, "the mac of {body}");
+        found.push(body.to_owned());
+        rest = &rest[end..];
+    }
+    found
 }
 
 pub fn signal(pid: u32, signal: Signal) {

@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::process::Command;
 
-use bstr::ByteSlice as _;
 use crossterm::event::KeyCode;
 use tergi::app::cmd::{Cmd, Context, Overlay};
 use tergi::app::doc::{Row, Section};
@@ -16,7 +15,7 @@ use tergi::git::diff::DEFAULT_LINE_LIMIT;
 use tergi::terdiff::allows;
 use tergi::util::base64;
 
-use crate::common::pty::{Terminal, exe};
+use crate::common::pty::{Terminal, exe, has};
 use crate::common::ui::Ui;
 
 const TOKEN: &str = "a-token-for-terdiff";
@@ -25,18 +24,7 @@ const TOKEN: &str = "a-token-for-terdiff";
 fn terdiff(dir: &Path, args: &[&str], token: Option<&str>) -> Terminal {
     let mut all = vec!["terdiff"];
     all.extend(args);
-    Terminal::run(
-        &exe(),
-        &all,
-        dir,
-        token,
-        |_: &mut Command, _: &Path| {},
-        Vec::new(),
-    )
-}
-
-fn has(out: &[u8], s: &str) -> bool {
-    out.find(s.as_bytes()).is_some()
+    Terminal::tool(&all, dir, token)
 }
 
 #[test]

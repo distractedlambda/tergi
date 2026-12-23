@@ -9,11 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bstr::{BStr, ByteSlice as _};
 use rustix::process::Signal;
-use sha2::{Digest as _, Sha256};
 use tergi::util::base64;
 
 use crate::common::Scratch;
-use crate::common::pty::{Terminal, exe, signal};
+use crate::common::pty::{Terminal, exe, reports, signal};
 
 /// The token that the tests' terminal gives tergi.
 const TOKEN: &str = "a-token-for-the-tests-0123";
@@ -21,30 +20,9 @@ const TOKEN: &str = "a-token-for-the-tests-0123";
 fn wait_for_reports(t: &Terminal, n: usize, meanwhile: impl FnMut()) {
     t.wait_for(
         &format!("{n} reports"),
-        |out| reports(out).len() >= n,
+        |out| reports(out, TOKEN).len() >= n,
         meanwhile,
     );
-}
-
-/// The bodies of the reports in `out`, without their `mac`, after checking
-/// that each `mac` is right.
-fn reports(out: &[u8]) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = out;
-    while let Some(i) = rest.find(b"\x1b]7577;") {
-        rest = &rest[i + 7..];
-        let Some(end) = rest.find(b"\x1b\\") else {
-            break;
-        };
-        let report = std::str::from_utf8(&rest[..end]).expect("UTF-8 report");
-        let (body, mac) = report.rsplit_once(":mac=").expect("a mac");
-        let hash = Sha256::digest(format!("{body}:{TOKEN}").as_bytes());
-        let expected: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(mac, expected, "the mac of {body}");
-        found.push(body.to_owned());
-        rest = &rest[end..];
-    }
-    found
 }
 
 /// Check that a report is for `pid` and was made just now, and give the
@@ -94,7 +72,7 @@ fn reports_until_the_user_quits() {
     let mut t = Terminal::start(&s, Some(TOKEN));
     let pid = t.pid();
     wait_for_reports(&t, 1, || {});
-    let first = reports(&t.output());
+    let first = reports(&t.output(), TOKEN);
     let (rest, time) = parse(&first[0], pid);
     assert_eq!(rest, argv(s.path()));
 
@@ -102,7 +80,7 @@ fn reports_until_the_user_quits() {
     // run from the shell in the meantime may have reported in its place.
     t.type_bytes(b"\x1a");
     wait_for_reports(&t, 2, || signal(pid, Signal::CONT));
-    let second = reports(&t.output());
+    let second = reports(&t.output(), TOKEN);
     let (rest, later) = parse(&second[1], pid);
     assert_eq!(rest, argv(s.path()));
     assert!(later >= time);
@@ -110,7 +88,7 @@ fn reports_until_the_user_quits() {
     t.type_bytes(b"q");
     let (status, out) = t.finish();
     assert!(status.success(), "{status}");
-    let all = reports(&out);
+    let all = reports(&out, TOKEN);
     assert_eq!(all.len(), 3, "{all:?}");
     let (rest, last) = parse(&all[2], pid);
     assert_eq!(rest, "clear=1");
@@ -127,7 +105,7 @@ fn a_hangup_keeps_the_report() {
     signal(t.pid(), Signal::HUP);
     let pid = t.pid();
     let (_, out) = t.finish();
-    let all = reports(&out);
+    let all = reports(&out, TOKEN);
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(parse(&all[0], pid).0, argv(s.path()));
 }
@@ -158,7 +136,7 @@ fn a_link_reports_itself() {
     let mut t = Terminal::run(&link, &[], s.path(), Some(TOKEN), |_, _| {}, Vec::new());
     let pid = t.pid();
     wait_for_reports(&t, 1, || {});
-    let first = reports(&t.output());
+    let first = reports(&t.output(), TOKEN);
     assert_eq!(
         parse(&first[0], pid).0,
         argv_of(&[link.as_os_str()], s.path())
