@@ -10,18 +10,12 @@
 use std::ops::Range;
 
 use crate::ui::markdown::{Rendered, Wrapped};
+use crate::ui::select::Place;
 use crate::ui::text::cells;
 
 /// The tab width to measure drawn lines with. The renderer replaced
 /// their tabs with spaces already.
 const TAB: usize = 4;
-
-/// A place in the drawn document: a line, and a column in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Place {
-    pub line: usize,
-    pub col: usize,
-}
 
 /// Text that a search found, from the place it starts to the place just
 /// past its last column. Where it goes on past a wrap, it ends on a

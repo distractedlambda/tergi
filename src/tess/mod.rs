@@ -12,7 +12,6 @@ pub mod select;
 pub mod text;
 
 use std::ops::Range;
-use std::time::Instant;
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -21,9 +20,10 @@ use crossterm::event::{
 use crate::config::Config;
 use crate::highlight::{DRAW_LEX_BYTES, Kind, Language};
 use crate::theme::{TerminalColors, Theme};
+use crate::ui::select::{Place, Selection};
 use crate::ui::textarea::{Outcome, TextArea};
+use crate::ui::wheel::{Step, Wheel};
 use search::{Hit, Search};
-use select::{Place, Selection};
 use text::Text;
 
 /// The blank columns on each side of the text.
@@ -89,8 +89,7 @@ pub struct Viewer {
     pub selection: Option<Selection>,
     /// Text for the main loop to copy to the clipboard.
     pub clipboard: Option<String>,
-    /// The way the last wheel step scrolled, sideways or not, and when.
-    last_scroll: Option<(bool, Instant)>,
+    wheel: Wheel,
 }
 
 /// A search being typed in the bar. The view follows the first match as
@@ -180,7 +179,7 @@ impl Viewer {
             press: None,
             selection: None,
             clipboard: None,
-            last_scroll: None,
+            wheel: Wheel::default(),
         }
     }
 
@@ -520,7 +519,6 @@ impl Viewer {
     fn mouse(&mut self, m: MouseEvent) {
         let (x, y) = (m.column, m.row);
         self.mouse = Some((x, y));
-        let mods = m.modifiers;
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = None;
@@ -559,51 +557,18 @@ impl Viewer {
                 }
                 match self.selection {
                     Some(s) if !s.is_empty() => {
-                        self.clipboard = Some(s.text(&self.text));
+                        self.clipboard = Some(select::text(&s, &self.text));
                         self.message = Some(("Copied to the clipboard".into(), false));
                     }
                     _ => self.selection = None,
                 }
             }
-            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
-                let down = m.kind == MouseEventKind::ScrollDown;
-                let sideways = mods.contains(KeyModifiers::SHIFT);
-                if self.scroll_axis_free(sideways) {
-                    let step = if down { 1 } else { -1 };
-                    if sideways {
-                        self.hscroll_by(step);
-                    } else {
-                        self.scroll_by(step);
-                    }
-                }
-            }
-            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft
-                if self.scroll_axis_free(true) =>
-            {
-                self.hscroll_by(if m.kind == MouseEventKind::ScrollRight {
-                    1
-                } else {
-                    -1
-                });
-            }
-            _ => {}
+            _ => match self.wheel.step(&m) {
+                Some(Step::Lines(n)) => self.scroll_by(n),
+                Some(Step::Columns(n)) => self.hscroll_by(n),
+                None => {}
+            },
         }
-    }
-
-    /// Whether a wheel step on one axis should scroll, which it doesn't
-    /// while the other one has scrolled within `SCROLL_LOCK`, as in tergi
-    /// (`App::scroll_axis_free`), so a diagonal swipe on a trackpad
-    /// scrolls one way.
-    fn scroll_axis_free(&mut self, sideways: bool) -> bool {
-        let now = Instant::now();
-        if let Some((axis, t)) = self.last_scroll
-            && axis != sideways
-            && now.duration_since(t) < crate::app::input::SCROLL_LOCK
-        {
-            return false;
-        }
-        self.last_scroll = Some((sideways, now));
-        true
     }
 
     /// The place in the text under a cell of the terminal, as near as
@@ -627,7 +592,7 @@ impl Viewer {
 
     /// The columns to mark as selected on line `i`.
     pub fn selected(&self, i: usize) -> Option<Range<usize>> {
-        self.selection?.cols(i, self.text.measure(i))
+        self.selection?.cols(i, 0, self.text.measure(i))
     }
 
     /// The matches on line `i`, as byte ranges, and whether each one is
@@ -1204,7 +1169,7 @@ mod tests {
                         };
                         let shift = if sideways { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
                         // Past the lock that keeps a swipe to one way.
-                        v.last_scroll = None;
+                        v.wheel = Wheel::default();
                         mouse(&mut v, kind, (1, 1), shift);
                     }
                 }

@@ -7,98 +7,49 @@
 //! and the indent of code are left out, and lines that wrapped are
 //! joined again.
 
-use std::ops::Range;
-
-use super::search::{Match, Place};
 use crate::ui::markdown::{Rendered, Wrapped};
+use crate::ui::select::Selection;
 use crate::ui::text::cells;
 
 /// The tab width to measure drawn lines with, as in `search`.
 const TAB: usize = 4;
 
-/// Text selected by dragging, from where the button went down to the
-/// cell under the mouse. Both of their cells are in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Selection {
-    pub anchor: Place,
-    pub head: Place,
-}
-
-impl Selection {
-    /// Whether it's only where the button went down, as for a click.
-    pub fn is_empty(&self) -> bool {
-        self.anchor == self.head
-    }
-
-    /// Where it starts, and the place just past its last cell.
-    fn span(&self) -> Match {
-        let (start, end) = if self.head < self.anchor {
-            (self.head, self.anchor)
-        } else {
-            (self.anchor, self.head)
+/// The text that `selection` covers in `doc`, the document as drawn.
+/// Lines that wrapped are joined again, with a space where the wrap took
+/// the place of one, and others end with a newline, after which blanks at
+/// their ends are dropped.
+pub fn text(selection: &Selection, doc: &Rendered) -> String {
+    let mut out = String::new();
+    let mut line_text = String::new();
+    let lines = selection.lines();
+    for line in lines.clone() {
+        let Some(drawn) = doc.lines.get(line) else {
+            break;
         };
-        Match {
-            start,
-            end: Place {
-                line: end.line,
-                col: end.col + 1,
-            },
-        }
-    }
-
-    /// The columns it covers on `line`, a line whose text starts after
-    /// `prefix` columns and ends at `width`.
-    pub fn cols(&self, line: usize, prefix: usize, width: usize) -> Option<Range<usize>> {
-        let cols = self.span().cols(line, prefix, width)?;
-        let (from, to) = (cols.start.max(prefix), cols.end.min(width));
-        (from < to).then_some(from..to)
-    }
-
-    /// The text it covers in `doc`, the document as drawn. Lines that
-    /// wrapped are joined again, with a space where the wrap took the
-    /// place of one, and others end with a newline, after which blanks
-    /// at their ends are dropped.
-    pub fn text(&self, doc: &Rendered) -> String {
-        let Match { start, end } = self.span();
-        let mut out = String::new();
-        let last = end.line.min(doc.lines.len().saturating_sub(1));
-        let mut line_text = String::new();
-        for line in start.line..=last {
-            let Some(drawn) = doc.lines.get(line) else {
-                break;
-            };
-            if line > start.line {
-                match doc.wrapped.get(line).copied().unwrap_or_default() {
-                    Wrapped::No => {
-                        out.truncate(out.trim_end_matches(' ').len());
-                        out.push('\n');
-                    }
-                    Wrapped::AtSpace => out.push(' '),
-                    Wrapped::InWord => {}
+        if line > lines.start {
+            match doc.wrapped.get(line).copied().unwrap_or_default() {
+                Wrapped::No => {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    out.push('\n');
                 }
-            }
-            line_text.clear();
-            line_text.extend(drawn.spans.iter().map(|s| s.content.as_ref()));
-            let prefix = doc.prefixes.get(line).copied().unwrap_or(0);
-            let from = if line == start.line {
-                start.col.max(prefix)
-            } else {
-                prefix
-            };
-            let to = if line == end.line {
-                end.col
-            } else {
-                usize::MAX
-            };
-            for c in cells(&line_text, TAB) {
-                if c.col + c.width > from && c.col < to {
-                    out.push_str(c.text);
-                }
+                Wrapped::AtSpace => out.push(' '),
+                Wrapped::InWord => {}
             }
         }
-        out.truncate(out.trim_end().len());
-        out
+        line_text.clear();
+        line_text.extend(drawn.spans.iter().map(|s| s.content.as_ref()));
+        let prefix = doc.prefixes.get(line).copied().unwrap_or(0);
+        let Some(cols) = selection.cols(line, prefix, usize::MAX) else {
+            continue;
+        };
+        for c in cells(&line_text, TAB) {
+            if c.col + c.width > cols.start && c.col < cols.end {
+                out.push_str(c.text);
+            }
+        }
     }
+    out.truncate(out.trim_end().len());
+    out
 }
 
 #[cfg(test)]
@@ -106,20 +57,21 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
     use crate::ui::markdown::document;
+    use crate::ui::select::Place;
 
     fn select(doc: &Rendered, from: (usize, usize), to: (usize, usize)) -> String {
         let place = |(line, col)| Place { line, col };
-        Selection {
+        let selection = Selection {
             anchor: place(from),
             head: place(to),
-        }
-        .text(doc)
+        };
+        text(&selection, doc)
     }
 
     #[test]
     fn copies_text_as_it_reads() {
-        let text = "Some words that wrap here.\n\n- An item\n- Next\n\n```\nlet x = 1;  \n```";
-        let d = document(text, 16, &Theme::default(), false);
+        let md = "Some words that wrap here.\n\n- An item\n- Next\n\n```\nlet x = 1;  \n```";
+        let d = document(md, 16, &Theme::default(), false);
         let lines: Vec<String> = d.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines,
@@ -150,18 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn marks_the_columns_it_covers() {
-        let s = Selection {
-            anchor: Place { line: 2, col: 9 },
-            head: Place { line: 0, col: 3 },
-        };
-        assert_eq!(s.cols(0, 0, 20), Some(3..20));
-        assert_eq!(s.cols(1, 2, 15), Some(2..15));
-        assert_eq!(s.cols(2, 2, 6), Some(2..6));
-        assert_eq!(s.cols(2, 2, 20), Some(2..10));
-        assert_eq!(s.cols(1, 0, 0), None);
-        assert_eq!(s.cols(3, 0, 20), None);
-        // A wide letter is in it from either of its columns.
+    fn a_wide_letter_is_in_it_from_either_of_its_columns() {
         let d = document("日本語", 0, &Theme::default(), false);
         assert_eq!(select(&d, (0, 3), (0, 3)), "本");
     }

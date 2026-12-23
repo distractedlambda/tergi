@@ -17,13 +17,14 @@ use common::Scratch;
 use common::ui::Ui;
 use tergi::app::cmd::{ActionDef, Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
-use tergi::app::input::{SCROLL_LOCK, Target};
+use tergi::app::input::Target;
 use tergi::app::planner::PlanAction;
 use tergi::app::{After, AppEvent, DETAIL_GRACE, Focus, HISTORY_ROW_HEIGHT};
 use tergi::highlight::Kind;
 use tergi::theme::{TerminalColors, Theme};
 use tergi::ui::draw::draw;
 use tergi::ui::textarea::Mode;
+use tergi::ui::wheel::SCROLL_LOCK;
 use tergi::util::fs_path;
 
 fn repo_with_change() -> Scratch {

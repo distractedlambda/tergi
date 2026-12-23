@@ -82,6 +82,10 @@ Every tool is a module of the one crate, and they share its modules:
   apart, since each tool waits for other things besides.
 - `theme` and `highlight`: themes, and syntax highlighting.
 - `ui::text`: measuring and drawing text (`text-width.md`).
+- `ui::wheel`: the steps of the mouse wheel, with a diagonal swipe on a
+  trackpad kept to one way.
+- `ui::select`: what the mouse has selected, in terdown and tess. What a
+  selection copies depends on the tool, so each has that itself.
 - `config`: the config file, `~/.config/tergi/config.toml`. terdown
   reads the theme and a few other settings from it, and its own table,
   `[terdown]`. tess reads the theme and a few other settings.

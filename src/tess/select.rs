@@ -4,94 +4,44 @@
 //! text in it. It selects text itself instead, as terdown does, as the
 //! mouse drags, and copies it when the button comes up.
 
-use std::ops::Range;
-
 use super::text::Text;
+use crate::ui::select::Selection;
 use crate::ui::text::cells;
 
-/// A place in the text: a line, and a column in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Place {
-    pub line: usize,
-    pub col: usize,
-}
-
-/// Text selected by dragging, from where the button went down to the
-/// cell under the mouse. Both of their cells are in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Selection {
-    pub anchor: Place,
-    pub head: Place,
-}
-
-impl Selection {
-    /// Whether it's only where the button went down, as for a click.
-    pub fn is_empty(&self) -> bool {
-        self.anchor == self.head
-    }
-
-    /// Its first cell and its last.
-    fn ends(&self) -> (Place, Place) {
-        if self.head < self.anchor {
-            (self.head, self.anchor)
-        } else {
-            (self.anchor, self.head)
+/// The text that `selection` covers in `text`. The lines in it are whole,
+/// but for the first and the last, and each but the last ends with a
+/// newline. A cell that's partly in it, such as a tab's, is in it.
+pub fn text(selection: &Selection, text: &Text) -> String {
+    let mut out = String::new();
+    let lines = selection.lines();
+    for line in lines.start..lines.end.min(text.len()) {
+        if line > lines.start {
+            out.push('\n');
         }
-    }
-
-    /// The columns it covers on `line`, a line `width` columns wide.
-    pub fn cols(&self, line: usize, width: usize) -> Option<Range<usize>> {
-        let (start, end) = self.ends();
-        if line < start.line || line > end.line {
-            return None;
-        }
-        let from = if line == start.line { start.col } else { 0 };
-        let to = if line == end.line { end.col + 1 } else { width };
-        let to = to.min(width);
-        (from < to).then_some(from..to)
-    }
-
-    /// The text it covers. The lines in it are whole, but for the first
-    /// and the last, and each but the last ends with a newline. A cell
-    /// that's partly in it, such as a tab's, is in it.
-    pub fn text(&self, text: &Text) -> String {
-        let (start, end) = self.ends();
-        let mut out = String::new();
-        if text.is_empty() {
-            return out;
-        }
-        let last = end.line.min(text.len() - 1);
-        for line in start.line..=last {
-            if line > start.line {
-                out.push('\n');
-            }
-            let from = if line == start.line { start.col } else { 0 };
-            let to = if line == end.line {
-                end.col + 1
-            } else {
-                usize::MAX
-            };
-            for c in cells(text.line(line), text.tab()) {
-                if c.col + c.width > from && c.col < to {
-                    out.push_str(c.text);
-                }
+        let Some(cols) = selection.cols(line, 0, usize::MAX) else {
+            continue;
+        };
+        for c in cells(text.line(line), text.tab()).take_while(|c| c.col < cols.end) {
+            if c.col + c.width > cols.start {
+                out.push_str(c.text);
             }
         }
-        out
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::select::Place;
 
-    fn select(text: &Text, from: (usize, usize), to: (usize, usize)) -> String {
+    fn select(t: &Text, from: (usize, usize), to: (usize, usize)) -> String {
         let place = |(line, col)| Place { line, col };
-        Selection {
+        let selection = Selection {
             anchor: place(from),
             head: place(to),
-        }
-        .text(text)
+        };
+        text(&selection, t)
     }
 
     #[test]
@@ -113,19 +63,5 @@ mod tests {
             select(&Text::whole("日本語".as_bytes(), 4), (0, 3), (0, 3)),
             "本"
         );
-    }
-
-    #[test]
-    fn marks_the_columns_it_covers() {
-        let s = Selection {
-            anchor: Place { line: 2, col: 9 },
-            head: Place { line: 0, col: 3 },
-        };
-        assert_eq!(s.cols(0, 20), Some(3..20));
-        assert_eq!(s.cols(1, 15), Some(0..15));
-        assert_eq!(s.cols(2, 6), Some(0..6));
-        assert_eq!(s.cols(2, 20), Some(0..10));
-        assert_eq!(s.cols(1, 0), None);
-        assert_eq!(s.cols(3, 20), None);
     }
 }

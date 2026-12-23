@@ -140,6 +140,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::highlight::{Kind, Language};
+    use crate::ui::select::{Place, Selection};
 
     fn viewer(text: &str) -> Viewer {
         let mut v = Viewer::new("src/a.rs".into(), Config::default());
@@ -232,9 +233,9 @@ mod tests {
         assert_eq!(s[3], " /wordx       No matches  All ");
 
         v.handle(&Event::Key(KeyEvent::from(KeyCode::Esc)));
-        v.selection = Some(crate::tess::select::Selection {
-            anchor: crate::tess::select::Place { line: 0, col: 2 },
-            head: crate::tess::select::Place { line: 1, col: 1 },
+        v.selection = Some(Selection {
+            anchor: Place { line: 0, col: 2 },
+            head: Place { line: 1, col: 1 },
         });
         let buf = frame(&mut v, 24, 4);
         let theme = &v.theme;

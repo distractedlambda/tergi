@@ -12,6 +12,7 @@ use super::doc::{Depth, Row, Source};
 use super::planner::PlanAction;
 use super::{App, Drag, Focus, HISTORY_ROW_HEIGHT, Splitter};
 use crate::ui::textarea::{Mode, Outcome, TextArea};
+use crate::ui::wheel::Step;
 
 /// Something on screen that reacts to the mouse.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +37,6 @@ pub enum Target {
 }
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-
-/// How long a scroll on one axis blocks scrolling on the other. See
-/// `scroll_axis_free`.
-pub const SCROLL_LOCK: Duration = Duration::from_millis(100);
 
 impl App {
     pub fn handle_input(&mut self, ev: Event) {
@@ -890,49 +887,17 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(x, y),
             MouseEventKind::Up(_) => self.drag = None,
-            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
-                let down = m.kind == MouseEventKind::ScrollDown;
-                let sideways = m.modifiers.contains(KeyModifiers::SHIFT);
-                if !self.scroll_axis_free(sideways) {
-                    return;
-                }
-                if sideways {
-                    self.hscroll_at(x, y, down);
-                } else {
-                    self.scroll_at(x, y, if down { 1 } else { -1 });
-                }
-            }
-            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft
-                if self.scroll_axis_free(true) =>
-            {
-                self.hscroll_at(x, y, m.kind == MouseEventKind::ScrollRight);
-            }
-            _ => {}
+            _ => match self.wheel.step(&m) {
+                Some(Step::Lines(n)) => self.scroll_at(x, y, n),
+                Some(Step::Columns(n)) => self.hscroll_at(x, y, n),
+                None => {}
+            },
         }
     }
 
-    /// Whether a scroll step on one axis should move anything. A diagonal
-    /// swipe on a trackpad sends steps on both axes, but the user almost
-    /// always means to scroll only one way. So we drop steps on one axis
-    /// while the other axis has scrolled within `SCROLL_LOCK`. Dropped
-    /// steps don't restart the clock. That lets the other axis take over
-    /// soon after the first one stops.
-    fn scroll_axis_free(&mut self, sideways: bool) -> bool {
-        let now = Instant::now();
-        if let Some((axis, t)) = self.last_scroll
-            && axis != sideways
-            && now.duration_since(t) < SCROLL_LOCK
-        {
-            return false;
-        }
-        self.last_scroll = Some((sideways, now));
-        true
-    }
-
-    fn hscroll_at(&mut self, x: u16, y: u16, right: bool) {
+    fn hscroll_at(&mut self, x: u16, y: u16, delta: isize) {
         if let Some(Target::DocRow(i)) = self.target_at(x, y) {
-            self.detail
-                .hscroll_by(i, if right { 1 } else { -1 }, self.areas.doc.width);
+            self.detail.hscroll_by(i, delta, self.areas.doc.width);
         }
     }
 
