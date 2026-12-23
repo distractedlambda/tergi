@@ -224,6 +224,33 @@ impl Language {
         }
     }
 
+    /// The language that `name` names, whatever its case: a name that
+    /// people give it in Markdown's code blocks, or a file extension, such
+    /// as `rs` or `toml`.
+    pub fn named(name: &str) -> Option<Language> {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "javascript" => Some(Language::JavaScript),
+            "kotlin" => Some(Language::Kotlin),
+            "hiphop" => Some(Language::HipHop),
+            "typescript" => Some(Language::TypeScript),
+            "verilog" => Some(Language::Verilog),
+            "systemverilog" => Some(Language::SystemVerilog),
+            "llvm" => Some(Language::LlvmIr),
+            "python" | "python3" => Some(Language::Python),
+            "rust" => Some(Language::Rust),
+            "racket" => Some(Language::Racket),
+            "scribble" => Some(Language::Scribble),
+            "rhombus" => Some(Language::Rhombus),
+            "markdown" => Some(Language::Markdown),
+            "shell" => Some(Language::Shell),
+            "docker" => Some(Language::Dockerfile),
+            "make" | "makefile" => Some(Language::Makefile),
+            "elisp" | "emacs-lisp" => Some(Language::EmacsLisp),
+            _ => Language::for_path(&format!("a.{name}")),
+        }
+    }
+
     /// The language of a file, from its name.
     pub fn for_path(path: &str) -> Option<Language> {
         let name = path.rsplit('/').next().unwrap_or(path);

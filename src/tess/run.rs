@@ -44,17 +44,13 @@ struct Lang {
     name: String,
 }
 
-/// The language that `--lang` names: a name or an extension, as the
-/// info string of a code block in Markdown gives it, or a file's name.
+/// The language that `--lang` names: a name or an extension, as for a
+/// code block in Markdown, or a file's name.
 fn lang(name: &str) -> Result<Lang, String> {
     let lang = if matches!(name.to_lowercase().as_str(), "text" | "plain" | "none") {
         None
     } else {
-        // Markdown would take the first word of several.
-        let word = !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == ',');
-        let lang = word
-            .then(|| highlight::language_for_info(name).or_else(|| Language::for_path(name)))
-            .flatten();
+        let lang = Language::named(name).or_else(|| Language::for_path(name));
         Some(lang.ok_or("tess has no colors for that language")?)
     };
     Ok(Lang {

@@ -39,31 +39,8 @@ pub fn lex(text: &str, out: &mut Tokens) {
 /// The language that the info string of a fenced code block names, as in
 /// ```` ```rust ```` or ```` ```rust,ignore ````.
 pub(super) fn for_info(info: &str) -> Option<Language> {
-    let word = info
-        .split(|c: char| c.is_ascii_whitespace() || c == ',')
-        .next()?
-        .to_ascii_lowercase();
-    match word.as_str() {
-        "javascript" => Some(Language::JavaScript),
-        "kotlin" => Some(Language::Kotlin),
-        "hiphop" => Some(Language::HipHop),
-        "typescript" => Some(Language::TypeScript),
-        "verilog" => Some(Language::Verilog),
-        "systemverilog" => Some(Language::SystemVerilog),
-        "llvm" => Some(Language::LlvmIr),
-        "python" | "python3" => Some(Language::Python),
-        "rust" => Some(Language::Rust),
-        "racket" => Some(Language::Racket),
-        "scribble" => Some(Language::Scribble),
-        "rhombus" => Some(Language::Rhombus),
-        "markdown" => Some(Language::Markdown),
-        "shell" => Some(Language::Shell),
-        "docker" => Some(Language::Dockerfile),
-        "make" | "makefile" => Some(Language::Makefile),
-        "elisp" | "emacs-lisp" => Some(Language::EmacsLisp),
-        // Otherwise, a file extension such as `rs` or `toml`.
-        _ => Language::for_path(&format!("a.{word}")),
-    }
+    let mut words = info.split(|c: char| c.is_ascii_whitespace() || c == ',');
+    Language::named(words.next()?)
 }
 
 /// Where we are in a line, in bytes and in columns. Tabs stop every four

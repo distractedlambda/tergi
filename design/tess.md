@@ -82,8 +82,8 @@ end, which suits a log that grows.
 ## Colors
 
 `--lang` names the language: a name or an extension, as the info string
-of a code block in Markdown names one (`highlight::language_for_info`),
-or else a file's name (`Language::for_path`), such as `Makefile` or
+of a code block in Markdown names one (`Language::named`), or else a
+file's name (`Language::for_path`), such as `Makefile` or
 `Cargo.lock`. `text`, `plain` and `none` turn colors off. Without
 `--lang`, a file's language comes from its name, or from a `#!` line at
 its top, as for a file in a diff (`highlight::language_of`). A pipe gets
