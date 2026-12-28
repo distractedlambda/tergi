@@ -50,10 +50,12 @@ like `stash@{0}`.
 Both leave out the branches the user has hidden, as the next section
 explains.
 
-`update_tips` only starts a new walk when the set of tips or stashes
-changed, or when there hasn't been a walk yet. For example, creating a
-branch where another ref already points changes no tips. Then the
-history stays as it is and only the labels change.
+`update_tips` only starts a new walk when HEAD or the set of tips or
+stashes changed, or when there hasn't been a walk yet. For example,
+creating a branch where another ref already points changes no tips.
+Then the history stays as it is and only the labels change. Checking
+out another branch often changes no tips either, but it moves HEAD, and
+the graph is laid out around HEAD.
 
 ## Hidden branches
 
@@ -193,6 +195,15 @@ Without it, the history would flash empty on every refresh.
 walk gives the commits. It keeps a list of lanes. Each active lane waits
 for one particular commit to show up.
 
+The leftmost lane starts out waiting for HEAD (`GraphBuilder::new`), as
+if the working directory above the first row were a commit on top of
+it. So HEAD is always in the leftmost lane, with a line up to the
+working directory. Commits that git lists before HEAD, such as a branch
+that is ahead of it, go to the right of that line. Otherwise they would
+sit between the two, and the changes in the working directory would
+look like they were on top of them. An unborn HEAD has no commit, so
+then no lane is kept and the working directory has no line.
+
 When a commit arrives:
 
 1. It takes the leftmost lane that waits for it. If no lane does, it is
@@ -215,6 +226,15 @@ Here is a merge of a feature branch, as the tests draw it:
 ●─╮ 5
 │ ● 3
 ● │ 4
+●─╯ 2
+● 1
+```
+
+And here is a branch at 4 that is two commits ahead of HEAD at 2:
+
+```text
+│ ● 4
+│ ● 3
 ●─╯ 2
 ● 1
 ```
@@ -290,7 +310,9 @@ history costs nothing to draw. Each entry takes two rows on screen
 (`HISTORY_ROW_HEIGHT`). The first row has the graph, the ref labels and
 the summary. The second has the author and the date, and the short
 commit id on the right if there's room. Lanes that go on down to the
-next commit are drawn through the second row as well. Dates are
+next commit are drawn through the second row as well. The line from the
+working directory starts in its second row, in the color of the lane
+that it leads into (`GraphRow::line_from_above`). Dates are
 relative ("3 days ago") unless `relative_dates` is off. Then they are
 the day, in the commit's own time zone.
 
@@ -304,12 +326,13 @@ how many whole entries fit in the pane, which is how far paging moves.
 ## Tests
 
 - `src/git/graph.rs` has snapshot tests for small histories, such as a
-  branch and merge, two tips, an octopus merge, and a merge into a lane
-  that already exists.
+  branch and merge, two tips, an octopus merge, a merge into a lane
+  that already exists, and commits ahead of HEAD.
 - `lines_connect` in the same file is a property test over random
-  histories. Some parents are never listed, as in a shallow clone. It
-  checks that each row has one node, that a node has a line above it
-  exactly when a newer commit has it as a parent, that horizontal lines
+  histories, with HEAD at any commit or none. Some parents are never
+  listed, as in a shallow clone. It checks that each row has one node,
+  that HEAD is in the leftmost lane, that a node has a line above it
+  exactly when it is HEAD or a newer commit has it as a parent, that horizontal lines
   join up, and that every lane going down carries on in the next row in
   the same color.
 - `tests/log_props.rs` builds random histories with merges, several
@@ -319,7 +342,8 @@ how many whole entries fit in the pane, which is how far paging moves.
   sometimes a branch at a stash or at the commit with its staged
   changes. Then it checks that `Refs::load` and `log::walk` find the
   same commits as `git rev-list`, with the right parents, and children
-  before their parents. Each stash must have only its first parent.
+  before their parents. Each stash must have only its first parent, and
+  HEAD must be in the leftmost lane.
   Some cases have a commit-graph file that covers all of the history or
   only part of it.
 - `tests/refs_props.rs` builds random remotes, remote branches, local
@@ -336,6 +360,8 @@ how many whole entries fit in the pane, which is how far paging moves.
   from git and from `Refs::load` against a model.
 - `tests/ui.rs` has `selection_follows_its_commit_through_a_reload`,
   `first_load_starts_at_the_top` and `stashes_show_in_the_history`.
+  `commits_ahead_of_head_are_beside_its_line` checks the graph on
+  screen, before and after a checkout that changes no tips.
   `fast_forwards_only_to_commits_ahead` checks which commits offer a
   fast-forward, and that a detached `HEAD` offers none.
   `rebases_the_current_branch_onto_a_commit` rebases onto a commit

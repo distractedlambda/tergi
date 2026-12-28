@@ -60,7 +60,10 @@ tergi path/to/repo
   check it out.
 - The **history** in the middle shows the commit graph. Each commit
   takes two rows: the summary and its labels, then the author, the date
-  and the short commit id. The first entry is the working directory.
+  and the short commit id. The first entry is the working directory,
+  with a line down to the commit that is checked out. Any commits in
+  between, such as those of a branch that is ahead, are to the right of
+  that line.
   Each stash shows up on top of the commit it was made on.
 - The **detail pane** on the right shows the selected commit with its
   full diff. For the working directory, it shows the commit message box

@@ -509,6 +509,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
     let mut batches = Vec::new();
     rt.block_on(log::walk(
         &s.git,
+        refs.head,
         &refs.tips(&Default::default()),
         &refs.stash_tips(&Default::default()),
         generation,
@@ -520,11 +521,21 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
     let last = batches.len().checked_sub(1);
     prop_assert!(last.is_some(), "no batches");
     let mut commits = Vec::new();
+    let mut rows = Vec::new();
     for (i, b) in batches.into_iter().enumerate() {
         prop_assert_eq!(b.generation, generation);
         prop_assert_eq!(b.done, Some(i) == last);
         prop_assert_eq!(b.rows.len(), b.commits.len());
         commits.extend(b.commits);
+        rows.extend(b.rows);
+    }
+
+    // HEAD is in the leftmost lane, and so is the line that leads to it
+    // from the working directory.
+    if let Some(head) = refs.head {
+        let at = commits.iter().position(|c| c.id == head);
+        prop_assert_eq!(at.map(|i| rows[i].node_lane), Some(0));
+        prop_assert!(rows[0].line_from_above().is_some());
     }
 
     // Everything the refs lead to, and each stash with only its first

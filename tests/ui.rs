@@ -2242,6 +2242,68 @@ fn fast_forward_label(ui: &Ui) -> Option<String> {
         .map(|a| a.label)
 }
 
+/// The graph next to the working directory and each commit, two rows for
+/// each, down to the last commit.
+fn graph_lines(ui: &Ui) -> String {
+    let a = ui.app.areas.history;
+    let rows = ui.app.history.row_count() * 2;
+    let screen = ui.screen();
+    let lines = screen.lines().skip(usize::from(a.y)).take(rows);
+    let graph = lines.map(|l| {
+        let cells = l.chars().skip(usize::from(a.x) + 1);
+        let graph: String = cells
+            .take_while(|c| " ◌●◉│─╮╯╰╭┤├┴┬┼".contains(*c))
+            .collect();
+        graph.trim_end().to_string()
+    });
+    graph.collect::<Vec<_>>().join("\n")
+}
+
+/// The working directory is on top of `HEAD`, so commits that aren't in
+/// `HEAD` go to the right of the line between the two.
+#[test]
+fn commits_ahead_of_head_are_beside_its_line() {
+    let s = branch_behind();
+    s.sh(&["branch", "-D", "aside"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    insta::assert_snapshot!(graph_lines(&ui), @r"
+    ◌
+    │
+    │ ●
+    │ │
+    │ ●
+    │ │
+    ◉─╯
+    │
+    ●
+    ");
+
+    // Both branches are tips already, so only `HEAD` changes.
+    s.sh(&["checkout", "-q", "ahead"]);
+    ui.run_cmd(Cmd::Refresh);
+    ui.wait("the new layout", |u| {
+        !u.app.history.loading
+            && u.app.history.head == u.app.refs.head
+            && u.app
+                .refs
+                .head_branch
+                .as_ref()
+                .is_some_and(|b| b == "ahead")
+    });
+    insta::assert_snapshot!(graph_lines(&ui), @r"
+    ◌
+    │
+    ◉
+    │
+    ●
+    │
+    ●
+    │
+    ●
+    ");
+}
+
 #[test]
 fn fast_forwards_only_to_commits_ahead() {
     let s = branch_behind();

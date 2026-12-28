@@ -41,6 +41,9 @@ const FIELDS: usize = 6;
 /// `generation` is no longer current in `walks`, which means a newer walk
 /// has replaced this one.
 ///
+/// `head` gets the leftmost lane of the graph. It has to be one of the
+/// tips, or that lane may never end.
+///
 /// A stash shows up as a commit on top of the commit it was made on. Git
 /// keeps the staged changes and the untracked files of a stash in commits
 /// of their own, which are its second and third parents. The walk leaves
@@ -48,6 +51,7 @@ const FIELDS: usize = 6;
 /// else leads to them.
 pub async fn walk(
     git: &Git,
+    head: Option<ObjectId>,
     tips: &[ObjectId],
     stashes: &[ObjectId],
     generation: u64,
@@ -61,19 +65,20 @@ pub async fn walk(
     tokio::select! {
         biased;
         () = walks.replaced(generation) => Ok(()),
-        r = read(git, tips, stashes, generation, walks, &mut sink) => r,
+        r = read(git, head, tips, stashes, generation, walks, &mut sink) => r,
     }
 }
 
 async fn read(
     git: &Git,
+    head: Option<ObjectId>,
     tips: &[ObjectId],
     stashes: &[ObjectId],
     generation: u64,
     walks: &Generation,
     sink: &mut impl FnMut(Batch),
 ) -> Result<()> {
-    let mut graph = GraphBuilder::new();
+    let mut graph = GraphBuilder::new(head);
     let mut commits = Vec::new();
     let mut rows = Vec::new();
     // Send a small first batch so the first screen appears quickly.

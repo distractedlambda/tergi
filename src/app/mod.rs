@@ -274,6 +274,9 @@ pub struct History {
     /// newer walk starts.
     pub generation: Generation,
     pub loading: bool,
+    /// Where HEAD was when the walk started. The graph is laid out around
+    /// it.
+    pub head: Option<ObjectId>,
     pub tips: Vec<ObjectId>,
     /// The stashes the walk started from, apart from `tips`.
     pub stashes: Vec<ObjectId>,
@@ -1271,13 +1274,15 @@ impl App {
         let generation = self.history.generation.next();
         self.history.loading = true;
         self.history.replace_on_next = true;
+        let head = self.refs.head;
+        self.history.head = head;
         self.history.tips = tips.clone();
         self.history.stashes = stashes.clone();
         let repo = self.repo.clone();
         let tx = self.tx.clone();
         let walks = self.history.generation.clone();
         self.spawn(async move {
-            let r = log::walk(&repo.git, &tips, &stashes, generation, &walks, |b| {
+            let r = log::walk(&repo.git, head, &tips, &stashes, generation, &walks, |b| {
                 let _ = tx.send(AppEvent::History(b));
             })
             .await;
@@ -1472,7 +1477,8 @@ impl App {
 
     /// Work out the labels and the tips of the history from the refs and
     /// the hidden branches and stashes. Walk the history again if the tips
-    /// changed.
+    /// or HEAD changed. A checkout can move HEAD between two commits that
+    /// are tips anyway, but the graph has to be laid out again.
     fn update_tips(&mut self) {
         let tips = self.refs.tips(&self.hidden);
         let stashes = self.refs.stash_tips(&self.hidden);
@@ -1491,7 +1497,8 @@ impl App {
         };
         let changed_tips =
             differ(&tips, &self.history.tips) || differ(&stashes, &self.history.stashes);
-        if changed_tips || self.history.generation.current() == 0 {
+        let changed_head = self.refs.head != self.history.head;
+        if changed_tips || changed_head || self.history.generation.current() == 0 {
             self.start_history_walk(tips, stashes);
         }
     }

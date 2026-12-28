@@ -6,6 +6,10 @@
 //! first parent continues in the same lane, and other parents either join a
 //! lane that already waits for them or get a new lane.
 //!
+//! The leftmost lane starts out waiting for HEAD, because the working
+//! directory is drawn above the first row. Commits that aren't in HEAD
+//! then go to the right of the line between the two.
+//!
 //! Each lane is two cells wide: the lane itself and a gap to its right that
 //! horizontal lines pass through.
 
@@ -73,6 +77,14 @@ pub struct GraphRow {
 }
 
 impl GraphRow {
+    /// The color of the line that comes into the leftmost lane from
+    /// above. In the first row, that is the line from the working
+    /// directory to HEAD.
+    pub fn line_from_above(&self) -> Option<u8> {
+        let cell = self.cells.first()?;
+        (cell.bits() & UP != 0).then(|| cell.color())
+    }
+
     pub fn render(&self) -> String {
         let mut s: String = self.cells.iter().map(|c| c.glyph()).collect();
         let trimmed = s.trim_end().len();
@@ -94,8 +106,15 @@ pub struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    pub fn new() -> Self {
-        Self::default()
+    /// A graph whose leftmost lane waits for `head` from the start, if
+    /// there is one.
+    pub fn new(head: Option<ObjectId>) -> Self {
+        let mut graph = Self::default();
+        if let Some(id) = head {
+            let color = graph.take_color();
+            graph.lanes.push(Some(Lane { id, color }));
+        }
+        graph
     }
 
     fn take_color(&mut self) -> u8 {
@@ -262,7 +281,11 @@ mod tests {
     }
 
     fn render(commits: &[(u8, &[u8])]) -> String {
-        let mut g = GraphBuilder::new();
+        render_with_head(None, commits)
+    }
+
+    fn render_with_head(head: Option<u8>, commits: &[(u8, &[u8])]) -> String {
+        let mut g = GraphBuilder::new(head.map(id));
         commits
             .iter()
             .map(|(c, ps)| {
@@ -328,6 +351,32 @@ mod tests {
         ");
     }
 
+    #[test]
+    fn commits_ahead_of_head() {
+        // A branch at 4 is two commits ahead of HEAD at 2.
+        let commits: &[(u8, &[u8])] = &[(4, &[3]), (3, &[2]), (2, &[1]), (1, &[])];
+        insta::assert_snapshot!(render_with_head(Some(2), commits), @r"
+        │ ● 4
+        │ ● 3
+        ●─╯ 2
+        ● 1
+        ");
+        // With HEAD at the top, nothing moves.
+        assert_eq!(render_with_head(Some(4), commits), render(commits));
+    }
+
+    #[test]
+    fn merge_ahead_of_head() {
+        // 5 merges HEAD at 3 into 4.
+        let commits: &[(u8, &[u8])] = &[(5, &[4, 3]), (4, &[2]), (3, &[2]), (2, &[])];
+        insta::assert_snapshot!(render_with_head(Some(3), commits), @r"
+        ├─● 5
+        │ ● 4
+        ● │ 3
+        ●─╯ 2
+        ");
+    }
+
     /// A history in the order git lists it, newest first. Commit `i` has
     /// parents `i + offset`. Parents past the end are never listed, as in a
     /// shallow clone or a walk that stops early.
@@ -347,8 +396,9 @@ mod tests {
 
     proptest! {
         #[test]
-        fn lines_connect(commits in history()) {
-            let mut g = GraphBuilder::new();
+        fn lines_connect(commits in history(), head in prop::option::of(any::<prop::sample::Index>())) {
+            let head = head.map(|h| h.index(commits.len()));
+            let mut g = GraphBuilder::new(head.map(|h| id(h as u8)));
             let rows: Vec<GraphRow> = commits
                 .iter()
                 .enumerate()
@@ -359,15 +409,21 @@ mod tests {
                 .collect();
             let shown: Vec<String> = rows.iter().map(GraphRow::render).collect();
 
-            let mut pending: HashSet<usize> = HashSet::new();
+            // The line from the working directory comes into the first row.
+            prop_assert_eq!(rows[0].line_from_above().is_some(), head.is_some(), "{:#?}", shown);
+            if let Some(h) = head {
+                prop_assert_eq!(rows[h].node_lane, 0, "{:#?}", shown);
+            }
+
+            let mut pending: HashSet<usize> = head.into_iter().collect();
             for (i, row) in rows.iter().enumerate() {
                 prop_assert!(row.cells.len() <= MAX_LANES * 2);
                 let node = usize::from(row.node_lane) * 2;
                 let nodes: Vec<usize> = (0..row.cells.len()).filter(|&c| cell(row, c).bits() & NODE != 0).collect();
                 prop_assert_eq!(nodes, vec![node], "{:#?}", shown);
 
-                // The node has a line above when a newer commit has it as a
-                // parent, and a line below when it has parents.
+                // The node has a line above when it is HEAD or a newer commit
+                // has it as a parent, and a line below when it has parents.
                 let bits = cell(row, node).bits();
                 prop_assert_eq!(bits & UP != 0, pending.remove(&i), "row {} of {:#?}", i, shown);
                 prop_assert_eq!(bits & DOWN != 0, !commits[i].is_empty(), "row {} of {:#?}", i, shown);

@@ -18,7 +18,7 @@ use crate::app::planner::PlanAction;
 use crate::app::split::Picked;
 use crate::app::{App, DETAIL_GRACE, Drag, Focus, HISTORY_ROW_HEIGHT, Level, Splitter, side_of};
 use crate::git::diff::{DiffLine, FileStatus, LineKind};
-use crate::git::graph::DOWN;
+use crate::git::graph::{DOWN, GraphRow};
 use crate::git::log::CommitInfo;
 use crate::git::rebase::RepoState;
 use crate::git::refs::LabelKind;
@@ -936,6 +936,12 @@ fn draw_history(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         let text_w = a.right().saturating_sub(text_x + 1);
         if i == 0 {
             let n = app.workdir.as_ref().map_or(0, |w| w.change_count());
+            // The line down to HEAD, past any commits that aren't in it.
+            if let Some(color) = h.rows.first().and_then(GraphRow::line_from_above)
+                && let Some(y2) = y2
+            {
+                put(buf, x, y2, "│", 1, st.fg(t.lane(color)));
+            }
             if let Some(y) = y1 {
                 put(
                     buf,
