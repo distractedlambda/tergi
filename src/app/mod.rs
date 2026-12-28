@@ -299,9 +299,13 @@ pub struct History {
     /// How far the list is scrolled, in screen rows rather than entries.
     /// The top entry can be cut off.
     pub scroll: usize,
-    /// The new walk replaces the list when its first batch arrives, so the
-    /// old list stays on screen until then.
+    /// The new walk replaces the list once it has enough commits to fill
+    /// the pane where it is scrolled to. The old list stays on screen until
+    /// then.
     pub replace_on_next: bool,
+    /// What the new walk has sent so far, while that isn't enough to
+    /// replace the list.
+    held: Option<log::Batch>,
     /// Why the last walk failed, if it did.
     pub error: Option<String>,
     /// The last answer of `is_descendant`, because the actions ask it
@@ -1274,6 +1278,7 @@ impl App {
         let generation = self.history.generation.next();
         self.history.loading = true;
         self.history.replace_on_next = true;
+        self.history.held = None;
         let head = self.refs.head;
         self.history.head = head;
         self.history.tips = tips.clone();
@@ -1503,12 +1508,27 @@ impl App {
         }
     }
 
-    fn on_history(&mut self, batch: log::Batch) {
+    fn on_history(&mut self, mut batch: log::Batch) {
         if !self.history.generation.is_current(batch.generation) {
             return;
         }
         let h = &mut self.history;
         if h.replace_on_next {
+            if let Some(mut held) = h.held.take() {
+                held.commits.append(&mut batch.commits);
+                held.rows.append(&mut batch.rows);
+                held.done = batch.done;
+                batch = held;
+            }
+            // A list that ends above the bottom of the pane would make it
+            // scroll up, and it would stay there when the rest arrives.
+            let bottom = (h.scroll + usize::from(self.areas.history.height))
+                .div_ceil(usize::from(HISTORY_ROW_HEIGHT))
+                .min(h.row_count());
+            if !batch.done && batch.commits.len() + 1 < bottom {
+                h.held = Some(batch);
+                return;
+            }
             h.replace_on_next = false;
             h.error = None;
             h.commits.clear();

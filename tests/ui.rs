@@ -3420,6 +3420,42 @@ fn selection_follows_its_commit_through_a_reload() {
     assert_eq!(ui.app.history.index.get(&id), Some(&203));
 }
 
+/// The walk's first batch has 200 commits, which is less than what the
+/// list is scrolled to here.
+#[test]
+fn a_reload_keeps_the_history_scrolled() {
+    let s = Scratch::new();
+    many_commits(&s, 400);
+    s.sh(&["branch", "old", "HEAD~300"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(400);
+    ui.app.select_history(300);
+    ui.draw();
+    let scroll = ui.app.history.scroll;
+    assert!(scroll > 400, "{scroll}");
+
+    s.sh(&["checkout", "-q", "old"]);
+    ui.run_cmd(Cmd::Refresh);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui.app.history.loading || ui.app.history.head != ui.app.refs.head || !on_old(&ui) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the reload"
+        );
+        if let Some(ev) = ui.next_event(Duration::from_millis(10)) {
+            ui.handle(ev);
+            ui.draw();
+        }
+        assert_eq!(ui.app.history.scroll, scroll);
+    }
+    assert_eq!(ui.app.history.commits.len(), 400);
+
+    fn on_old(ui: &Ui) -> bool {
+        let branch = ui.app.refs.head_branch.as_ref();
+        branch.is_some_and(|b| b == "old")
+    }
+}
+
 #[test]
 fn sidebar_selection_follows_its_branch_through_a_reload() {
     let s = repo_with_change();

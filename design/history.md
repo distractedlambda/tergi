@@ -185,9 +185,13 @@ before each commit. Stopping kills its `git log`. `on_history` also
 drops any
 batch whose number isn't current, in case one was already on its way.
 
-The old list stays on screen until the new walk's first batch arrives.
-`replace_on_next` tells `on_history` to clear the list at that point.
-Without it, the history would flash empty on every refresh.
+The old list stays on screen until the new walk has sent enough commits
+to fill the pane where it is scrolled to, or is done. Usually the first
+batch is enough. `replace_on_next` tells `on_history` to clear the list
+at that point, and `held` keeps the batches that came before it.
+Without the first, the history would flash empty on every refresh.
+Without the second, a list scrolled past the first batch would jump up
+to the end of that batch and stay there.
 
 ## The graph
 
@@ -359,6 +363,7 @@ how many whole entries fit in the pane, which is how far paging moves.
   shows which stash git used. After each step it checks the stash list
   from git and from `Refs::load` against a model.
 - `tests/ui.rs` has `selection_follows_its_commit_through_a_reload`,
+  `a_reload_keeps_the_history_scrolled`,
   `first_load_starts_at_the_top` and `stashes_show_in_the_history`.
   `commits_ahead_of_head_are_beside_its_line` checks the graph on
   screen, before and after a checkout that changes no tips.
