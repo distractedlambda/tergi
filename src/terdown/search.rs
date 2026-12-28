@@ -130,11 +130,12 @@ pub fn next(
 
 /// Whether a search for `query` ignores case, which it does unless the
 /// query has a capital letter in it, as with vim's 'smartcase'.
-fn ignores_case(query: &str) -> bool {
+pub fn ignores_case(query: &str) -> bool {
     !query.chars().any(char::is_uppercase)
 }
 
-fn lowercase(s: &str, out: &mut String) {
+/// Add `s` to `out` in lowercase.
+pub fn lowercase(s: &str, out: &mut String) {
     out.extend(s.chars().flat_map(char::to_lowercase));
 }
 

@@ -620,6 +620,8 @@ draws commit messages, with syntax colors for the code in it.
 ```sh
 terdown README.md
 git show main:README.md | terdown
+terdown docs   # pick from the documents in a folder
+terdown        # or in the current one
 ```
 
 It wraps the text to the terminal, but no wider than 100 columns (see
@@ -641,9 +643,9 @@ and GitHub's alerts, such as `> [!NOTE]`, get a label and a color.
 | `n` / `N` | Go to the next match, or the one before |
 | Tab / Shift+Tab | Go to the next link, or the one before |
 | Enter | Follow the link that Tab went to |
-| Backspace, Ctrl+O | Go back to where you followed a link from |
+| Backspace, Ctrl+O | Go back to where you followed a link from, or to the folder |
 | `r` | Read the file again |
-| Esc | Clear the search and the link, or quit if there's none |
+| Esc | Clear the search and the link, or if there's none, go back to the folder or quit |
 | `q` | Quit |
 
 A search looks through the text as it's drawn, so it finds a link's
@@ -672,8 +674,33 @@ bars in front of it. Most terminals still select text their own way
 with Shift held. When its output isn't a terminal, terdown prints the
 document as plain text.
 
+For a folder, terdown shows a tree of the Markdown files in it and in
+its folders. Enter or a click opens a file, and Esc comes back to the
+tree. A folder's README comes first. In a git repository, the tree
+leaves out what git ignores, and anywhere else, hidden folders.
+Repositories inside the folder start folded. The tree fills as files are
+found, and follows files that come and go.
+
+| Key | What it does in the tree |
+| --- | --- |
+| `j` / `k`, arrows | Go down or up |
+| Space / `b`, `d` / `u`, `g` / `G` | Go by a page or half a page, or to an end |
+| Enter | Open the file, or fold or open the folder |
+| `l` / `h`, right and left arrows | Open the folder or file, or fold the folder or go out to it |
+| `Z` | Fold all folders, or open them all |
+| `/` | Show only the files whose paths have some text in them |
+| `r` | Look for files again |
+| Esc | Clear the filter, or quit if there's none |
+| `q` | Quit |
+
+The first file that the filter finds is selected as you type, the arrows
+go to the others, and Enter opens one. It ignores case as a search does.
+When its output isn't a terminal, `terdown docs` prints the paths of the
+files instead.
+
 In Rex, Ctrl+click opens a link in a new terdown in a new pane to the
-right, and Ctrl+Shift+click in one below. A link to a web page opens in
+right, and Ctrl+Shift+click in one below. The same goes for files in the
+tree. A link to a web page opens in
 the browser of the computer that shows Rex, even over SSH. Outside Rex,
 terdown opens only documents, and Ctrl+click follows a link in place.
 

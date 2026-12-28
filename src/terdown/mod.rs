@@ -3,13 +3,16 @@
 //! It draws a document the way tergi draws commit messages
 //! (`ui::markdown::document`), wrapped to the terminal, and scrolls it
 //! with less's and vim's keys. It reads the file again when it changes.
+//! For a folder, it shows a tree of the Markdown files in it (`tree`).
 //! `design/terdown.md` explains how it works.
 
 pub mod draw;
+pub mod find;
 pub mod link;
 pub mod run;
 pub mod search;
 pub mod select;
+pub mod tree;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -27,6 +30,7 @@ use crate::ui::textarea::{Outcome, TextArea};
 use crate::ui::wheel::{Step, Wheel};
 use link::Target;
 use search::Search;
+use tree::{Act, Tree};
 
 /// The blank columns on each side of the document.
 pub const MARGIN: u16 = 1;
@@ -34,7 +38,8 @@ pub const MARGIN: u16 = 1;
 /// How far the sideways keys scroll, as in tergi.
 const SIDEWAYS: usize = 8;
 
-/// The document on screen, and where the reader is in it.
+/// The document on screen, and where the reader is in it, or the tree
+/// that documents are picked from.
 pub struct Viewer {
     /// What the document is called in the bar: the path it was opened
     /// with, or "standard input".
@@ -42,6 +47,10 @@ pub struct Viewer {
     /// The file shown, as it was named, without `.` and `..` parts
     /// (`link::normalize`), or `None` for standard input.
     pub path: Option<PathBuf>,
+    /// The files to pick from, if terdown was started on a folder.
+    pub tree: Option<Tree>,
+    /// Whether the tree is on screen, rather than a document.
+    browsing: bool,
     text: String,
     pub cfg: Config,
     pub theme: Theme,
@@ -81,11 +90,23 @@ pub struct Viewer {
     mouse: Option<(u16, u16)>,
     /// Where the left button went down, while it's down.
     press: Option<Press>,
+    /// The path of the row of the tree that the left button went down on.
+    tree_press: Option<PathBuf>,
     /// The text selected by dragging the mouse.
     pub selection: Option<Selection>,
     /// Text for the main loop to copy to the clipboard.
     pub clipboard: Option<String>,
     wheel: Wheel,
+}
+
+/// What is on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// The document that standard input had.
+    Stdin,
+    File(PathBuf),
+    /// The tree of a folder.
+    Folder(PathBuf),
 }
 
 /// Where the left mouse button went down.
@@ -175,16 +196,63 @@ impl Viewer {
             search: None,
             prompt: None,
             path: None,
+            tree: None,
+            browsing: false,
             link: None,
             back: Vec::new(),
             pending: None,
             request: None,
             mouse: None,
             press: None,
+            tree_press: None,
             selection: None,
             clipboard: None,
             wheel: Wheel::default(),
         }
+    }
+
+    /// A viewer that starts with the tree of the folder `root`.
+    pub fn browse(root: &Path, cfg: Config) -> Viewer {
+        let mut v = Viewer::new(String::new(), String::new(), cfg);
+        v.tree = Some(Tree::new(root));
+        v.browsing = true;
+        v
+    }
+
+    /// The tree, while it's on screen.
+    pub fn browsing(&self) -> Option<&Tree> {
+        self.tree.as_ref().filter(|_| self.browsing)
+    }
+
+    fn browsing_mut(&mut self) -> Option<&mut Tree> {
+        self.tree.as_mut().filter(|_| self.browsing)
+    }
+
+    pub fn shown(&self) -> Shown {
+        match (self.browsing(), &self.path) {
+            (Some(t), _) => Shown::Folder(t.root.clone()),
+            (None, Some(p)) => Shown::File(p.clone()),
+            (None, None) => Shown::Stdin,
+        }
+    }
+
+    /// Go from a document back to the tree, if there is one, to the
+    /// document's file.
+    fn show_tree(&mut self) -> bool {
+        let Some(t) = &mut self.tree else {
+            return false;
+        };
+        if let Some(p) = &self.path {
+            t.select(p);
+        }
+        // Not every folder is watched (`find::watch`).
+        t.list();
+        self.browsing = true;
+        // Where links came from is no longer the way back.
+        self.back.clear();
+        self.press = None;
+        self.selection = None;
+        true
     }
 
     /// Start at the heading that `anchor` names, as a link's `#` part
@@ -262,6 +330,10 @@ impl Viewer {
     /// The same text stays at the top, as near as the new lines allow.
     pub fn layout(&mut self, cols: u16, rows: u16) {
         self.view = (cols, rows);
+        if let Some(t) = self.browsing_mut() {
+            t.layout(rows);
+            return;
+        }
         let w = self.wrap_width(cols);
         if self.wrapped != Some(w) {
             // A search being typed keeps where the view was before it
@@ -396,10 +468,13 @@ impl Viewer {
     }
 
     /// Where the view is, as vim says it: `All` when the whole document
-    /// fits, `Top`, `Bot`, or how far down it is.
+    /// or tree fits, `Top`, `Bot`, or how far down it is.
     pub fn position(&self) -> String {
-        let max = self.max_scroll();
-        match self.scroll {
+        let (scroll, max) = match self.browsing() {
+            Some(t) => (t.scroll, t.max_scroll()),
+            None => (self.scroll, self.max_scroll()),
+        };
+        match scroll {
             _ if max == 0 => "All".into(),
             0 => "Top".into(),
             s if s >= max => "Bot".into(),
@@ -417,7 +492,9 @@ impl Viewer {
                 self.press = None;
             }
             Event::Paste(s) => {
-                if let Some(p) = &mut self.prompt {
+                if let Some(t) = self.browsing_mut() {
+                    t.paste(s);
+                } else if let Some(p) = &mut self.prompt {
                     p.field.paste(s);
                     self.typed();
                 }
@@ -429,6 +506,10 @@ impl Viewer {
     fn key(&mut self, k: KeyEvent) {
         self.message = None;
         self.selection = None;
+        if self.browsing {
+            self.tree_key(k);
+            return;
+        }
         if self.prompt.is_some() {
             self.prompt_key(k);
             return;
@@ -471,6 +552,7 @@ impl Viewer {
                 self.search = None;
                 self.link = None;
             }
+            KeyCode::Esc if self.show_tree() => {}
             KeyCode::Char('q' | 'Q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Enter => self.scroll_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_by(-1),
@@ -490,9 +572,97 @@ impl Viewer {
         }
     }
 
+    fn tree_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(t) = self.browsing_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Char('z') if ctrl => self.suspend = true,
+            // While a filter is typed, this cancels it, as in a search.
+            KeyCode::Char('c') if ctrl && t.prompt.is_none() => self.quit = true,
+            _ => {
+                let act = t.key(k);
+                self.act(act, How::Here);
+            }
+        }
+    }
+
+    fn act(&mut self, act: Act, how: How) {
+        match act {
+            Act::Nothing => {}
+            Act::Quit => self.quit = true,
+            Act::Open(path) => {
+                let target = Target::File {
+                    path,
+                    rooted: false,
+                    anchor: None,
+                };
+                self.request = Some(Request::Open(target, how));
+            }
+        }
+    }
+
+    /// The row of the tree under a cell of the terminal.
+    fn tree_row_at(&self, y: u16) -> Option<usize> {
+        let t = self.browsing()?;
+        let row = t.scroll + usize::from(y);
+        (usize::from(y) < self.rows() && row < t.rows().len()).then_some(row)
+    }
+
+    /// The row of the tree under the mouse.
+    pub fn tree_hover(&self) -> Option<usize> {
+        self.tree_row_at(self.mouse?.1)
+    }
+
+    /// A click in the tree opens a file, or folds a folder or opens it.
+    fn tree_mouse(&mut self, m: MouseEvent) {
+        let row = self.tree_row_at(m.row);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.message = None;
+                // The row may be another one when the button comes up, if
+                // files came or went.
+                self.tree_press = row.and_then(|i| self.tree_path(i));
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let pressed = self.tree_press.take();
+                let Some(row) = row.filter(|&i| pressed.is_some() && self.tree_path(i) == pressed)
+                else {
+                    return;
+                };
+                // In Rex, Ctrl opens a new pane, as it does for links.
+                let how = match m.modifiers {
+                    k if !k.contains(KeyModifiers::CONTROL) => How::Here,
+                    k if k.contains(KeyModifiers::SHIFT) => How::Below,
+                    _ => How::Right,
+                };
+                if let Some(t) = self.browsing_mut() {
+                    let act = t.activate(row);
+                    self.act(act, how);
+                }
+            }
+            _ => {
+                if let Some(Step::Lines(n)) = self.wheel.step(&m)
+                    && let Some(t) = self.browsing_mut()
+                {
+                    t.scroll_by(n);
+                }
+            }
+        }
+    }
+
+    fn tree_path(&self, row: usize) -> Option<PathBuf> {
+        Some(self.browsing()?.rows().get(row)?.path.clone())
+    }
+
     fn mouse(&mut self, m: MouseEvent) {
         let (x, y) = (m.column, m.row);
         self.mouse = Some((x, y));
+        if self.browsing {
+            self.tree_mouse(m);
+            return;
+        }
         let mods = m.modifiers;
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -589,9 +759,16 @@ impl Viewer {
         self.link_at(x, y)
     }
 
-    /// The shape for the mouse pointer: a hand over a link, and a text
+    /// The shape for the mouse pointer: a hand over a link or a row of the
+    /// tree, and a text
     /// cursor over the rest of the document, which can be selected.
     pub fn pointer(&self) -> &'static str {
+        if self.browsing {
+            return match self.tree_hover() {
+                Some(_) => "pointer",
+                None => "default",
+            };
+        }
         match self.mouse {
             _ if self.hover().is_some() => "pointer",
             Some((_, y)) if usize::from(y) < self.rows() => "text",
@@ -942,8 +1119,8 @@ impl Viewer {
         }
     }
 
-    /// Show another document, which a link led to, at the heading that
-    /// `anchor` names. Going back comes back here.
+    /// Show another document, which a link or the tree led to, at the
+    /// heading that `anchor` names. Going back comes back here.
     pub fn show(
         &mut self,
         path: Option<PathBuf>,
@@ -951,8 +1128,17 @@ impl Viewer {
         text: String,
         anchor: Option<String>,
     ) {
-        let visit = self.visit();
-        self.back.push(visit);
+        if std::mem::take(&mut self.browsing) {
+            // The document that was on screen before the tree is still
+            // where the reader left it.
+            if path.is_some() && path == self.path {
+                self.set_text(text);
+                return;
+            }
+        } else {
+            let visit = self.visit();
+            self.back.push(visit);
+        }
         self.load(path, name, text, anchor.map(Pending::Anchor));
     }
 
@@ -976,9 +1162,13 @@ impl Viewer {
         }
     }
 
-    /// Go back to where the last link was followed from.
+    /// Go back to where the last link was followed from, or to the tree
+    /// if that's where the document was opened from.
     fn go_back(&mut self) {
         let Some(v) = self.back.pop() else {
+            if self.show_tree() {
+                return;
+            }
             self.message = Some(("Nothing to go back to".into(), false));
             return;
         };
@@ -993,14 +1183,17 @@ impl Viewer {
         self.load(v.path, v.name, text, Some(Pending::Spot(v.place)));
     }
 
-    /// The terminal's title: terdown and the file's name.
+    /// The terminal's title: terdown and the name of the file or folder.
     pub fn title(&self) -> Option<String> {
         if !self.cfg.terminal_title {
             return None;
         }
-        let name = std::path::Path::new(&self.name)
-            .file_name()
-            .map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned());
+        let name = match self.browsing() {
+            Some(t) => t.name.clone(),
+            None => Path::new(&self.name)
+                .file_name()
+                .map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned()),
+        };
         Some(crate::util::one_line(&format!("terdown: {name}"), 200))
     }
 }
@@ -1027,6 +1220,129 @@ mod tests {
 
     fn press(v: &mut Viewer, code: KeyCode) {
         v.handle(&Event::Key(KeyEvent::from(code)));
+    }
+
+    /// A viewer on a tree of `docs`, after its files were found.
+    fn browser(files: &[&str]) -> Viewer {
+        let mut v = Viewer::browse(Path::new("docs"), Config::default());
+        let t = v.tree.as_mut().unwrap();
+        assert!(t.start_listing());
+        t.found(find::Found {
+            files: files.iter().map(PathBuf::from).collect(),
+            repos: Vec::new(),
+        });
+        t.listed();
+        v.layout(80, 10);
+        v
+    }
+
+    /// Show the file that the viewer asked for, as the main loop does.
+    fn open(v: &mut Viewer, expect: &str, text: &str) {
+        let Some(Request::Open(Target::File { path, .. }, How::Here)) = v.request.take() else {
+            panic!("no file to open");
+        };
+        assert_eq!(path, Path::new(expect));
+        v.show(Some(path), expect.into(), text.into(), None);
+        v.layout(80, 10);
+    }
+
+    fn at(v: &Viewer) -> &str {
+        let t = v.browsing().expect("the tree");
+        &t.rows()[t.cursor()].label
+    }
+
+    #[test]
+    fn opens_files_from_the_tree_and_goes_back_to_it() {
+        let mut v = browser(&["a.md", "b.md", "sub/c.md"]);
+        assert_eq!(v.shown(), Shown::Folder("docs".into()));
+        assert_eq!(v.title().as_deref(), Some("terdown: docs/"));
+        press(&mut v, KeyCode::Char('j'));
+        press(&mut v, KeyCode::Enter);
+        let long = format!("[C](sub/c.md)\n\n{}", paragraphs(20));
+        open(&mut v, "docs/b.md", &long);
+        assert_eq!(v.shown(), Shown::File("docs/b.md".into()));
+        press(&mut v, KeyCode::Char('d'));
+        // Esc clears a search first.
+        for c in "/words".chars() {
+            press(&mut v, KeyCode::Char(c));
+        }
+        press(&mut v, KeyCode::Enter);
+        let place = v.scroll;
+        assert!(place > 0);
+        press(&mut v, KeyCode::Esc);
+        assert!(v.browsing().is_none());
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(at(&v), "b.md");
+        assert!(!v.quit);
+        // The same file again is where it was.
+        press(&mut v, KeyCode::Enter);
+        open(&mut v, "docs/b.md", &long);
+        assert_eq!(v.scroll, place);
+
+        // After a link, the tree goes to the file it led to.
+        press(&mut v, KeyCode::Char('g'));
+        press(&mut v, KeyCode::Tab);
+        press(&mut v, KeyCode::Enter);
+        open(&mut v, "docs/sub/c.md", "# C");
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(at(&v), "c.md");
+
+        // Backspace goes back along the links, and then to the tree.
+        press(&mut v, KeyCode::Char('g'));
+        press(&mut v, KeyCode::Enter);
+        open(&mut v, "docs/a.md", "[B](b.md)");
+        press(&mut v, KeyCode::Tab);
+        press(&mut v, KeyCode::Enter);
+        open(&mut v, "docs/b.md", "# B");
+        press(&mut v, KeyCode::Backspace);
+        assert_eq!(v.shown(), Shown::File("docs/a.md".into()));
+        press(&mut v, KeyCode::Backspace);
+        assert_eq!(at(&v), "a.md");
+        press(&mut v, KeyCode::Esc);
+        assert!(v.quit);
+    }
+
+    #[test]
+    fn clicks_in_the_tree() {
+        let mut v = browser(&["a.md", "sub/b.md"]);
+        let mouse = |v: &mut Viewer, kind, row, modifiers| {
+            v.handle(&Event::Mouse(MouseEvent {
+                kind,
+                column: 3,
+                row,
+                modifiers,
+            }));
+        };
+        let click = |v: &mut Viewer, row, mods| {
+            mouse(v, MouseEventKind::Down(MouseButton::Left), row, mods);
+            mouse(v, MouseEventKind::Up(MouseButton::Left), row, mods);
+        };
+        let none = KeyModifiers::NONE;
+        click(&mut v, 1, none);
+        assert_eq!(v.browsing().unwrap().rows().len(), 2);
+        click(&mut v, 1, none);
+        assert_eq!(v.browsing().unwrap().rows().len(), 3);
+        assert_eq!((v.tree_hover(), v.pointer()), (Some(1), "pointer"));
+        click(&mut v, 7, none);
+        assert_eq!((v.tree_hover(), v.pointer()), (None, "default"));
+        // Letting go somewhere else is no click.
+        mouse(&mut v, MouseEventKind::Down(MouseButton::Left), 0, none);
+        mouse(&mut v, MouseEventKind::Up(MouseButton::Left), 2, none);
+        assert_eq!(v.request, None);
+        click(&mut v, 0, KeyModifiers::CONTROL);
+        assert!(matches!(v.request, Some(Request::Open(_, How::Right))));
+        click(&mut v, 2, none);
+        open(&mut v, "docs/sub/b.md", "# B");
+    }
+
+    #[test]
+    fn a_document_without_a_tree_has_none_to_go_back_to() {
+        let mut v = viewer("Text.");
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Backspace);
+        assert!(v.message.take().is_some() && v.browsing().is_none());
+        press(&mut v, KeyCode::Esc);
+        assert!(v.quit);
     }
 
     fn paragraphs(n: usize) -> String {

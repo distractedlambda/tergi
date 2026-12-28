@@ -1,6 +1,6 @@
 //! terdown, run as the real executable on a pseudo-terminal
 //! (`src/terdown/`): it draws the document, follows changes to the file,
-//! searches it, follows links, tells the terminal how to bring it back,
+//! searches it, follows links, browses a folder, tells the terminal how to bring it back,
 //! and takes the mouse to click links and copy text.
 
 use std::path::Path;
@@ -125,6 +125,40 @@ fn follows_links_and_goes_back() {
     t.type_bytes(b"\x1b[<0;6;3M\x1b[<0;6;3m");
     t.wait_for("the guide", |out| has(&out[start..], "Usage"), || {});
     t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn browses_a_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("docs")).expect("mkdir");
+    std::fs::write(dir.path().join("docs/guide.md"), "How to use it.\n").expect("write");
+    std::fs::write(dir.path().join("main.rs"), "").expect("write");
+    let cwd = dir.path().canonicalize().expect("canonicalize");
+    let last_report = |out: &[u8]| reports(out, TOKEN).pop().unwrap_or_default();
+    let argv = |path: &Path| base64(path.as_os_str().as_encoded_bytes());
+
+    // Without a path, it's the folder terdown runs in.
+    let mut t = Terminal::tool(&["terdown"], dir.path(), Some(TOKEN));
+    t.wait_for("the tree", |out| has(out, "guide.md"), || {});
+    assert!(!has(&t.output(), "main.rs"));
+    assert!(last_report(&t.output()).ends_with(&format!(",{}", argv(&cwd))));
+    // A new file shows up, in a new folder too.
+    std::fs::create_dir(dir.path().join("new")).expect("mkdir");
+    std::fs::write(dir.path().join("new/plan.md"), "The plan.\n").expect("write");
+    t.wait_for("the new file", |out| has(out, "plan.md"), || {});
+
+    // Down from the folder to the file, which opens, and Esc comes back.
+    let start = t.output().len();
+    t.type_bytes(b"j\r");
+    t.wait_for("the guide", |out| has(&out[start..], "How"), || {});
+    let guide = argv(&cwd.join("docs/guide.md"));
+    t.wait_for("a report", |out| last_report(out).ends_with(&guide), || {});
+    let start = t.output().len();
+    t.type_bytes(b"\x1b");
+    t.wait_for("the tree", |out| has(&out[start..], "plan.md"), || {});
+    t.type_bytes(b"\x1b");
     let (status, _) = t.finish();
     assert!(status.success(), "{status}");
 }
@@ -295,4 +329,31 @@ fn prints_plain_text_into_a_pipe() {
         .output()
         .expect("run terdown");
     assert!(out.stdout.starts_with(b"# Title\n"));
+}
+
+#[test]
+fn lists_a_folders_files_into_a_pipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("docs/sub")).expect("mkdir");
+    for f in ["docs/b.md", "docs/README.md", "docs/sub/a.md", "docs/x.rs"] {
+        std::fs::write(dir.path().join(f), "").expect("write");
+    }
+    let run = |args: &[&str]| {
+        Command::new(exe())
+            .arg("terdown")
+            .args(args)
+            .current_dir(dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .output()
+            .expect("run terdown")
+    };
+    let out = run(&["docs"]);
+    assert!(out.status.success(), "{}", out.stderr.to_str_lossy());
+    assert_eq!(
+        out.stdout.to_str_lossy(),
+        "docs/README.md\ndocs/b.md\ndocs/sub/a.md\n"
+    );
+    let out = run(&["--anchor", "x", "docs"]);
+    assert!(!out.status.success());
+    assert!(has(&out.stderr, "--anchor needs a file"));
 }

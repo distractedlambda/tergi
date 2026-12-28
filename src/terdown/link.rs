@@ -155,11 +155,22 @@ const EXTENSIONS: [&str; 8] = [
 /// Whether terdown shows the file at `path`: a Markdown file, or one
 /// without an extension, such as `LICENSE`, which is most likely text.
 pub fn is_markdown(path: &Path) -> bool {
-    path.extension().is_none_or(|e| {
-        EXTENSIONS
-            .iter()
-            .any(|m| e.to_str().is_some_and(|e| e.eq_ignore_ascii_case(m)))
-    })
+    path.extension().is_none() || has_markdown_name(path)
+}
+
+/// Whether the file at `path` has one of the extensions of Markdown files.
+pub fn has_markdown_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
+/// Whether the file at `path` is a README, which stands for its folder.
+pub fn is_readme(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("readme"))
+        && is_markdown(path)
 }
 
 /// The file that a link to `path` opens, from a document in the folder
@@ -191,7 +202,7 @@ pub fn locate(path: &Path, rooted: bool, base: &Path) -> Result<PathBuf, String>
 }
 
 /// The top of the git repository that the folder `dir` is in.
-fn repository(dir: &Path) -> Option<PathBuf> {
+pub fn repository(dir: &Path) -> Option<PathBuf> {
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -210,13 +221,7 @@ fn readme(dir: &Path) -> Option<PathBuf> {
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| {
-            p.file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("readme"))
-                && is_markdown(p)
-                && p.is_file()
-        })
+        .filter(|p| is_readme(p) && p.is_file())
         .collect();
     found.sort_unstable();
     let best = found

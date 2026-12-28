@@ -1,4 +1,4 @@
-//! Drawing terdown: the document, and a bar under it.
+//! Drawing terdown: the document or the tree, and a bar under it.
 
 use std::ops::Range;
 
@@ -7,6 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use super::tree::{Kind, Tree};
 use super::{MARGIN, Viewer};
 use crate::ui::text::{put, put_line, truncate, width};
 use crate::util::one_line;
@@ -18,6 +19,14 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
     let buf = f.buffer_mut();
     let t = &v.theme;
     buf.set_style(area, Style::default().bg(t.bg).fg(t.fg));
+    if let Some(files) = v.browsing() {
+        let view = Rect::new(area.x, area.y, area.width, rows);
+        tree(buf, view, v, files);
+        if area.height > 0 {
+            bar(v, f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+        }
+        return;
+    }
     let x = area.x + MARGIN;
     let cols = area.width.saturating_sub(2 * MARGIN);
     for (i, line) in v
@@ -73,6 +82,60 @@ pub fn draw(v: &mut Viewer, f: &mut Frame) {
     }
 }
 
+/// Draw the rows of the tree, or say why there are none.
+fn tree(buf: &mut Buffer, a: Rect, v: &Viewer, files: &Tree) {
+    let t = &v.theme;
+    let cols = a.width.saturating_sub(2 * MARGIN);
+    if files.rows().is_empty() && a.height > 0 {
+        let text = if files.is_filling() {
+            "Looking for Markdown files…"
+        } else if files.is_empty() {
+            "There are no Markdown files here"
+        } else {
+            "No file matches"
+        };
+        put(
+            buf,
+            a.x + MARGIN,
+            a.y,
+            text,
+            cols,
+            Style::default().fg(t.dim),
+        );
+    }
+    let shown = files.rows().iter().enumerate().skip(files.scroll);
+    for ((i, row), y) in shown.zip(a.top()..a.bottom()) {
+        if i == files.cursor() {
+            buf.set_style(Rect::new(a.x, y, a.width, 1), Style::default().bg(t.sel));
+        } else if v.tree_hover() == Some(i) {
+            buf.set_style(Rect::new(a.x, y, a.width, 1), Style::default().bg(t.hover));
+        }
+        // Deep folders in a narrow terminal still leave room for a name.
+        let indent = (2 * row.depth).min(usize::from(cols / 2)) as u16;
+        let x = a.x + MARGIN + indent;
+        let room = cols - indent;
+        let style = match row.kind {
+            Kind::File => Style::default().fg(t.fg),
+            Kind::Folder { open } => {
+                let arrow = if open { "▾" } else { "▸" };
+                put(buf, x, y, arrow, room, Style::default().fg(t.dim));
+                Style::default().fg(t.accent)
+            }
+        };
+        let room = room.saturating_sub(2);
+        let slash = if row.kind == Kind::File { "" } else { "/" };
+        let label = one_line(&format!("{}{slash}", row.label), 1000);
+        put(
+            buf,
+            x + 2,
+            y,
+            &truncate(&label, usize::from(room)),
+            room,
+            style,
+        );
+    }
+}
+
 /// Give the columns `range` of document line `line` a style, where
 /// they're on screen in `view`, which shows the document from
 /// `Viewer::scroll` and `Viewer::hscroll`.
@@ -100,8 +163,9 @@ fn paint(buf: &mut Buffer, view: Rect, v: &Viewer, line: usize, range: Range<usi
     }
 }
 
-/// The bar: the document's name, a message or the search being typed,
-/// how many matches the search found, and where the view is.
+/// The bar: the name of the document or folder, a message or the search
+/// or filter being typed, how many matches or files there are, and where
+/// the view is.
 fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     let buf = f.buffer_mut();
     let t = &v.theme;
@@ -110,8 +174,14 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     let right = width(&position, 1) as u16 + MARGIN;
     let mut at = a.right().saturating_sub(right);
     put(buf, at, a.y, &position, right, Style::default());
-    if let Some(count) = v.count() {
-        let found = v.search.as_ref().is_some_and(|s| !s.matches.is_empty());
+    let count = match v.browsing() {
+        Some(t) => Some((t.count(), t.filter.as_ref().is_none_or(|f| f.found > 0))),
+        None => v.count().map(|c| {
+            let found = v.search.as_ref().is_some_and(|s| !s.matches.is_empty());
+            (c, found)
+        }),
+    };
+    if let Some((count, found)) = count {
         let w = width(&count, 1) as u16 + 2;
         at = at.saturating_sub(w);
         let fg = if found { t.fg } else { t.error };
@@ -119,12 +189,19 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     }
     let max = at.saturating_sub(a.x + 2 * MARGIN);
     let x = a.x + MARGIN;
-    if let Some(p) = &mut v.prompt {
+    let browsing = v.browsing().is_some();
+    let prompt = match (&mut v.tree, &mut v.prompt) {
+        (Some(t), _) if browsing => t.prompt.as_mut().map(|p| (&mut p.field, "/")),
+        (_, p) => p
+            .as_mut()
+            .map(|p| (&mut p.field, if p.back { "?" } else { "/" })),
+    };
+    if let Some((typed, mark)) = prompt {
         let style = Style::default().bg(t.bar).fg(t.fg);
-        put(buf, x, a.y, if p.back { "?" } else { "/" }, max, style);
+        put(buf, x, a.y, mark, max, style);
         let field = Rect::new(x + 1, a.y, max.saturating_sub(1), 1);
         let dim = style.fg(t.dim);
-        let cursor = p.field.render(buf, field, style, dim, None, dim);
+        let cursor = typed.render(buf, field, style, dim, None, dim);
         f.set_cursor_position(cursor);
         return;
     }
@@ -133,12 +210,21 @@ fn bar(v: &mut Viewer, f: &mut Frame, a: Rect) {
     let link = v
         .hover()
         .and_then(|i| v.links().get(i))
-        .or_else(|| v.link_on_screen());
+        .or_else(|| v.link_on_screen())
+        .filter(|_| !browsing);
+    let name = match v.browsing() {
+        // A filter that isn't being typed any more still leaves files out.
+        Some(t) => match &t.filter {
+            Some(f) => format!("/{}", f.query),
+            None => t.name.clone(),
+        },
+        None => v.name.clone(),
+    };
     let (text, fg) = match (&v.message, link) {
         (Some((text, true)), _) => (text, t.error),
         (Some((text, false)), _) => (text, t.fg),
         (None, Some(l)) => (&l.dest, t.fg),
-        (None, None) => (&v.name, t.fg),
+        (None, None) => (&name, t.fg),
     };
     let text = truncate(&one_line(text, 1000), usize::from(max));
     put(buf, x, a.y, &text, max, Style::default().fg(fg));
@@ -159,6 +245,77 @@ mod tests {
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
+    }
+
+    #[test]
+    fn draws_the_tree() {
+        use std::path::Path;
+
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
+        };
+
+        let mut v = Viewer::browse(Path::new("/x/docs"), Config::default());
+        assert_eq!(
+            screen(&mut v, 32, 2),
+            [
+                " Looking for Markdown files…    ",
+                " docs/             0 files  All ",
+            ]
+        );
+        let t = v.tree.as_mut().unwrap();
+        assert!(t.start_listing());
+        t.found(crate::terdown::find::Found {
+            files: [
+                "README.md",
+                "b.md",
+                "sub/in/a-long-name-for-a-file.md",
+                "two/c.md",
+            ]
+            .map(Into::into)
+            .into(),
+            repos: vec!["two".into()],
+        });
+        t.listed();
+        assert_eq!(
+            screen(&mut v, 32, 7),
+            [
+                "   README.md                    ",
+                "   b.md                         ",
+                " ▾ sub/in/                      ",
+                "     a-long-name-for-a-file.md  ",
+                " ▸ two/                         ",
+                "                                ",
+                " docs/             4 files  All ",
+            ]
+        );
+        for c in "j/long".chars() {
+            v.handle(&Event::Key(KeyEvent::from(KeyCode::Char(c))));
+        }
+        assert_eq!(
+            screen(&mut v, 24, 4),
+            [
+                " ▾ sub/in/              ",
+                "     a-long-name-for-a… ",
+                "                        ",
+                " /ng  1 of 4 files  All ",
+            ]
+        );
+        v.handle(&Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+        v.handle(&Event::Key(KeyEvent::from(KeyCode::Enter)));
+        let mut term = Terminal::new(TestBackend::new(24, 4)).unwrap();
+        term.draw(|f| draw(&mut v, f)).unwrap();
+        let buf = term.backend().buffer();
+        let bar: String = (0..24).map(|x| buf[(x, 3)].symbol()).collect();
+        assert_eq!(bar, " /lo… 1 of 4 files  All ");
+        // The selected row, and the one under the mouse.
+        assert!((0..24).all(|x| buf[(x, 1)].bg == v.theme.sel));
+        assert!((0..24).all(|x| buf[(x, 0)].bg == v.theme.hover));
     }
 
     #[test]

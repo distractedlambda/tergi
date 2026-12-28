@@ -6,9 +6,13 @@ one of terkit's tools (`terkit.md`). It reads the file again whenever
 it changes, so it can show a document beside the editor that changes
 it.
 
+For a folder, or without a path when standard input is a terminal,
+terdown shows a tree of the Markdown files in the folder to pick from.
+
 The code is in `src/terdown/`: the state and the keys in `mod.rs`
 (`Viewer`), drawing in `draw.rs`, searching in `search.rs`, where links
-go in `link.rs`, and the command line and the main loop in `run.rs`.
+go in `link.rs`, the tree in `tree.rs`, finding the files for it in
+`find.rs`, and the command line and the main loop in `run.rs`.
 The document is drawn by `ui::markdown::document`, and `src/rex.rs`
 asks Rex for panes.
 
@@ -157,18 +161,78 @@ gone back to. Going back to another file reads it again, in case it
 changed while nothing watched it. There is no stack to go forward
 again. A search stays on in the next document, as in less.
 
-When the viewer shows another file, the main loop (`Shown` in `run.rs`)
+When the viewer shows another file, the main loop (`Watched` in `run.rs`)
 watches that one instead, and has the `Session` report the command that
 opens it to the terminal. A change to the file before can still come in after that,
 from a read that the old watcher had started, so each change carries
 the number of the watch it came from, and those of an older watch are
 dropped. `--anchor` starts terdown at a heading.
 
+## The tree of a folder
+
+`Viewer::browse` starts a viewer with a `Tree`, which is then on screen
+in place of a document while `Viewer::browsing` is set.
+`Viewer::shown` says which of them it is, and the main loop watches and
+reports that. Opening a file from the tree goes through the same
+`Request` as following a link, so Ctrl+click opens a pane in Rex.
+
+Esc in a document goes back to the tree, after it cleared the search
+and the link, and so does Backspace once there's no link left to go
+back over. Following links and then going back to the tree selects the
+file they led to, if it's in the tree. The document stays in the viewer
+in the meantime, so opening the same file again is where the reader
+left it. `q` quits from both.
+
+**Finding the files** (`find.rs`) runs in the background, since a folder
+may be a whole home directory. In a git repository, `git ls-files` gives
+the files that git tracks or would add. That leaves out ignored folders
+such as `node_modules`, which often have more Markdown than the project,
+and it's faster than reading the folders. git doesn't list what's in
+submodules and other repositories inside, so each of those gets a
+`git ls-files` of its own. A folder that git ignores is read as if there
+were no repository, since whoever names it wants to see what's in it.
+Outside a repository, `read_folders` reads the folders and leaves out
+hidden ones, and when it comes to a repository, git takes over there.
+Links to folders aren't followed. Only files with a Markdown extension
+count, although links also open files without one, since most of those
+aren't documents.
+
+The first listing fills the tree as it goes. Later ones replace the
+files once they're done, so that the tree doesn't flicker. One listing
+runs at a time, and a change during it causes one more after it.
+
+`find::watch` watches the folders that Markdown files are in, one by
+one, rather than everything below the folder, which in a repository
+would include build output. A folder that appears in one of those is
+watched too, so a file that comes a while after its folder is seen. The
+files are also listed again each time the reader comes back to the
+tree, and by `r`, for files in folders that aren't watched.
+
+**The rows** are made from the files each time something changes
+(`Tree::rebuild`). A folder's README comes first, then its other files,
+then its folders, so what a folder says about itself isn't below
+everything deeper. A folder with nothing but another folder in it shares
+its row. Folders start open, except for repositories inside the folder,
+since a folder of projects would otherwise be one very long list. The
+selection is a path. When rows come or go, it stays at the same height
+on screen, and when its file is gone, the folder it was in is selected
+instead. Until the reader moves, nothing is selected by path, so the
+first row stays selected while files are still found.
+
+`/` filters the tree by the files' paths, with plain text and the case
+rule of search. The filter has folds of its own, which start out empty,
+so it also finds files in folded folders and leaves the folds as they
+were. Enter opens the selected file, and the filter stays for the next
+one until Esc.
+
+When standard output isn't a terminal, terdown prints the files' paths
+in the order of the tree.
+
 ## Reading the file
 
 `run` reads the file before it sets up the terminal, so a missing file
-is an error on the command line. With no file, or with `-`, it reads
-standard input when that isn't a terminal. The keys then come from
+is an error on the command line. With `-`, or with no path when standard
+input isn't a terminal, it reads standard input. The keys then come from
 `/dev/tty`, or on macOS from standard output (`terminal-input.md`).
 
 `config::watch_file` watches the file. It is the watcher of the config
@@ -245,10 +309,11 @@ link.
 
 ## The terminal's tab and resuming
 
-The title is `terdown: ` and the file's name, unless
+The title is `terdown: ` and the name of the file or folder, unless
 `terminal_title` is off. In a terminal that supports the Program Resume
 Protocol, terdown reports the command that opens the same file again,
-by its full path (`resuming.md`). A document from standard input can't
+by its full path (`resuming.md`), or the folder while the tree is on
+screen. A document from standard input can't
 come back, so it reports `clear` in its place. terdown reports no
 program status, since it is never busy.
 
@@ -277,6 +342,12 @@ program status, since it is never busy.
 - The unit tests in `src/terdown/search.rs` check matches across
   wraps, case, what's left out, wide letters, and where `n` goes from.
   A property test checks that the width doesn't change the matches.
+- The unit tests in `src/terdown/tree.rs` check the order of the rows,
+  folding, the filter, scrolling, and what's selected as files come and
+  go. Those in `src/terdown/find.rs` find files in plain folders,
+  repositories, submodules and ignored folders, and watch for new ones.
+  Those in `src/terdown/mod.rs` and `draw.rs` also go from the tree to
+  documents and back, click in it, and draw it.
 - `tests/terdown.rs` runs the executable on a pseudo-terminal: it
   draws the file, takes the mouse and gives it back, shows the file
   again after it's replaced, searches it, follows a link to another
@@ -284,7 +355,9 @@ program status, since it is never busy.
   each file, copies what a drag selects, and reports the file by its
   full path. With a fake `rex` and Rex's variables, it checks the
   commands that Ctrl+click and a click on a web link run, and shows
-  why one failed. Into a pipe, it prints plain text.
+  why one failed. It opens a file from a folder's tree, comes back, and
+  shows a new file. Into a pipe, it prints plain text, or a folder's
+  files.
 
 ## Known gaps
 
@@ -299,3 +372,8 @@ program status, since it is never busy.
   written.
 - Tables don't wrap. A wide one scrolls sideways with everything else.
 - A file deleted while terdown shows it stays on screen as it was.
+- A document opened from the tree is reported to the terminal on its
+  own, so after the terminal restarts, there's no tree to go back to.
+- A file that appears in a folder that had no Markdown in it shows in
+  the tree only when the files are listed again, by `r` or by coming
+  back to the tree. So does a change to what git ignores.

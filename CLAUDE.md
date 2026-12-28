@@ -72,8 +72,9 @@ terdown, a reader for Markdown, is in `src/terdown/`
 (`design/terdown.md`). It draws a document with
 `ui::markdown::document`, the renderer of commit messages with a few
 changes that documents need. Its loop is much simpler than tergi's:
-the only background work is watching the file and running Rex's
-command line for links (`src/rex.rs`).
+the only background work is watching the file, finding the Markdown
+files in a folder for its tree (`src/terdown/find.rs`), and running
+Rex's command line for links (`src/rex.rs`).
 
 tess, a pager, is in `src/tess/` (`design/tess.md`). It doesn't wrap
 lines, and colors the text with `highlight`. Its loop is terdown's,
