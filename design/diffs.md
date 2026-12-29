@@ -674,12 +674,16 @@ The diff of the whole run sometimes takes a pair's words from another
 line, when the same words are on both. Each pair is also diffed on
 its own, and whichever of the two diffs marks less of the pair wins.
 
-Only lines with a partner get marks. When more than 60% of a pair
-changed, the marks would only be noise, so there are none. When no
-word in the whole run changed, the spaces did, as when code was
-indented, and then the spaces that changed are marked. Lines over 2000
-bytes are one word each, and runs over 100,000 bytes get no marks or
-pairs.
+Only lines with a partner get marks from `hunk_marks`. A line without
+one was added or removed as a whole, and both views draw all of its
+text on the stronger background (`line_marks` in `src/ui/draw.rs`), so
+that it doesn't look less changed than the marked words around it.
+
+When more than 60% of a pair changed, the marks would only be noise,
+so there are none. When no word in the whole run changed, the spaces
+did, as when code was indented, and then the spaces that changed are
+marked. Lines over 2000 bytes are one word each, and runs over 100,000
+bytes get no marks or pairs.
 
 Marks are computed when the rows are built, and kept per file until the
 files change.

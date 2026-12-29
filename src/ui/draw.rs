@@ -4,6 +4,8 @@
 //! in the app, since mouse handling needs it. Then everything is drawn from
 //! a shared reference, recording clickable areas in a hit list as we go.
 
+use std::borrow::Cow;
+
 use bstr::ByteSlice as _;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -22,7 +24,7 @@ use crate::git::graph::{DOWN, GraphRow};
 use crate::git::log::CommitInfo;
 use crate::git::rebase::RepoState;
 use crate::git::refs::LabelKind;
-use crate::git::words::{Piece, inline_text};
+use crate::git::words::{Marks, Piece, inline_text};
 use crate::highlight::{DRAW_LEX_BYTES, LineSpans};
 use crate::theme::{SpanColors, SyntaxColors, Theme};
 use crate::ui::markdown;
@@ -1590,20 +1592,9 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                     .and_then(|h| h.lines.get(*hunk))
                     .and_then(|h| h.get(*line));
                 let hm = det.marks.get(&(*sec, *file)).and_then(|m| m.get(*hunk));
-                // A line that was added or removed without a partner is
-                // marked all the way, like the removed or added pieces of
-                // a pair shown as one line, so that it doesn't look less
-                // changed than they do.
-                let whole = [(0, l.text.len())];
-                let marks = hm.map(|m| {
-                    if l.kind != LineKind::Context && m.partner(*line).is_none() {
-                        &whole[..]
-                    } else {
-                        m.marks(*line)
-                    }
-                });
+                let mk = hm.map(|m| line_marks(m, *line, l));
                 cx.picked = [app.split_line(f, l); 2];
-                cx.unified(buf, y, i, l, spans, marks);
+                cx.unified(buf, y, i, l, spans, mk.as_deref());
             }
             Row::Extra {
                 sec, file, line, ..
@@ -1675,8 +1666,11 @@ fn draw_doc(app: &App, buf: &mut Buffer, hits: &mut Hits) {
                 for (side, idx) in [(0u16, left), (1u16, right)] {
                     let l = idx.and_then(|li| h.lines.get(li));
                     let spans = idx.and_then(|li| hl.and_then(|v| v.get(li)));
-                    let mk = idx.and_then(|li| marks.map(|m| m.marks(li)));
-                    cx.half(buf, y, i, side, l, spans, mk);
+                    let mk = marks
+                        .zip(*idx)
+                        .zip(l)
+                        .map(|((m, li), l)| line_marks(m, li, l));
+                    cx.half(buf, y, i, side, l, spans, mk.as_deref());
                 }
                 cx.divider(buf, y);
             }
@@ -1985,6 +1979,18 @@ impl LineCx<'_> {
         if let Some(c) = buf.cell_mut((self.a.x + self.a.width / 2 - 1, y)) {
             c.set_char('│').set_fg(self.app.theme.border);
         }
+    }
+}
+
+/// The byte ranges to mark in `l`, which is line `line` of the hunk that
+/// `marks` are for. A line that was added or removed without a partner is
+/// marked all the way, so that it doesn't look less changed than the
+/// marked words of the lines around it.
+fn line_marks<'a>(marks: &'a Marks, line: usize, l: &DiffLine) -> Cow<'a, [(usize, usize)]> {
+    if l.kind != LineKind::Context && marks.partner(line).is_none() {
+        Cow::Owned(vec![(0, l.text.len())])
+    } else {
+        Cow::Borrowed(marks.marks(line))
     }
 }
 

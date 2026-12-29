@@ -1419,7 +1419,7 @@ fn each_file_scrolls_sideways_on_its_own() {
 #[test]
 fn lines_without_a_partner_are_marked_all_the_way() {
     let s = Scratch::new();
-    s.write("a.txt", "keep\nthe cat sat\n");
+    s.write("a.txt", "gone\nkeep\nthe cat sat\n");
     s.commit_all("init");
     s.write("a.txt", "keep\nthe dog sat\nbrand new\n");
     s.commit_all("change");
@@ -1428,25 +1428,39 @@ fn lines_without_a_partner_are_marked_all_the_way() {
     ui.select_commit(1);
     ui.draw();
     let t = ui.app.theme.clone();
-    let buf = ui.term.backend().buffer().clone();
-    let a = ui.app.areas.doc;
     // The background where `text` starts on the screen, and at the right
-    // edge of the pane on that row.
-    let bgs = |text: &str| {
+    // edge of the pane on that row, or of its side in the side-by-side
+    // view.
+    let bgs = |ui: &Ui, text: &str| {
+        let buf = ui.term.backend().buffer();
+        let a = ui.app.areas.doc;
         for y in a.y..a.bottom() {
             let row: String = (a.x..a.right()).map(|x| buf[(x, y)].symbol()).collect();
             if let Some(at) = row.find(text) {
                 let x = a.x + row[..at].chars().count() as u16;
-                return (buf[(x, y)].bg, buf[(a.right() - 1, y)].bg);
+                let divider = a.x + a.width / 2 - 1;
+                let end = if ui.app.detail.is_split() && x < divider {
+                    divider
+                } else {
+                    a.right()
+                };
+                return (buf[(x, y)].bg, buf[(end - 1, y)].bg);
             }
         }
         panic!("no {text:?} on the screen");
     };
-    // The line that was changed into another has marks on its changed
-    // word only.
-    assert_eq!(bgs("the dog"), (t.add_bg, t.add_bg));
-    assert_eq!(bgs("dog"), (t.add_emph, t.add_bg));
-    assert_eq!(bgs("brand new"), (t.add_emph, t.add_bg));
+    for split in [false, true] {
+        if split {
+            ui.key(KeyCode::Char('t'));
+        }
+        assert_eq!(ui.app.detail.is_split(), split);
+        // The line that was changed into another has marks on its changed
+        // word only.
+        assert_eq!(bgs(&ui, "the dog"), (t.add_bg, t.add_bg));
+        assert_eq!(bgs(&ui, "dog"), (t.add_emph, t.add_bg));
+        assert_eq!(bgs(&ui, "brand new"), (t.add_emph, t.add_bg));
+        assert_eq!(bgs(&ui, "gone"), (t.del_emph, t.del_bg));
+    }
 }
 
 #[test]
