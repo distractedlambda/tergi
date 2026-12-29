@@ -120,6 +120,26 @@ shows when frames are slow, as over a slow connection.
 `Reader` would need a way to take what has come without waiting, and
 the loops would have to stop taking input once a key quits or suspends.
 
+## Dragging along the top line or the bar scrolls wildly in tess and terdown
+
+Scroll down a bit in tess or terdown, press the button on the top line
+and drag sideways to select part of it. The text scrolls up a line for
+each cell the mouse crosses, so the line moves away from under the
+mouse. Dragging from the text onto the bar and then sideways scrolls
+down the same way. Holding the mouse still at either edge doesn't scroll
+at all.
+
+`Viewer::mouse` in `src/tess/mod.rs` and in `src/terdown/mod.rs` scrolls a
+line for every drag event on those rows, and the terminal sends one each
+time the mouse gets to another cell. tess does the same with columns past
+the left and right edges of the text. `App::drag_to` in `src/app/input.rs`
+also scrolls the diff for each event past its edges, though there the
+mouse is outside the text by then.
+
+Scrolling by a timer while the drag is held at an edge would fix it. The
+mouse can't go above the top line, so a drag that starts there should
+only scroll up once it has left that line.
+
 ## A cancelled search in tess goes on from a match that moved
 
 When a file changes while tess's search prompt is open, and other than
