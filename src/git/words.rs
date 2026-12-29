@@ -4,8 +4,8 @@
 //! diffed as a whole, word by word, without the spaces and the ends of
 //! lines. So a word that moved to the next line when a paragraph was
 //! rewrapped, or a line that was added among the changed ones, doesn't
-//! throw the marks off. The words that differ get a stronger background in
-//! the diff view, and the words that a removed and an added line share
+//! throw the marks off. The words that differ, and the spaces around them
+//! that do, get a stronger background in the diff view, and the words that a removed and an added line share
 //! decide which lines the side-by-side view puts next to each other.
 //! When a pair changed little enough, the unified view shows it as one
 //! line, with the removed and added words in it (`Piece`).
@@ -105,7 +105,8 @@ pub fn hunk_marks(hunk: &Hunk) -> Marks {
     m
 }
 
-/// A word, or the end of a line, in a run of changed lines.
+/// A word in a run of changed lines.
+#[derive(Debug, Clone, Copy)]
 struct Word {
     /// The line's index in the hunk.
     line: usize,
@@ -113,7 +114,6 @@ struct Word {
     end: usize,
     /// How many of its bytes aren't whitespace.
     solid: usize,
-    eol: bool,
 }
 
 fn solid(s: &str) -> usize {
@@ -123,9 +123,9 @@ fn solid(s: &str) -> usize {
         .sum()
 }
 
-/// The words of the lines in `range`, with their texts. With `spaces`,
-/// that includes runs of whitespace and the end of each line.
-fn words(lines: &[DiffLine], range: Range<usize>, spaces: bool) -> (Vec<&str>, Vec<Word>) {
+/// The words of the lines in `range` other than whitespace, with their
+/// texts.
+fn words(lines: &[DiffLine], range: Range<usize>) -> (Vec<&str>, Vec<Word>) {
     let mut texts = Vec::new();
     let mut words = Vec::new();
     for k in range {
@@ -142,23 +142,12 @@ fn words(lines: &[DiffLine], range: Range<usize>, spaces: bool) -> (Vec<&str>, V
                 start: pos,
                 end: pos + t.len(),
                 solid: solid(t),
-                eol: false,
             };
             pos += t.len();
-            if spaces || w.solid > 0 {
+            if w.solid > 0 {
                 texts.push(t);
                 words.push(w);
             }
-        }
-        if spaces {
-            texts.push("\n");
-            words.push(Word {
-                line: k,
-                start: pos,
-                end: pos,
-                solid: 0,
-                eol: true,
-            });
         }
     }
     (texts, words)
@@ -355,16 +344,12 @@ fn pick_pairs(edges: &[(usize, usize, usize)]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-/// Diffs the words of the removed lines `dels` and the added lines
-/// `adds`, leaving out spaces and the ends of lines, so that a word that
-/// moved to the next line still matches.
-fn diff_lines(
-    lines: &[DiffLine],
-    dels: Range<usize>,
-    adds: Range<usize>,
-) -> (Vec<Word>, Vec<Word>, Vec<bool>, Vec<bool>) {
-    let (old_texts, old) = words(lines, dels, false);
-    let (new_texts, new) = words(lines, adds, false);
+/// Matches the words of the removed lines `dels` with those of the added
+/// lines `adds`, in order. That leaves out spaces and the ends of lines,
+/// so that a word that moved to the next line still matches.
+fn match_words(lines: &[DiffLine], dels: Range<usize>, adds: Range<usize>) -> Vec<(Word, Word)> {
+    let (old_texts, old) = words(lines, dels);
+    let (new_texts, new) = words(lines, adds);
     let (mut removed, mut added) = diff_words(&old_texts, &new_texts, &old, &new);
     absorb(
         (&old, &old_texts),
@@ -372,81 +357,42 @@ fn diff_lines(
         &mut removed,
         &mut added,
     );
-    (old, new, removed, added)
+    let unchanged = |words: Vec<Word>, changed: Vec<bool>| {
+        (words.into_iter().zip(changed))
+            .filter(|(_, changed)| !changed)
+            .map(|(w, _)| w)
+    };
+    unchanged(old, removed).zip(unchanged(new, added)).collect()
 }
 
-/// Adds the changed words to the marks of their lines, which are indexed
-/// from `base`, and counts their bytes that aren't whitespace.
-fn mark(
-    words: &[Word],
-    changed: &[bool],
-    base: usize,
-    marked: &mut [usize],
-    ranges: &mut [Ranges],
-) {
-    for (t, w) in words.iter().enumerate() {
-        if !changed[t] {
-            continue;
-        }
-        marked[w.line - base] += w.solid;
-        let r = &mut ranges[w.line - base];
-        // Changed words next to each other are one mark, with the spaces
-        // between them.
-        match r.last_mut() {
-            Some(last) if t > 0 && changed[t - 1] && words[t - 1].line == w.line => last.1 = w.end,
-            _ => r.push((w.start, w.end)),
-        }
-    }
+/// Where the matches of line `line` are among `matched`, whose lines
+/// `line_of` gives.
+fn matches_of(
+    matched: &[(Word, Word)],
+    line: usize,
+    line_of: impl Fn(&(Word, Word)) -> usize,
+) -> Range<usize> {
+    matched.partition_point(|m| line_of(m) < line)..matched.partition_point(|m| line_of(m) <= line)
 }
 
-/// The lines of each pair of matched words, and how many of their bytes
-/// aren't whitespace, in order.
-fn matches(
-    old: &[Word],
-    new: &[Word],
-    removed: &[bool],
-    added: &[bool],
-) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < old.len() && j < new.len() {
-        if removed[i] {
-            i += 1;
-        } else if added[j] {
-            j += 1;
-        } else {
-            out.push((old[i].line, new[j].line, old[i].solid));
-            i += 1;
-            j += 1;
-        }
-    }
-    out
-}
-
-/// Marks the words that changed between the removed lines `dels` and the
-/// added lines `adds`, and pairs those lines up.
+/// Marks what changed between the removed lines `dels` and the added lines
+/// `adds`, and pairs those lines up.
 fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<usize>) {
     let base = dels.start;
     let run = &lines[base..adds.end];
     if run.iter().map(|l| l.text.len()).sum::<usize>() > LONG_RUN {
         return;
     }
-    // The bytes that aren't whitespace in each line, and in its marks, by
-    // the line's index in the run.
+    // The bytes that aren't whitespace in each line, by the line's index in
+    // the run.
     let line_solid: Vec<usize> = run.iter().map(|l| solid(&l.text)).collect();
-    let mut marked = vec![0; run.len()];
-    let mut ranges: Vec<Ranges> = vec![Vec::new(); run.len()];
 
-    let (old, new, removed, added) = diff_lines(lines, dels.clone(), adds.clone());
-    mark(&old, &removed, base, &mut marked, &mut ranges);
-    mark(&new, &added, base, &mut marked, &mut ranges);
-
-    let matched = matches(&old, &new, &removed, &added);
+    let matched = match_words(lines, dels.clone(), adds.clone());
     let mut edges: Vec<(usize, usize, usize)> = Vec::new();
-    for &(a, b, w) in matched.iter().filter(|e| e.2 > 0) {
+    for (a, b) in &matched {
         match edges.last_mut() {
-            Some(e) if (e.0, e.1) == (a, b) => e.2 += w,
-            _ => edges.push((a, b, w)),
+            Some(e) if (e.0, e.1) == (a.line, b.line) => e.2 += a.solid,
+            _ => edges.push((a.line, b.line, a.solid)),
         }
     }
     // Lines are alike when the words they share make up at least 40% of
@@ -472,88 +418,140 @@ fn run_marks(m: &mut Marks, lines: &[DiffLine], dels: Range<usize>, adds: Range<
         with_partner[b - base] = w;
     }
 
-    // The diff of the whole run can take a pair's words from other
-    // lines. That's right when the text was rewrapped, but sometimes the
-    // same words are in the pair too, and diffing the pair on its own
-    // explains more of it. Whichever marks less wins.
-    let mut alone_marked = vec![0; run.len()];
-    let mut alone: Vec<Ranges> = vec![Vec::new(); run.len()];
-    let mut run_won = vec![false; run.len()];
+    // A line without a partner is shown as removed or added all the way. So
+    // a word that matches one there was removed or added too.
+    let mut kept: Vec<bool> = (matched.iter())
+        .map(|(a, b)| m.partner[a.line].is_some() && m.partner[b.line].is_some())
+        .collect();
+    // The matches of pairs that are diffed on their own.
+    let mut alone: Vec<(Word, Word)> = Vec::new();
     for k in dels.clone() {
         let Some(p) = m.partner[k] else {
             continue;
         };
-        let (old, new, removed, added) = diff_lines(lines, k..k + 1, p..p + 1);
-        mark(&old, &removed, base, &mut alone_marked, &mut alone);
-        mark(&new, &added, base, &mut alone_marked, &mut alone);
-        let (k, p) = (k - base, p - base);
-        let better = alone_marked[k] + alone_marked[p] < marked[k] + marked[p];
-        run_won[k] = !better;
-        for l in [k, p] {
-            if better {
-                marked[l] = alone_marked[l];
-                ranges[l] = std::mem::take(&mut alone[l]);
+        let own = match_words(lines, k..k + 1, p..p + 1);
+        let own_solid: usize = own.iter().map(|(a, _)| a.solid).sum();
+
+        // When the diff of the whole run explains a pair better, and it
+        // matched a good part of the pair's words with other lines, one
+        // line would show those words as removed or added, though they
+        // only moved to or from another line, as when a line was split in
+        // two.
+        let run_won = own_solid * 2 <= shared[k - base] + shared[p - base];
+        let moved =
+            |l: usize| (shared[l - base] - with_partner[l - base]) * 4 > with_partner[l - base];
+        if !(run_won && (moved(k) || moved(p))) {
+            m.inline[k] = inline(&lines[k], &lines[p]);
+        }
+
+        // The diff of the whole run can take a pair's words from other
+        // lines. That's right when the text was rewrapped, but sometimes
+        // the same words are in the pair too, and diffing the pair on its
+        // own explains more. Then the words of other lines that matched
+        // the pair's have to do without them.
+        let of_old = matches_of(&matched, k, |m| m.0.line);
+        let of_new = matches_of(&matched, p, |m| m.1.line);
+        let theirs = || (of_old.clone()).chain(of_new.clone().filter(|i| !of_old.contains(i)));
+        let run_solid: usize = theirs()
+            .filter(|&i| kept[i])
+            .map(|i| matched[i].0.solid)
+            .sum();
+        if own_solid > run_solid {
+            for i in theirs() {
+                kept[i] = false;
             }
-            alone_marked[l] = 0;
-            alone[l].clear();
+            alone.extend(own);
         }
     }
+    let mut same: Vec<(Word, Word)> = (matched.into_iter().zip(kept))
+        .filter(|(_, kept)| *kept)
+        .map(|(m, _)| m)
+        .chain(alone)
+        .collect();
+    // This puts the new side in order too. A pair has matches in the diff
+    // of the whole run, so no other match there crosses the pair.
+    same.sort_unstable_by_key(|(a, _)| (a.line, a.start));
 
-    // When no word changed, the spaces did, as when code was indented.
-    if ranges.iter().all(Vec::is_empty) {
-        let (old_texts, old) = words(lines, dels.clone(), true);
-        let (new_texts, new) = words(lines, adds.clone(), true);
-        let (removed, added) = diff_words(&old_texts, &new_texts, &old, &new);
-        for (words, changed) in [(&old, &removed), (&new, &added)] {
-            for (w, _) in words
-                .iter()
-                .zip(changed)
-                .filter(|(w, c)| **c && w.solid == 0 && !w.eol)
-            {
-                let r = &mut ranges[w.line - base];
-                match r.last_mut() {
-                    Some(last) if last.1 == w.start => last.1 = w.end,
-                    _ => r.push((w.start, w.end)),
-                }
-            }
-        }
+    let old = chars(lines, dels.filter(|&l| m.partner[l].is_some()));
+    let new = chars(lines, adds.filter(|&l| m.partner[l].is_some()));
+    let (mut old, mut new) = (&old[..], &new[..]);
+    for (a, b) in &same {
+        let (o, n);
+        (o, old) = split_at_word(old, a);
+        (n, new) = split_at_word(new, b);
+        mark_between(m, o, n);
     }
+    mark_between(m, old, new);
+}
 
-    // Only lines with a partner get marks, since there's nothing to
-    // compare the others with. When most of a pair changed, marking the
-    // words is just noise.
-    for k in dels.start..adds.end {
-        let Some(p) = m.partner[k] else {
-            continue;
-        };
-        let total = line_solid[k - base] + line_solid[p - base];
-        let changed = marked[k - base] + marked[p - base];
-        if total == 0 || changed * 10 > total * 6 {
-            continue;
-        }
-        m.marks[k] = std::mem::take(&mut ranges[k - base]);
+/// A character of a line, with the line's index in the hunk and its byte
+/// offset there. Each line ends with a line feed.
+type Char = (usize, usize, char);
+
+fn chars(lines: &[DiffLine], which: impl Iterator<Item = usize>) -> Vec<Char> {
+    which
+        .flat_map(|l| {
+            let text = lines[l].text.as_str();
+            (text.char_indices())
+                .chain([(text.len(), '\n')])
+                .map(move |(at, c)| (l, at, c))
+        })
+        .collect()
+}
+
+/// The characters before and after `w`.
+fn split_at_word<'a>(chars: &'a [Char], w: &Word) -> (&'a [Char], &'a [Char]) {
+    let at = |byte: usize| chars.partition_point(|c| (c.0, c.1) < (w.line, byte));
+    (&chars[..at(w.start)], &chars[at(w.end)..])
+}
+
+/// Marks what changed between two matches, where `old` was replaced with
+/// `new`. When both have the end of the same pair of lines, what's before
+/// it and what's after it are separate changes. Otherwise the indentation
+/// of the next pair would count as changed because the end of this one
+/// did.
+fn mark_between(m: &mut Marks, mut old: &[Char], mut new: &[Char]) {
+    while let Some((i, j)) = (old.iter().enumerate())
+        .filter(|(_, c)| c.2 == '\n')
+        .find_map(|(i, c)| {
+            let p = m.partner[c.0]?;
+            let j = new.partition_point(|n| n.0 <= p).checked_sub(1)?;
+            (new[j].0 == p && new[j].2 == '\n').then_some((i, j))
+        })
+    {
+        mark_change(&mut m.marks, &old[..i], &new[..j]);
+        (old, new) = (&old[i + 1..], &new[j + 1..]);
     }
+    mark_change(&mut m.marks, old, new);
+}
 
-    // When the diff of the whole run explains a pair better, and it
-    // matched a good part of the pair's words with other lines, one line
-    // would show those words as removed or added, though they only moved
-    // to or from another line, as when a line was split in two.
-    let moved = |l: usize| (shared[l - base] - with_partner[l - base]) * 4 > with_partner[l - base];
-    for k in dels {
-        let Some(p) = m.partner[k] else {
-            continue;
-        };
-        if run_won[k - base] && (moved(k) || moved(p)) {
-            continue;
+/// Marks everything in `old` and `new` but the whitespace that both start
+/// or end with. So the text left without marks is the same on both sides,
+/// except for the ends of lines.
+fn mark_change(marks: &mut [Ranges], old: &[Char], new: &[Char]) {
+    let same = |(a, b): &(&Char, &Char)| a.2 == b.2 && a.2.is_whitespace();
+    // The end comes first, so that when a line is indented further, the new
+    // spaces are at its start, as in `inline`.
+    let end = (old.iter().rev().zip(new.iter().rev()))
+        .take_while(same)
+        .count();
+    let (old, new) = (&old[..old.len() - end], &new[..new.len() - end]);
+    let start = old.iter().zip(new).take_while(same).count();
+    for &(line, at, c) in old[start..].iter().chain(&new[start..]) {
+        let next = at + c.len_utf8();
+        match marks[line].last_mut() {
+            _ if c == '\n' => {}
+            Some(last) if last.1 == at => last.1 = next,
+            _ => marks[line].push((at, next)),
         }
-        m.inline[k] = inline(&lines[k], &lines[p]);
     }
 }
 
 /// The pieces of one line that shows how `old` was changed into `new`, if
 /// words were only added to it or only removed from it, and little enough
-/// of them changed. Unlike the marks, this diffs the spaces
-/// too, since the line has to show both texts exactly. A pair whose lines
+/// of them changed. Unlike the marks, this diffs the spaces as words of
+/// their own, and never matches a word with another line, since the line
+/// has to show both texts exactly. A pair whose lines
 /// end differently, with a carriage return or without a newline, isn't
 /// shown this way, because the one line couldn't show that.
 fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
@@ -596,7 +594,6 @@ fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
                     start: pos - t.len(),
                     end: pos,
                     solid: solid(t),
-                    eol: false,
                 }
             })
             .collect();
@@ -665,7 +662,6 @@ fn inline(old: &DiffLine, new: &DiffLine) -> Option<Vec<Piece>> {
                 start: end,
                 end: end + 1,
                 solid: 0,
-                eol: false,
             },
         );
     }
@@ -797,6 +793,42 @@ mod tests {
     }
 
     #[test]
+    fn words_that_match_a_whole_added_line_are_marked() {
+        // `recur find_match(` is on an added line that has no partner, and
+        // so is shown as added.
+        let old = ["    recur find_match(overloads :~ [SpeclOverload, ...] = [],"];
+        let new = [
+            "    recur find_match(",
+            "      overloads :~ [SpeclOverload, ...] = [],",
+        ];
+        assert_eq!(partners(&old, &new), [Some(2), None, Some(0)]);
+        assert_eq!(
+            shown(&old, &new),
+            [
+                "    [recur find_match(]overloads :~ [SpeclOverload, ...] = [],",
+                "    recur find_match(",
+                "    [  ]overloads :~ [SpeclOverload, ...] = [],",
+            ]
+        );
+    }
+
+    #[test]
+    fn same_indentation_isnt_marked_after_a_changed_line_end() {
+        assert_eq!(
+            shown(
+                &["  let other = overloads", "  guard !ovl.is_higher(other)"],
+                &["  let other:", "  skip_when ovl.is_higher(other)"],
+            ),
+            [
+                "  let other[ = overloads]",
+                "  [guard !]ovl.is_higher(other)",
+                "  let other[:]",
+                "  [skip_when ]ovl.is_higher(other)",
+            ]
+        );
+    }
+
+    #[test]
     fn rewrapped_words_arent_marked() {
         let old = [
             "Treat managed undefined",
@@ -812,10 +844,10 @@ mod tests {
             shown(&old, &new),
             [
                 "Treat managed undefined",
-                "behavior just as any other kind, meaning",
-                "that no [guarantees] are given.",
-                "Treat managed undefined behavior",
-                "just as any other kind, meaning that",
+                "behavior[ ]just as any other kind, meaning",
+                "that[ ]no [guarantees] are given.",
+                "Treat managed undefined[ ]behavior",
+                "just as any other kind, meaning[ ]that",
                 "no [promises] are given.",
             ]
         );
@@ -840,14 +872,18 @@ mod tests {
     }
 
     #[test]
-    fn indentation_is_marked_when_nothing_else_changed() {
+    fn changed_spaces_are_marked() {
         assert_eq!(
             shown(&["  foo();", "  bar();"], &["    foo();", "    bar();"]),
-            ["[  ]foo();", "[  ]bar();", "[    ]foo();", "[    ]bar();"]
+            ["  foo();", "  bar();", "[  ]  foo();", "[  ]  bar();"]
         );
         assert_eq!(
             shown(&["  foo(1);"], &["    foo(2);"]),
-            ["  foo([1]);", "    foo([2]);"]
+            ["  foo([1]);", "[  ]  foo([2]);"]
+        );
+        assert_eq!(
+            shown(&["let x  = f(1,2);"], &["let x = f(1, 3); "]),
+            ["let x[ ] = f(1,[2]);", "let x = f(1,[ 3]);[ ]"]
         );
     }
 
@@ -999,8 +1035,8 @@ mod tests {
         assert_eq!(
             shown(&old, &new)[..2],
             [
-                "let [dyn_arg_types, body] [=] concretize(specl_args)",
-                "let [dyn_arg_types [:~ List], body [:~ Expr]][:]"
+                "let [dyn_arg_types, body][ = concretize(specl_args)]",
+                "let [dyn_arg_types[ :~ List], body[ :~ Expr]][:]"
             ]
         );
         // But `alignof(α)` is one change rather than three.
@@ -1081,6 +1117,20 @@ mod tests {
             let new: Vec<&str> = new.iter().map(String::as_str).collect();
             let h = hunk(&old, &new);
             let m = hunk_marks(&h);
+            let m = &m;
+            // Everything that changed is marked: without the marks, and the
+            // lines without a partner, both sides have the same text.
+            let unmarked = |kind| -> String {
+                (h.lines.iter().enumerate())
+                    .filter(|(i, l)| l.kind == kind && m.partner(*i).is_some())
+                    .flat_map(|(i, l)| {
+                        (l.text.char_indices())
+                            .filter(move |(at, _)| !m.marks(i).iter().any(|r| (r.0..r.1).contains(at)))
+                            .map(|(_, c)| c)
+                    })
+                    .collect()
+            };
+            prop_assert_eq!(unmarked(LineKind::Del), unmarked(LineKind::Add));
             let mut last = None;
             for (i, l) in h.lines.iter().enumerate() {
                 let marks = m.marks(i);

@@ -670,20 +670,33 @@ order on both sides. The side-by-side view uses the same pairs. So a
 line that was added among edited ones doesn't shift the pairs after
 it.
 
-The diff of the whole run sometimes takes a pair's words from another
-line, when the same words are on both. Each pair is also diffed on
-its own, and whichever of the two diffs marks less of the pair wins.
+Everything that changed is marked. Put another way, the text of the
+paired lines that has no marks is the same on both sides, except for
+where the lines end. The property test `marks_and_pairs_are_sound`
+checks this. Three things follow from it:
 
-Only lines with a partner get marks from `hunk_marks`. A line without
-one was added or removed as a whole, and both views draw all of its
-text on the stronger background (`line_marks` in `src/ui/draw.rs`), so
-that it doesn't look less changed than the marked words around it.
+- A line without a partner was added or removed as a whole, and both
+  views draw all of its text on the stronger background (`line_marks`
+  in `src/ui/draw.rs`). A word that matches one on such a line is
+  marked too. So when `recur f(xs = [],` is split into `recur f(` and
+  `xs = [],`, and goes with the second, `recur f(` is marked on the
+  old line.
+- The diff of the whole run sometimes takes a pair's words from
+  another line, when the same words are on both. Each pair is also
+  diffed on its own, and if that matches more, its matches replace all
+  of those that the pair's lines had. The words of other lines that
+  lose their match are then marked.
+- Spaces are compared after the words. Between two matched words,
+  `mark_between` marks everything on either side but the whitespace
+  that both sides start or end with. It treats the ends of two paired
+  lines as a match too, so that a change at the end of one pair
+  doesn't mark the indentation of the next. So a line indented further
+  has its new spaces marked, and when a paragraph is rewrapped, so is
+  each space that took the place of a line break, though the words
+  that moved aren't.
 
-When more than 60% of a pair changed, the marks would only be noise,
-so there are none. When no word in the whole run changed, the spaces
-did, as when code was indented, and then the spaces that changed are
-marked. Lines over 2000 bytes are one word each, and runs over 100,000
-bytes get no marks or pairs.
+Lines over 2000 bytes are one word each, and runs over 100,000 bytes
+get no pairs, so all of their lines are marked as a whole.
 
 Marks are computed when the rows are built, and kept per file until the
 files change.
@@ -707,9 +720,9 @@ line showing old and new words next to each other, as in
 `let x = foobar(1);` for `foo` changed into `bar`, is hard to read,
 since it's neither the old line nor the new one.
 
-The marks can't be used for this as they are. They leave out spaces,
-and they may come from the diff of the whole run, which can match a
-word of one line with the same word on another line. One line has to
+The marks can't be used for this as they are. They may come from the
+diff of the whole run, which can match a word of one line with the
+same word on another line. One line has to
 show both texts exactly, so `inline` diffs the two lines again on
 their own, spaces included, and `absorb` cleans that up as it does
 the marks. In this diff, each whitespace character is a word of its
