@@ -81,27 +81,33 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             pane_frame(a, buf, a.areas.detail_frame, t.bg, true);
             draw_detail(a, buf, &mut hits);
         } else {
-            let lit = focus == Some(Focus::History) && !editing;
-            pane_frame(a, buf, a.areas.history_frame, t.bg, lit);
-            draw_history(a, buf, &mut hits);
+            if !a.hidden_by_zoom(Focus::History) {
+                let lit = focus == Some(Focus::History) && !editing;
+                pane_frame(a, buf, a.areas.history_frame, t.bg, lit);
+                draw_history(a, buf, &mut hits);
+            }
             // While a commit is being split, only the detail pane takes
             // input, and the others fade to show it.
             if a.split.is_some() {
                 fade(buf, a.areas.sidebar_frame, t.bg);
                 fade(buf, a.areas.history_frame, t.bg);
             }
-            let lit = matches!(focus, Some(Focus::Detail | Focus::Message)) || editing;
-            pane_frame(a, buf, a.areas.detail_frame, t.bg, lit);
-            draw_detail(a, buf, &mut hits);
-            splitter(
-                a,
-                buf,
-                &mut hits,
-                Splitter::History,
-                a.areas.history_frame.right(),
-            );
+            if !a.hidden_by_zoom(Focus::Detail) {
+                let lit = matches!(focus, Some(Focus::Detail | Focus::Message)) || editing;
+                pane_frame(a, buf, a.areas.detail_frame, t.bg, lit);
+                draw_detail(a, buf, &mut hits);
+            }
+            if !a.zoomed {
+                splitter(
+                    a,
+                    buf,
+                    &mut hits,
+                    Splitter::History,
+                    a.areas.history_frame.right(),
+                );
+            }
         }
-        if a.areas.sidebar_frame.width > 0 {
+        if a.areas.sidebar_frame.width > 0 && !a.zoomed {
             splitter(
                 a,
                 buf,
@@ -122,7 +128,8 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     // which would otherwise fill its background. Layout only gives the
     // message box room in the staging view or while a commit message is
     // being edited.
-    if app.planner.is_none() && app.areas.message.height > 0 {
+    let detail_shown = app.planner.is_none() && !app.hidden_by_zoom(Focus::Detail);
+    if detail_shown && app.areas.message.height > 0 {
         let theme = app.theme.clone();
         let r = app.areas.message;
         let focused = app.edit.is_some() || app.focus == Focus::Message;
@@ -149,8 +156,11 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             cursor = Some(pos);
         }
     }
-    if app.planner.is_none() {
+    if detail_shown {
         keep_detail_picture(app, buf);
+    } else if app.zoomed {
+        // The pane may show something else entirely when it comes back.
+        app.detail_picture = None;
     }
     if let Some(pos) = draw_overlays(app, buf, area, &mut hits) {
         cursor = Some(pos);
@@ -186,7 +196,6 @@ fn layout(app: &mut App, area: Rect) {
     } else {
         app.areas.sidebar_frame = Rect::default();
     }
-    app.areas.sidebar = inner(app.areas.sidebar_frame);
     let rest = body.right().saturating_sub(x);
     let hw = if app.terdiff.is_some() {
         0
@@ -198,9 +207,25 @@ fn layout(app: &mut App, area: Rect) {
     app.areas.planner_frame = Rect::new(x, body.y, rest, body.height);
     let dx = x + hw;
     app.areas.detail_frame = Rect::new(dx, body.y, body.right().saturating_sub(dx), body.height);
+    if app.zoomed {
+        app.areas.sidebar_frame = body;
+        app.areas.history_frame = body;
+        app.areas.detail_frame = body;
+        app.areas.planner_frame = body;
+    }
+    app.areas.sidebar = inner(app.areas.sidebar_frame);
     app.areas.history = inner(app.areas.history_frame);
     app.areas.planner = inner(app.areas.planner_frame);
     app.areas.detail = inner(app.areas.detail_frame);
+    if app.hidden_by_zoom(Focus::Sidebar) {
+        app.areas.sidebar_frame = Rect::default();
+    }
+    if app.hidden_by_zoom(Focus::History) {
+        app.areas.history_frame = Rect::default();
+    }
+    if app.hidden_by_zoom(Focus::Detail) {
+        app.areas.detail_frame = Rect::default();
+    }
 
     let d = app.areas.detail;
     if let Some(e) = &app.edit
@@ -232,7 +257,14 @@ fn layout(app: &mut App, area: Rect) {
     let wrap = app.cfg.message_width().map_or(pane, |tw| pane.min(tw));
     if wrap > 0 && wrap != app.detail.wrap {
         app.detail.wrap = wrap;
+        // The message above the cursor's row may take more or fewer rows
+        // now, so scroll to keep the cursor where it is on the screen.
+        let (scroll, h) = (app.detail.scroll, usize::from(app.areas.doc.height));
+        let at = app.detail.cursor.checked_sub(scroll).filter(|&at| at < h);
         app.rebuild_doc();
+        if let Some(at) = at {
+            app.detail.scroll = app.detail.cursor.saturating_sub(at);
+        }
     }
 
     // Keep scroll offsets in range after resizes and reloads.
@@ -2131,8 +2163,12 @@ fn draw_bottom(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
             a.hint
                 && match ctx {
                     Context::Message | Context::Edit => false,
-                    Context::Planner => matches!(a.cmd, Cmd::Help | Cmd::RepoMenu),
-                    Context::Split => matches!(a.cmd, Cmd::Help | Cmd::ContextMenu),
+                    Context::Planner => {
+                        matches!(a.cmd, Cmd::Help | Cmd::RepoMenu | Cmd::ToggleZoom)
+                    }
+                    Context::Split => {
+                        matches!(a.cmd, Cmd::Help | Cmd::ContextMenu | Cmd::ToggleZoom)
+                    }
                     _ => true,
                 }
         })

@@ -93,6 +93,8 @@ pub enum Cmd {
     /// Open the menu of git operations.
     RepoMenu,
     ToggleSidebar,
+    /// Make the focused pane fill the window, or show all panes again.
+    ToggleZoom,
     ToggleSplit,
     ChooseTheme,
     /// Switch to a theme and save it.
@@ -941,6 +943,18 @@ impl App {
             .direct(),
             act(Some(Key::ch('@')), "Command log", Cmd::CommandLog).direct(),
             act(Some(Key::ctrl('b')), "Toggle sidebar", Cmd::ToggleSidebar).direct(),
+            // The hint says that the other panes are only hidden.
+            act(
+                Some(Key::ch('z')),
+                if self.zoomed {
+                    "Unzoom pane"
+                } else {
+                    "Zoom pane"
+                },
+                Cmd::ToggleZoom,
+            )
+            .hint_if(self.zoomed)
+            .direct(),
             act(Some(Key::code(KeyCode::Tab)), "Next pane", Cmd::FocusNext).direct(),
             act(
                 Some(Key::code(KeyCode::BackTab)),
@@ -2094,11 +2108,21 @@ impl App {
                 self.overlays
                     .push(Overlay::Menu(Menu::new(Some("Git".into()), items)));
             }
+            // The user asks for a sidebar that the zoomed pane hides.
+            Cmd::ToggleSidebar if self.hidden_by_zoom(Focus::Sidebar) => {
+                self.zoomed = false;
+                self.sidebar_visible = Some(true);
+            }
             Cmd::ToggleSidebar => {
                 self.sidebar_visible = Some(!self.sidebar_shown());
                 if !self.sidebar_shown() && self.focus == Focus::Sidebar {
                     self.focus = Focus::History;
                 }
+            }
+            Cmd::ToggleZoom => {
+                self.zoomed = !self.zoomed;
+                // What was being dragged may be gone or somewhere else.
+                self.drag = None;
             }
             Cmd::ToggleSplit => {
                 self.split_diff = !self.split_diff;

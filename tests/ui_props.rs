@@ -843,6 +843,27 @@ fn check_panes(ui: &Ui) -> Result<(), TestCaseError> {
     let a = &ui.app;
     let screen = || ui.screen();
 
+    // A zoomed pane fills the window. It's the one that takes the keys.
+    if a.zoomed {
+        let shown = if a.planner.is_some() {
+            a.areas.planner_frame
+        } else if a.edit.is_some() {
+            a.areas.detail_frame
+        } else {
+            match a.focus {
+                Focus::Sidebar => a.areas.sidebar_frame,
+                Focus::History => a.areas.history_frame,
+                Focus::Detail | Focus::Message => a.areas.detail_frame,
+            }
+        };
+        prop_assert_eq!(shown, a.areas.body, "{:?}\n{}", a.focus, screen());
+        prop_assert!(
+            !a.hits.iter().any(|(_, t)| matches!(t, Target::Splitter(_))),
+            "the zoomed pane can be resized\n{}",
+            screen()
+        );
+    }
+
     let h = &a.history;
     prop_assert_eq!(h.index.len(), h.commits.len());
     prop_assert_eq!(h.rows.len(), h.commits.len());

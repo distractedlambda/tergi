@@ -4947,6 +4947,138 @@ fn the_focused_pane_has_a_lit_border() {
     assert_eq!(corners(&ui), [unlit, unlit, lit]);
 }
 
+/// `z` makes the focused pane fill the window, and the zoom follows the
+/// focus until `z` ends it.
+#[test]
+fn zooming_a_pane_hides_the_others() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    let frames = |u: &Ui| {
+        let a = &u.app.areas;
+        [a.sidebar_frame, a.history_frame, a.detail_frame]
+    };
+    let before = frames(&ui);
+    let body = ui.app.areas.body;
+    let none = Rect::default();
+    let shows = |u: &Ui, what: &str| u.screen().contains(what);
+    assert!(!shows(&ui, "Unzoom pane"));
+
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(frames(&ui), [none, body, none]);
+    assert!(shows(&ui, "Add notes"), "{}", ui.screen());
+    assert!(!shows(&ui, "BRANCHES"), "{}", ui.screen());
+    assert!(!shows(&ui, "notes.txt"), "{}", ui.screen());
+    assert!(shows(&ui, "Unzoom pane"), "{}", ui.screen());
+    assert!(
+        !ui.app
+            .hits
+            .iter()
+            .any(|(_, t)| matches!(t, Target::Splitter(_) | Target::DocRow(_))),
+    );
+
+    ui.key(KeyCode::Char('l'));
+    assert_eq!(frames(&ui), [none, none, body]);
+    assert!(shows(&ui, "notes.txt"), "{}", ui.screen());
+    ui.key(KeyCode::Char('1'));
+    assert_eq!(frames(&ui), [body, none, none]);
+    assert!(shows(&ui, "BRANCHES"), "{}", ui.screen());
+
+    // The message editor is in the detail pane, whatever has the focus.
+    ui.key(KeyCode::Char('2'));
+    ui.dot('r');
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    assert_eq!(frames(&ui), [none, none, body]);
+    // It takes `z` as text.
+    ui.key(KeyCode::Char('z'));
+    assert!(ui.app.zoomed);
+    ui.key(KeyCode::Esc);
+    assert_eq!(frames(&ui), [none, body, none]);
+
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(frames(&ui), before);
+
+    // Asking for the sidebar shows it next to the other panes.
+    ui.key(KeyCode::Char('z'));
+    ui.key_with(KeyCode::Char('b'), KeyModifiers::CONTROL);
+    assert_eq!(frames(&ui), before);
+}
+
+/// The planner takes the sidebar's place too while it is zoomed.
+#[test]
+fn zooming_the_planner_hides_the_sidebar() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(2);
+    ui.dot('i');
+    ui.wait("the planner", |u| u.app.planner.is_some());
+    let before = ui.app.areas.planner_frame;
+    let body = ui.app.areas.body;
+    assert!(before.width < body.width);
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(ui.app.areas.planner_frame, body);
+    assert!(!ui.screen().contains("BRANCHES"), "{}", ui.screen());
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(ui.app.areas.planner_frame, before);
+}
+
+/// A long message takes fewer rows in a wider pane. The cursor's row
+/// stays where it is on the screen all the same.
+#[test]
+fn zooming_keeps_the_cursor_in_place() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    let body = "Some words that wrap in a narrow pane. ".repeat(20);
+    s.commit_all(&format!("Add a\n\n{body}"));
+    let lines: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    s.write("a.txt", &lines);
+    s.sh(&["add", "a.txt"]);
+    s.sh(&["commit", "-q", "--amend", "--no-edit"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.select_commit(1);
+    ui.draw();
+    ui.key(KeyCode::Char('l'));
+    for _ in 0..2 {
+        ui.key(KeyCode::Char('G'));
+        ui.key(KeyCode::Char('l'));
+    }
+    for _ in 0..50 {
+        ui.key(KeyCode::Char('j'));
+    }
+    let place = |u: &Ui| {
+        let d = &u.app.detail;
+        (d.cursor - d.scroll, d.rows.len())
+    };
+    let (at, rows) = place(&ui);
+    assert!(ui.app.detail.scroll > 0);
+    ui.key(KeyCode::Char('z'));
+    let (zoomed_at, zoomed_rows) = place(&ui);
+    assert!(zoomed_rows < rows, "the message didn't wrap differently");
+    assert_eq!(zoomed_at, at);
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(place(&ui), (at, rows));
+}
+
+/// Space picks changes in a split, so `f` folds files there, and `z`
+/// zooms as it does everywhere else.
+#[test]
+fn zooming_and_folding_in_a_split() {
+    let s = repo_to_split("Change things");
+    let mut ui = start_split(&s);
+    ui.key(KeyCode::Char('z'));
+    assert!(ui.app.split.is_some());
+    assert_eq!(ui.app.areas.detail_frame, ui.app.areas.body);
+    ui.app.detail_move_to(file_row(&ui, "b.txt"), false);
+    let rows = ui.app.detail.rows.len();
+    ui.key(KeyCode::Char('f'));
+    assert!(ui.app.detail.rows.len() < rows, "{}", ui.screen());
+    ui.key(KeyCode::Char('f'));
+    assert_eq!(ui.app.detail.rows.len(), rows);
+}
+
 #[test]
 fn dragging_a_border_resizes_the_panes() {
     let s = repo_with_change();

@@ -227,6 +227,7 @@ pub fn allows(cmd: &Cmd) -> bool {
         | Cmd::CommandLog
         | Cmd::ContextMenu
         | Cmd::ToggleSidebar
+        | Cmd::ToggleZoom
         | Cmd::ToggleSplit
         | Cmd::ChooseTheme
         | Cmd::SetTheme(_)
@@ -491,7 +492,8 @@ impl App {
                     .direct(),
             );
         }
-        v.push(act(Some(Key::ch('z')), "Fold or unfold file", Cmd::ToggleFold).direct());
+        // Space, which folds elsewhere, picks here.
+        v.push(act(Some(Key::ch('f')), "Fold or unfold file", Cmd::ToggleFold).direct());
         v.extend(
             self.detail_nav_actions(depth)
                 .into_iter()

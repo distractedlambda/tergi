@@ -367,6 +367,27 @@ detail pane, the message box and the planner. Keyboard handling needs
 these too, for example to know how far a page down should move. Layout
 also brings scroll offsets back into range after a resize or a reload.
 
+`z` zooms the focused pane (`Cmd::ToggleZoom`): it gets all of
+`Areas::body`, which leaves the top bar, the banner and the hint bar in
+place, because operations report their results and errors there. The app
+only keeps a flag, `App::zoomed`, and not which pane it was. The zoomed
+pane is always the one that takes the keys, so moving the focus while
+zoomed shows the pane it moves to, and the focus can't end up on a pane
+that isn't on the screen. `App::hidden_by_zoom` works out which panes
+are hidden. The editor for commit messages counts as the detail pane,
+and the planner hides every other pane. A hidden pane's frame is empty,
+so nothing there is drawn, scrolled or clicked, but its inside keeps the
+size it would have if it were the zoomed one. Code that scrolls the
+history to a commit while the detail pane is zoomed then gets it right
+for when the history shows. While a pane is zoomed, the hint bar has a
+hint for `z`, which says that the other panes are only hidden. Ctrl+B
+ends the zoom if that hides the sidebar, since it's asking for it.
+terdiff has one pane and no zoom.
+
+When the width of the detail pane changes, the commit message can wrap
+to more or fewer rows. `layout` then scrolls so that the cursor's row
+stays at the same place on the screen.
+
 Then everything is drawn. Each thing that reacts to the mouse is
 recorded in `App::hits` as a rectangle and an `input::Target`, while it
 is drawn. Targets are rows (`HistoryRow(i)`, `DocRow(i)` and so on),
@@ -478,6 +499,10 @@ above:
   the names where they were, and that `Prose::from_error` writes an
   error as `{:#}` does.
 - `clicks_on_detail_rows_that_are_gone_do_nothing`.
+- `zooming_a_pane_hides_the_others`,
+  `zooming_the_planner_hides_the_sidebar`,
+  `zooming_keeps_the_cursor_in_place` and
+  `zooming_and_folding_in_a_split`.
 - `fetch_asks_which_remotes_and_remembers_the_choices`, which also
   opens the app again to see that the choices are kept.
 
@@ -486,7 +511,8 @@ and right clicks on random entries in `App::hits`, drags, scrolls,
 pastes and resizes, and runs random commands from the palette. It
 checks that only the top dialog's targets are left in `App::hits` while
 a dialog is open, that menus and the palette select an item that
-exists, and that a submenu is always on top of a menu.
+exists, that a submenu is always on top of a menu, and that a zoomed
+pane is the one that takes the keys and fills the window.
 
 ## Known gaps
 

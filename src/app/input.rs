@@ -117,6 +117,7 @@ impl App {
                         | Cmd::CommandLog
                         | Cmd::ContextMenu
                         | Cmd::RepoMenu
+                        | Cmd::ToggleZoom
                 )
             {
                 self.run_cmd(a);

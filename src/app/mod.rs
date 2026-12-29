@@ -486,7 +486,10 @@ pub enum Drag {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Areas {
     /// The insides of the panes. Each pane has a border around it, and
-    /// the `_frame` areas include that border.
+    /// the `_frame` areas include that border. While a pane is zoomed, the
+    /// frames of the hidden panes are empty, but their insides are as large
+    /// as if they were the zoomed one, so that scrolling a hidden pane
+    /// leaves it right for when it shows.
     pub sidebar: Rect,
     pub history: Rect,
     pub detail: Rect,
@@ -594,6 +597,10 @@ pub struct App {
     /// Whether the user has shown or hidden the sidebar. `None` means it
     /// depends on the terminal width.
     pub sidebar_visible: Option<bool>,
+    /// Whether the focused pane fills the window, with the others hidden.
+    /// It stays set when the focus moves, and the pane that gets the focus
+    /// then takes the window over.
+    pub zoomed: bool,
     pub sidebar_width: u16,
     pub history_frac: f32,
 
@@ -781,6 +788,7 @@ impl App {
             split: None,
             split_diff: false,
             sidebar_visible: None,
+            zoomed: false,
             sidebar_width: 28,
             history_frac: 0.45,
             busy: None,
@@ -2006,6 +2014,28 @@ impl App {
 
     pub fn sidebar_shown(&self) -> bool {
         self.sidebar_visible.unwrap_or(self.size.0 >= 100)
+    }
+
+    /// Whether `pane` is off the screen because another one is zoomed. The
+    /// message box is part of the detail pane, and so is the editor for
+    /// commit messages, which takes the keys wherever the focus is. The
+    /// planner covers every pane.
+    pub fn hidden_by_zoom(&self, pane: Focus) -> bool {
+        let pane_of = |f| {
+            if f == Focus::Message {
+                Focus::Detail
+            } else {
+                f
+            }
+        };
+        let zoomed = if self.planner.is_some() {
+            None
+        } else if self.edit.is_some() {
+            Some(Focus::Detail)
+        } else {
+            Some(pane_of(self.focus))
+        };
+        self.zoomed && zoomed != Some(pane_of(pane))
     }
 
     /// Read what's in progress in the repository. An edit that stopped a

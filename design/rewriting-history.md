@@ -265,7 +265,8 @@ While `App::split` is set:
 - `Context::Split` gives the detail pane its own actions
   (`split_actions`): Space picks or unpicks what the cursor is on, `b`
   and `a` split out before or after, Esc stops, and the detail pane's
-  movement and folding keys work as usual.
+  movement and folding keys work as usual, except that `f` folds a file
+  in place of Space.
 - `run_cmd` refuses every command that `split::allows` doesn't list,
   with a message that says how to get out. The list has the commands
   that pick, finish or stop, move around the detail pane, or change how

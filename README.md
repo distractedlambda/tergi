@@ -82,7 +82,10 @@ tergi path/to/repo
   tergi runs, it says so at the right end, since tergi has to be
   restarted to use the new version.
 
-Drag the dividers between panes to resize them. When a rebase, merge,
+Drag the dividers between panes to resize them. Press `z` to zoom the
+focused pane, so that it fills the window between the top and bottom
+bars, and `z` again to get the others back. Moving to another pane, such
+as with `l`, zooms that one instead. When a rebase, merge,
 cherry-pick or revert stops partway, a banner appears with Continue,
 Skip and Abort buttons.
 
@@ -133,6 +136,7 @@ for any command by name.
 | Ctrl+P | Command palette |
 | `t` | Switch between unified and side-by-side diffs |
 | `@` | Show the git commands tergi has run |
+| `z` | Zoom the focused pane, or show all panes again |
 | Ctrl+B | Show or hide the sidebar |
 | `q` | Quit |
 
@@ -422,7 +426,8 @@ with `v` first), then press `b` to put them in a new commit before the
 commit, or `a` to put them in one after it. You write the new commit's
 message, which starts with the commit's `Co-authored-by` lines. The
 rest of the changes keep the commit's message, and both commits keep
-its author and author date. Esc stops without changing anything. While
+its author and author date. Esc stops without changing anything. Since
+Space picks changes here, `f` folds or unfolds the file. While
 splitting, a renamed file shows as a deleted file and an added one.
 
 Ranges that contain merge commits are refused, because tergi doesn't
