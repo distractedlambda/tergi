@@ -154,13 +154,41 @@ mod tests {
 
     use super::*;
 
-    /// Wait until `count` reaches `want`, or fail after a while.
-    async fn reaches(count: &AtomicUsize, want: usize, what: &str) {
+    /// Watch `p`, and count its changes. `file` is written to first, and
+    /// the count starts once that has been seen. FSEvents, in macOS, may
+    /// still report what happened shortly before the watching started,
+    /// such as the test making its files, and that comes before it.
+    async fn counted(p: &Paths, file: &Path) -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let run = watch(p, move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("watch");
+        tokio::spawn(run);
+        std::fs::write(file, "start").expect("write");
+        changes(&count, "the first write").await;
+        count
+    }
+
+    /// Wait for a change, or fail after a while. Then wait until no more
+    /// come, since one may be reported in parts, and start counting from
+    /// zero again.
+    async fn changes(count: &AtomicUsize, what: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while count.load(Ordering::SeqCst) < want {
+        while count.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < deadline, "no change for {what}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        while count.swap(0, Ordering::SeqCst) > 0 {
+            tokio::time::sleep(QUIET * 3).await;
+        }
+    }
+
+    /// Check that no change comes.
+    async fn stays(count: &AtomicUsize, what: &str) {
+        tokio::time::sleep(QUIET * 3).await;
+        assert_eq!(count.load(Ordering::SeqCst), 0, "a change for {what}");
     }
 
     #[tokio::test]
@@ -170,26 +198,18 @@ mod tests {
         std::fs::create_dir_all(d.join("old/.git")).expect("mkdir");
         std::fs::create_dir_all(d.join("new/sub")).expect("mkdir");
         let p = Paths::new(&d.join("old"), &d.join("new"), &[], || unreachable!()).expect("paths");
-        let count = Arc::new(AtomicUsize::new(0));
-        let c = count.clone();
-        let run = watch(&p, move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        })
-        .expect("watch");
-        tokio::spawn(run);
+        let count = counted(&p, &d.join("old/start")).await;
 
         std::fs::write(d.join("new/sub/file"), "x").expect("write");
-        reaches(&count, 1, "a file deep in a folder").await;
+        changes(&count, "a file deep in a folder").await;
         // Inside `.git` doesn't count.
         std::fs::write(d.join("old/.git/index"), "x").expect("write");
-        tokio::time::sleep(QUIET * 3).await;
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        stays(&count, "a file in `.git`").await;
         std::fs::write(d.join("old/top"), "x").expect("write");
-        reaches(&count, 2, "a file in the other folder").await;
+        changes(&count, "a file in the other folder").await;
         // Nor does something else next to the folders.
         std::fs::write(d.join("other"), "x").expect("write");
-        tokio::time::sleep(QUIET * 3).await;
-        assert_eq!(count.load(Ordering::SeqCst), 2);
+        stays(&count, "a file next to the folders").await;
     }
 
     #[tokio::test]
@@ -199,25 +219,19 @@ mod tests {
         std::fs::create_dir_all(d.join("old")).expect("mkdir");
         std::fs::create_dir_all(d.join("new")).expect("mkdir");
         let p = Paths::new(&d.join("old"), &d.join("new"), &[], || unreachable!()).expect("paths");
-        let count = Arc::new(AtomicUsize::new(0));
-        let c = count.clone();
-        let run = watch(&p, move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        })
-        .expect("watch");
-        tokio::spawn(run);
+        let count = counted(&p, &d.join("old/start")).await;
 
         std::fs::remove_dir(d.join("new")).expect("rmdir");
-        reaches(&count, 1, "the folder going").await;
+        changes(&count, "the folder going").await;
         std::fs::create_dir(d.join("new")).expect("mkdir");
-        reaches(&count, 2, "the folder coming back").await;
+        changes(&count, "the folder coming back").await;
         std::fs::write(d.join("new/file"), "x").expect("write");
-        reaches(&count, 3, "a file in the folder that came back").await;
+        changes(&count, "a file in the folder that came back").await;
         // Its folders are watched too.
         std::fs::create_dir(d.join("new/sub")).expect("mkdir");
-        reaches(&count, 4, "a folder in it").await;
+        changes(&count, "a folder in it").await;
         std::fs::write(d.join("new/sub/file"), "x").expect("write");
-        reaches(&count, 5, "a file deep in it").await;
+        changes(&count, "a file deep in it").await;
     }
 
     #[tokio::test]
@@ -228,23 +242,12 @@ mod tests {
         std::fs::write(d.join("b"), "b").expect("write");
         let p = Paths::new(Path::new("/dev/null"), &d.join("a"), &[], || unreachable!())
             .expect("paths");
-        let count = Arc::new(AtomicUsize::new(0));
-        let c = count.clone();
-        let run = watch(&p, move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        })
-        .expect("watch");
-        tokio::spawn(run);
+        let count = counted(&p, &d.join("a")).await;
         std::fs::write(d.join("b"), "other").expect("write");
-        tokio::time::sleep(QUIET * 3).await;
-        assert_eq!(
-            count.load(Ordering::SeqCst),
-            0,
-            "another file in its folder"
-        );
+        stays(&count, "another file in its folder").await;
         // Saved the way many editors save: written elsewhere and renamed.
         std::fs::write(d.join(".a.tmp"), "new").expect("write");
         std::fs::rename(d.join(".a.tmp"), d.join("a")).expect("rename");
-        reaches(&count, 1, "the file").await;
+        changes(&count, "the file").await;
     }
 }

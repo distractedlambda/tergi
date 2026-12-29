@@ -400,7 +400,14 @@ mod tests {
         let mut change = async |what: &str| {
             let r = tokio::time::timeout(wait, rx.recv()).await;
             assert!(r.is_ok(), "no change for {what}");
+            // It may be reported in parts.
+            while tokio::time::timeout(QUIET * 3, rx.recv()).await.is_ok() {}
         };
+        // FSEvents, in macOS, may still report the files made before it
+        // started watching. That comes before this one, so it's over
+        // once this one has been seen.
+        write(d, &["docs/start.md"]);
+        change("the first file").await;
         write(d, &["docs/c.md"]);
         change("a new file").await;
         std::fs::remove_file(d.join("a.md")).unwrap();
