@@ -243,7 +243,8 @@ impl Text {
     }
 
     /// The part of line `i` that's drawn in the columns `cols`: its bytes,
-    /// and the column it starts at.
+    /// and the column it starts at. That's before `cols` if a tab or a wide
+    /// letter is cut off there.
     pub fn part(&self, i: usize, cols: &Range<usize>) -> (Range<usize>, usize) {
         let line = self.line(i);
         // ASCII up to the byte after the part has a cell for each byte,
@@ -254,7 +255,7 @@ impl Text {
             let start = cols.start.min(line.len());
             return (start..cols.end.min(line.len()), start);
         }
-        let mut cells = cells(line, self.tab).skip_while(|c| c.col < cols.start);
+        let mut cells = cells(line, self.tab).skip_while(|c| c.col + c.width <= cols.start);
         let Some(Cell { byte, col, .. }) = cells.next() else {
             return (line.len()..line.len(), cols.start);
         };
@@ -344,9 +345,11 @@ mod tests {
         // letter does.
         assert_eq!(part("abcd日", 0..3), ("abc".into(), 0));
         assert_eq!(part("abce\u{301}f", 1..4), ("bce\u{301}".into(), 1));
-        // A letter or a tab that starts before the part isn't in it.
-        assert_eq!(part("日本語", 1..5), ("本語".into(), 2));
-        assert_eq!(part("a\tbcdef", 2..6), ("bc".into(), 4));
+        // A letter or a tab that the part starts in the middle of is in it.
+        assert_eq!(part("日本語", 1..5), ("日本語".into(), 0));
+        assert_eq!(part("日本語", 2..5), ("本語".into(), 2));
+        assert_eq!(part("a\tbcdef", 2..6), ("\tbc".into(), 1));
+        assert_eq!(part("a\tbcdef", 4..6), ("bc".into(), 4));
         assert_eq!(part("日", 4..9), (String::new(), 4));
     }
 
@@ -386,7 +389,7 @@ mod tests {
             proptest::prop_assert_eq!(t.widest(), widest);
         }
 
-        /// The part of a line in some columns has the cells that start in
+        /// The part of a line in some columns has the cells that reach into
         /// them, where they are in the line.
         #[test]
         fn a_part_has_the_cells_in_its_columns(
@@ -396,16 +399,17 @@ mod tests {
         ) {
             let t = Text::whole(&bytes, 4);
             let cols = start..start + len;
+            let shown = |c: &Cell| c.col < cols.end && c.col + c.width > cols.start;
             for i in 0..t.len() {
                 let line = t.line(i);
                 let (part, col) = t.part(i, &cols);
                 let place = |c: Cell, from: usize| (from + c.byte, c.text.to_owned(), c.col);
                 let found: Vec<_> = cells_from(&line[part.clone()], 4, col)
-                    .filter(|c| cols.contains(&c.col))
+                    .filter(shown)
                     .map(|c| place(c, part.start))
                     .collect();
                 let all: Vec<_> = cells(line, 4)
-                    .filter(|c| cols.contains(&c.col))
+                    .filter(shown)
                     .map(|c| place(c, 0))
                     .collect();
                 proptest::prop_assert_eq!(found, all);

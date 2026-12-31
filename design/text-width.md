@@ -83,8 +83,10 @@ counted.
 `draw` writes a line of text into the buffer. It puts each grapheme in the
 cell where it starts and sets the cells it covers to an empty symbol. A
 tab becomes one space per column. It can skip columns at the start, for
-scrolling, and stop at a maximum width. A wide grapheme that only partly
-fits at either edge is left out, and its columns stay blank.
+scrolling, and stop at a maximum width. When a tab or a wide grapheme
+only partly fits at either edge, the columns that do fit are drawn as
+spaces in its style. So the background of a changed or selected tab
+stays while it scrolls off.
 
 Everything that draws text goes through `draw`:
 

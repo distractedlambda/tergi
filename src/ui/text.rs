@@ -127,9 +127,10 @@ const PUT_TAB: usize = 4;
 /// last cell drawn.
 ///
 /// The first `skip` columns of the text are scrolled off to the left, and
-/// at most `max` columns are drawn. A wide grapheme that would only partly
-/// fit at either edge is left out. `style` gives the style of each cell,
-/// which is patched onto the style already in the buffer.
+/// at most `max` columns are drawn. Of a tab or a wide grapheme that only
+/// partly fits at either edge, the columns that do fit are drawn as
+/// spaces, so they still get its background. `style` gives the style of
+/// each cell, which is patched onto the style already in the buffer.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     buf: &mut Buffer,
@@ -144,8 +145,8 @@ pub fn draw(
     draw_cells(buf, x, y, cells(text, tab), skip, max, style)
 }
 
-/// Draw cells on row `y` as `draw` does. They can leave out some of the
-/// columns before `skip`, which saves splitting the start of a long line
+/// Draw cells on row `y` as `draw` does. They can leave out cells that end
+/// at or before column `skip`, which saves splitting the start of a long line
 /// into graphemes (`cells_from`).
 pub fn draw_cells<'a>(
     buf: &mut Buffer,
@@ -160,24 +161,36 @@ pub fn draw_cells<'a>(
         return x;
     }
     let right = usize::from(buf.area.right()).min(usize::from(x) + max);
+    // The columns of the text that are in view are `skip..stop`.
+    let stop = skip + right - usize::from(x);
     let mut end = x;
     for cell in cells {
-        if cell.col < skip {
-            continue;
-        }
-        let cx = usize::from(x) + cell.col - skip;
-        if cx + cell.width > right {
+        let from = cell.col.max(skip);
+        let to = (cell.col + cell.width).min(stop);
+        if from >= stop {
             break;
+        }
+        if from >= to {
+            continue;
         }
         let st = style(&cell);
         // The buffer is narrower than u16::MAX, so these columns fit.
-        let cx = cx as u16;
-        let w = cell.width as u16;
+        let cx = x + (from - skip) as u16;
+        let w = (to - from) as u16;
+        if cell.text == "\t" || to - from < cell.width {
+            for c in cx..cx + w {
+                let c = &mut buf[(c, y)];
+                c.set_symbol(" ").set_style(st);
+                c.set_diff_option(CellDiffOption::None);
+            }
+            end = cx + w;
+            continue;
+        }
         let first = &mut buf[(cx, y)];
         first.set_symbol(cell.symbol()).set_style(st);
         // Ratatui works out from the symbol which cells a wide character
         // covers. Tell it the width we used when that differs.
-        let forced = if cell.text != "\t" && first.symbol().cell_width() != w {
+        let forced = if first.symbol().cell_width() != w {
             NonZeroU16::new(w).map_or(CellDiffOption::None, CellDiffOption::ForcedWidth)
         } else {
             CellDiffOption::None
@@ -185,8 +198,7 @@ pub fn draw_cells<'a>(
         first.set_diff_option(forced);
         for k in 1..w {
             let c = &mut buf[(cx + k, y)];
-            c.set_symbol(if cell.text == "\t" { " " } else { "" })
-                .set_style(st);
+            c.set_symbol("").set_style(st);
             c.set_diff_option(CellDiffOption::None);
         }
         end = cx + w;
@@ -234,8 +246,8 @@ pub fn put_line(buf: &mut Buffer, x: u16, y: u16, line: &Line, skip: usize, max:
             continue;
         }
         // Place each span by the widths before it rather than by where the
-        // last one stopped drawing. A wide grapheme cut off at the left edge
-        // draws nothing, but it still takes up its columns.
+        // last one stopped drawing, which is the start of the row if nothing
+        // in the span takes up any columns.
         let offset = start.saturating_sub(skip);
         if offset >= usize::from(max) {
             break;
@@ -260,6 +272,7 @@ pub fn put_line(buf: &mut Buffer, x: u16, y: u16, line: &Line, skip: usize, max:
 mod tests {
     use proptest::prelude::*;
     use ratatui::layout::Rect;
+    use ratatui::style::Color;
     use ratatui::text::Span;
     use unicode_width::UnicodeWidthStr;
 
@@ -312,9 +325,35 @@ mod tests {
     fn drawing() {
         assert_eq!(drawn("a\tb\x07", 0, 7), ["a", " ", " ", " ", "b", "�", " "]);
         assert_eq!(drawn("e\u{301}👍🏽x", 0, 5), ["e\u{301}", "👍🏽", "", "x", " "]);
-        // A wide grapheme cut by either edge is left out.
+        // A wide grapheme cut by either edge is blank.
         assert_eq!(drawn("日本x", 1, 4), [" ", "本", "", "x"]);
         assert_eq!(drawn("ab日", 0, 3), ["a", "b", " "]);
+    }
+
+    #[test]
+    fn cut_cells_keep_their_style() {
+        // Which columns get the background of the cells that aren't "x".
+        let marked = |text: &str, skip, w| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, w, 1));
+            draw(&mut buf, 0, 0, text, skip, usize::from(w), 4, |c| {
+                if c.text == "x" {
+                    Style::default()
+                } else {
+                    Style::default().bg(Color::Red)
+                }
+            });
+            let red = |c: &ratatui::buffer::Cell| if c.bg == Color::Red { '#' } else { '.' };
+            buf.content().iter().map(red).collect::<String>()
+        };
+        assert_eq!(marked("\tx", 0, 6), "####..");
+        // Cut at the left edge, at the right edge, and at both.
+        assert_eq!(marked("\tx", 1, 6), "###...");
+        assert_eq!(marked("\tx", 3, 6), "#.....");
+        assert_eq!(marked("\tx", 4, 6), "......");
+        assert_eq!(marked("x\t", 0, 3), ".##");
+        assert_eq!(marked("\tx", 1, 2), "##");
+        assert_eq!(marked("日x", 1, 3), "#..");
+        assert_eq!(marked("x日", 0, 2), ".#");
     }
 
     #[test]
@@ -382,7 +421,7 @@ mod tests {
             let mut buf = Buffer::empty(Rect::new(0, 0, w, 1));
             let end = draw(&mut buf, 0, 0, &s, skip, usize::from(w), 4, |_| Style::default());
             // Walking the buffer the way ratatui's diff does lands on the
-            // start of every cell we drew, and every column we skip over
+            // start of every cell that fits, and every column we skip over
             // holds something one column wide.
             let drawn: Vec<Cell> = cells(&s, 4)
                 .filter(|c| c.col >= skip && c.col + c.width <= skip + usize::from(w))
@@ -397,8 +436,9 @@ mod tests {
                 prop_assert_eq!(x, start, "the diff skips past {:?}", c);
                 x += buf[(x, 0)].cell_width().max(1);
             }
-            let want = drawn.last().map_or(0, |c| c.col - skip + c.width);
-            prop_assert!(drawn.is_empty() || usize::from(end) == want, "end {} but cells end at {}", end, want);
+            // Cells that are cut off at an edge count up to there.
+            let want = width(&s, 4).saturating_sub(skip).min(usize::from(w));
+            prop_assert_eq!(usize::from(end), want);
         }
 
         #[test]
