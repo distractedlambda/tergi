@@ -135,23 +135,6 @@ conflict, resolve and stage the file, and continue in tergi.
 rebase that was started with the same settings, but here git wrote the
 comments with `#`.
 
-## Committing a conflicted cherry-pick by hand drops the picks after it
-
-Cherry-picking several commits stops when one of them conflicts. When
-the user resolves it and commits from the message box instead of
-continuing, git deletes `CHERRY_PICK_HEAD`, but the commits that are
-left to pick stay in `.git/sequencer`. tergi then shows no operation in
-progress, and offers neither to continue nor to abort. The commits that
-are left are never picked, and nothing says so. `git status` still says
-that a cherry-pick is in progress. Reverting several commits should have
-the same problem, since git handles it the same way.
-
-To see it, pick three commits where the second one conflicts, resolve
-it, stage it and commit it with a message.
-
-`state_in` in `src/git/rebase.rs` only looks for `CHERRY_PICK_HEAD` and
-`REVERT_HEAD`, and not for `sequencer/todo`.
-
 ## Amending staged changes into a commit mixes up `fixup!` commits
 
 `fixup_staged_into` in `src/git/rebase.rs` commits the staged changes

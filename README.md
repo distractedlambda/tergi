@@ -87,7 +87,8 @@ focused pane, so that it fills the window between the top and bottom
 bars, and `z` again to get the others back. Moving to another pane, such
 as with `l`, zooms that one instead. When a rebase, merge,
 cherry-pick or revert stops partway, a banner appears with Continue,
-Skip and Abort buttons.
+Skip and Abort buttons. It stays when you commit a conflicted
+cherry-pick or revert yourself while there are more commits to go.
 
 ## Mouse
 

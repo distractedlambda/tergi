@@ -756,6 +756,10 @@ mod tests {
             classify_git(Path::new("rebase-merge/msgnum")),
             STATE | REFS | INDEX
         );
+        assert_eq!(
+            classify_git(Path::new("sequencer/todo")),
+            STATE | REFS | INDEX
+        );
         assert_eq!(classify_git(Path::new("logs/HEAD")), 0);
         assert_eq!(classify_git(Path::new("logs/refs/heads/main")), 0);
         assert_eq!(classify_git(Path::new("logs/refs/stash")), REFS);
@@ -773,6 +777,24 @@ mod tests {
             classify_git(Path::new("reftable/0x01-0x01-1a2b3c4d.ref")),
             0
         );
+    }
+
+    /// The files that say what's in progress are in folders that aren't
+    /// watched themselves, so what counts is that the folders come and go.
+    #[test]
+    fn notices_an_operation_that_starts_and_ends() {
+        let (dir, _handle, rx, _rt) = watched();
+        for name in ["sequencer", "rebase-apply"] {
+            let folder = dir.path().join(".git").join(name);
+            settle(&rx);
+            std::fs::create_dir(&folder).unwrap();
+            let started = rx.recv_timeout(Duration::from_secs(5));
+            assert_eq!(started.map(|f| f & STATE), Ok(STATE), "{name}");
+            settle(&rx);
+            std::fs::remove_dir(&folder).unwrap();
+            let ended = rx.recv_timeout(Duration::from_secs(5));
+            assert_eq!(ended.map(|f| f & STATE), Ok(STATE), "{name}");
+        }
     }
 
     #[test]

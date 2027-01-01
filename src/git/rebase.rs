@@ -238,8 +238,8 @@ pub(crate) async fn ensure_idle(git: &Git) -> Result<()> {
         RepoState::Clean => return Ok(()),
         RepoState::Rebase { .. } => "rebase",
         RepoState::Merge => "merge",
-        RepoState::CherryPick => "cherry-pick",
-        RepoState::Revert => "revert",
+        RepoState::CherryPick(_) => "cherry-pick",
+        RepoState::Revert(_) => "revert",
     };
     bail!("A {what} is in progress. Continue or abort it first.");
 }
@@ -932,8 +932,32 @@ pub enum RepoState {
         stopped: Option<String>,
     },
     Merge,
-    CherryPick,
-    Revert,
+    CherryPick(Sequence),
+    Revert(Sequence),
+}
+
+/// How far a cherry-pick or revert got. Both can take several commits,
+/// and git calls that a sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sequence {
+    /// It stopped at a commit, for example because of a conflict.
+    Stopped,
+    /// The user has committed or reset the commit it stopped at without
+    /// continuing, and `left` more commits come after it.
+    Between { left: usize },
+}
+
+impl RepoState {
+    /// Whether there is a commit to skip. A merge has none. Once the user
+    /// has committed the one that a cherry-pick or revert stopped at, git
+    /// refuses to skip anything until it stops again.
+    pub fn can_skip(&self) -> bool {
+        match self {
+            RepoState::Rebase { .. } => true,
+            RepoState::CherryPick(s) | RepoState::Revert(s) => *s == Sequence::Stopped,
+            RepoState::Merge | RepoState::Clean => false,
+        }
+    }
 }
 
 pub async fn state(git: &Git) -> RepoState {
@@ -971,12 +995,64 @@ pub fn state_in(git_dir: &Path) -> RepoState {
     if git_dir.join("MERGE_HEAD").exists() {
         RepoState::Merge
     } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
-        RepoState::CherryPick
+        RepoState::CherryPick(Sequence::Stopped)
     } else if git_dir.join("REVERT_HEAD").exists() {
-        RepoState::Revert
+        RepoState::Revert(Sequence::Stopped)
     } else {
-        RepoState::Clean
+        sequence_in(git_dir).unwrap_or(RepoState::Clean)
     }
+}
+
+/// A cherry-pick or revert of several commits that has some left, though
+/// git has deleted `CHERRY_PICK_HEAD` or `REVERT_HEAD`, as it does when
+/// the user commits. `git status` tells the two apart by the first line
+/// of the todo list too. That line is the commit git stopped at, which
+/// stays in the list until git continues. When it's the last one, git
+/// deletes the list along with the ref.
+fn sequence_in(git_dir: &Path) -> Option<RepoState> {
+    // Git writes the list with the subjects of the commits, which needn't
+    // be UTF-8.
+    let todo = std::fs::read(git_dir.join("sequencer").join("todo")).ok()?;
+    let mut lines = todo
+        .split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|l| !l.is_empty());
+    let verb = lines.next()?.split(u8::is_ascii_whitespace).next()?;
+    // With the reftable format, git keeps the two refs in the tables, so
+    // we can't tell whether they are gone. Skipping has to be possible if
+    // they aren't.
+    let sequence = if git_dir.join("reftable").is_dir() {
+        Sequence::Stopped
+    } else {
+        Sequence::Between {
+            left: lines.count(),
+        }
+    };
+    match verb {
+        b"pick" | b"p" => Some(RepoState::CherryPick(sequence)),
+        b"revert" => Some(RepoState::Revert(sequence)),
+        _ => None,
+    }
+}
+
+/// Whether aborting would leave the branch as it is, rather than take it
+/// back to where the operation started. Git does that when HEAD isn't at
+/// the commit where git left it, so that it doesn't throw away a commit
+/// that the user made. It then only forgets the commits that are left.
+pub fn abort_keeps_commits(git_dir: &Path, state: &RepoState, head: Option<ObjectId>) -> bool {
+    let dir = match state {
+        RepoState::CherryPick(_) | RepoState::Revert(_) => git_dir.join("sequencer"),
+        _ => return false,
+    };
+    // A cherry-pick or revert of one commit has no such folder.
+    if !dir.is_dir() {
+        return false;
+    }
+    // The file is empty if the branch had no commits.
+    let left_at = std::fs::read(dir.join("abort-safety"))
+        .ok()
+        .and_then(|id| ObjectId::from_hex(id.trim_ascii()).ok());
+    left_at != head
 }
 
 pub async fn continue_op(git: &Git, state: &RepoState) -> Result<Outcome> {
@@ -986,11 +1062,11 @@ pub async fn continue_op(git: &Git, state: &RepoState) -> Result<Outcome> {
             git.run(&["merge", "--continue"]).await?;
             Ok(Outcome::Done)
         }
-        RepoState::CherryPick => {
+        RepoState::CherryPick(_) => {
             git.run(&["cherry-pick", "--continue"]).await?;
             Ok(Outcome::Done)
         }
-        RepoState::Revert => {
+        RepoState::Revert(_) => {
             git.run(&["revert", "--continue"]).await?;
             Ok(Outcome::Done)
         }
@@ -998,24 +1074,38 @@ pub async fn continue_op(git: &Git, state: &RepoState) -> Result<Outcome> {
     }
 }
 
-pub async fn abort_op(git: &Git, state: &RepoState) -> Result<()> {
+/// What aborting did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aborted {
+    /// The branch is back where the operation started.
+    Undone,
+    /// The operation is over, but git left the branch as it was. See
+    /// `abort_keeps_commits`.
+    Kept,
+}
+
+pub async fn abort_op(git: &Git, state: &RepoState) -> Result<Aborted> {
+    // Git only prints a warning when it keeps the commits, so we find out
+    // the way it does.
+    let kept = abort_keeps_commits(&git_dir(git).await?, state, head(git).await?);
     match state {
-        RepoState::Rebase { .. } => abort_rebase(git).await,
-        RepoState::Merge => git.run(&["merge", "--abort"]).await.map(|_| ()),
-        RepoState::CherryPick => git.run(&["cherry-pick", "--abort"]).await.map(|_| ()),
-        RepoState::Revert => git.run(&["revert", "--abort"]).await.map(|_| ()),
-        RepoState::Clean => Ok(()),
+        RepoState::Rebase { .. } => abort_rebase(git).await?,
+        RepoState::Merge => git.run(&["merge", "--abort"]).await.map(|_| ())?,
+        RepoState::CherryPick(_) => git.run(&["cherry-pick", "--abort"]).await.map(|_| ())?,
+        RepoState::Revert(_) => git.run(&["revert", "--abort"]).await.map(|_| ())?,
+        RepoState::Clean => {}
     }
+    Ok(if kept { Aborted::Kept } else { Aborted::Undone })
 }
 
 pub async fn skip_op(git: &Git, state: &RepoState) -> Result<Outcome> {
     match state {
         RepoState::Rebase { .. } => skip_rebase(git).await,
-        RepoState::CherryPick => {
+        RepoState::CherryPick(_) => {
             git.run(&["cherry-pick", "--skip"]).await?;
             Ok(Outcome::Done)
         }
-        RepoState::Revert => {
+        RepoState::Revert(_) => {
             git.run(&["revert", "--skip"]).await?;
             Ok(Outcome::Done)
         }

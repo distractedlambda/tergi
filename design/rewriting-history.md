@@ -165,12 +165,32 @@ reads the branch name, the step and the commit it stopped at. These are
 small files, so the app reads them while it handles an event, on every
 refresh.
 
+Git deletes `CHERRY_PICK_HEAD` or `REVERT_HEAD` when the user commits
+the conflict without continuing. If more commits were to follow, they
+are still in `sequencer/todo`, and the operation isn't over. So without
+either ref, `sequence_in` reads that list. Its first line starts with
+`pick` or `revert`, and names the commit that is already done. The state
+is then `Sequence::Between`, with the number of commits after it, which
+the banner shows. When the last commit is committed by hand, git deletes
+the `sequencer` folder as well. With the reftable format the two refs
+aren't files, so the state is always `Sequence::Stopped` there.
+
 When the state isn't `Clean`, the banner shows it, with Continue, Skip
-and Abort buttons. The git menu that `,` opens has the same three. A
-merge has no Skip. Each button runs `continue_op`,
-`skip_op` or `abort_op`, which call the matching git command. Continue
-and Skip for a rebase go through `finish` again, so they can stop once
-more.
+and Abort buttons. The git menu that `,` opens has the same three. Skip
+is missing when `can_skip` says that there is nothing to skip: in a
+merge, and in `Sequence::Between`, where git refuses it. Each button
+runs `continue_op`, `skip_op` or `abort_op`, which call the matching git
+command. Continue and Skip for a rebase go through `finish` again, so
+they can stop once more.
+
+Aborting usually takes the branch back to where the operation started.
+But if HEAD isn't where git left it, as after committing by hand, git
+only forgets the commits that are left, prints a warning and succeeds.
+`abort_keeps_commits` compares HEAD with `sequencer/abort-safety`, as git
+does, so that the question before aborting and the message after it say
+what happens to the commits. Once the user continues, git counts the
+commit made by hand as its own. Aborting at a later conflict undoes it
+too.
 
 Skipping needs care with rewords and squashes. Each one is a `pick` or
 `fixup` followed by the `exec` line that amends the message. If the

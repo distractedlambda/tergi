@@ -25,6 +25,7 @@ mod rebase_stop_props;
 mod refs_props;
 mod resume;
 mod revert;
+mod sequencer;
 mod split;
 mod staging;
 mod stash_file_props;

@@ -22,7 +22,7 @@ use crate::git::ObjectId;
 use crate::git::diff::FileDiff;
 use crate::git::diff::FileTexts;
 use crate::git::ops::{self, ApplyMode, ResetMode};
-use crate::git::rebase::{self, Action, Outcome, RepoState};
+use crate::git::rebase::{self, Aborted, Action, Outcome, RepoState};
 use crate::git::refs::{Branch, Refs, RemoteBranch, Tag, short_ref};
 use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::textarea::TextArea;
@@ -1026,7 +1026,7 @@ impl App {
                     .hint()
                     .comma(),
             );
-            if !matches!(self.repo_state, RepoState::Merge) {
+            if self.repo_state.can_skip() {
                 v.push(act(Some(Key::ch('s')), "Skip commit", Cmd::SkipOp).comma());
             }
             v.push(
@@ -2005,6 +2005,21 @@ impl App {
                 "The changes picked so far will be forgotten.".into(),
                 "Stop",
             ),
+            Cmd::AbortOp
+                if rebase::abort_keeps_commits(
+                    &self.repo.git_dir,
+                    &self.repo_state,
+                    self.refs.head,
+                ) =>
+            {
+                s(
+                    "Abort?",
+                    "The branch has changed since the operation stopped, so the commits made so \
+                     far stay. Only the rest is called off."
+                        .into(),
+                    "Abort",
+                )
+            }
             Cmd::AbortOp => s(
                 "Abort?",
                 "Everything done since the operation started will be undone.".into(),
@@ -3075,9 +3090,10 @@ impl App {
                 self.editing = None;
                 let st = self.repo_state.clone();
                 self.spawn_op("Abort", After::Nothing, move |r, _| async move {
-                    rebase::abort_op(&r.git, &st)
-                        .await
-                        .map(|()| "Aborted".into())
+                    Ok(match rebase::abort_op(&r.git, &st).await? {
+                        Aborted::Undone => "Aborted".into(),
+                        Aborted::Kept => "Aborted. The commits made so far stay.".into(),
+                    })
                 });
             }
             Cmd::SkipOp => {

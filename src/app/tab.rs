@@ -9,7 +9,7 @@ use std::time::Duration;
 use bstr::ByteSlice as _;
 
 use super::{App, Busy, Refused};
-use crate::git::rebase::RepoState;
+use crate::git::rebase::{RepoState, Sequence};
 use crate::program_status::{State, Status};
 
 /// How long an operation runs before the title and the status show it.
@@ -92,8 +92,8 @@ impl App {
             } => title.push_str(&format!(" · rebasing {step}/{total}")),
             RepoState::Rebase { .. } => title.push_str(" · rebasing"),
             RepoState::Merge => title.push_str(" · merging"),
-            RepoState::CherryPick => title.push_str(" · cherry-picking"),
-            RepoState::Revert => title.push_str(" · reverting"),
+            RepoState::CherryPick(_) => title.push_str(" · cherry-picking"),
+            RepoState::Revert(_) => title.push_str(" · reverting"),
             RepoState::Clean => {}
         }
         match self.conflicts() {
@@ -198,8 +198,8 @@ impl App {
                 s
             }
             RepoState::Merge => "Merge in progress".into(),
-            RepoState::CherryPick => "Cherry-pick in progress".into(),
-            RepoState::Revert => "Revert in progress".into(),
+            RepoState::CherryPick(s) => format!("Cherry-pick in progress{}", left(*s, "pick")),
+            RepoState::Revert(s) => format!("Revert in progress{}", left(*s, "revert")),
             RepoState::Clean => String::new(),
         };
         let conflicts = self.conflicts();
@@ -210,6 +210,17 @@ impl App {
             ));
         }
         text
+    }
+}
+
+/// What to add about the commits that are left when the one that a
+/// cherry-pick or revert stopped at is already committed. Nothing else on
+/// the screen says then why the operation isn't over.
+fn left(sequence: Sequence, verb: &str) -> String {
+    match sequence {
+        Sequence::Stopped | Sequence::Between { left: 0 } => String::new(),
+        Sequence::Between { left: 1 } => format!(", 1 commit left to {verb}"),
+        Sequence::Between { left } => format!(", {left} commits left to {verb}"),
     }
 }
 

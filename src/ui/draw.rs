@@ -693,7 +693,7 @@ fn draw_banner(app: &App, buf: &mut Buffer, r: Rect, hits: &mut Hits) {
     let style = Style::default().bg(bg).fg(t.badge_fg);
     let text = app.repo_state_text();
     let mut items = vec![("Continue", Cmd::ContinueOp, Some(t.badge_local))];
-    if !matches!(app.repo_state, RepoState::Merge) {
+    if app.repo_state.can_skip() {
         items.push(("Skip", Cmd::SkipOp, None));
     }
     items.push(("Abort", Cmd::AbortOp, Some(t.badge_danger)));
