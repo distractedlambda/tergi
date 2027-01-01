@@ -135,6 +135,36 @@ that aren't UTF-8.
 The command log shows commands as text, so a name that isn't UTF-8
 shows up there with replacement characters.
 
+### Refs with the same name
+
+A branch and a tag can have the same name, and a local branch can be
+called `origin/main`. Given just `v1`, `git merge` and `git rebase` take
+the tag, and `git branch` refuses. So commands that can act on more than
+one kind of ref, such as `Cmd::Merge`, `Cmd::RebaseOnto` and
+`Cmd::NewBranch`, hold the full name, such as `refs/heads/v1`. The user
+only sees `refs::short_ref` of it.
+
+A full name on the command line isn't always what we want, because git
+copies it into the message of a merge and into the reflog, and it makes
+the command log harder to read. So `ops::exact_name` asks
+`git rev-parse --symbolic-full-name` what the short name stands for, and
+only if that isn't the one ref we mean does git get the full name. In
+that case, `ops::merge` also passes the message, which would otherwise
+be "Merge branch 'refs/heads/v1'". It comes from `git fmt-merge-msg`, so
+it follows the user's settings, such as `merge.log`.
+
+Some commands need no care, because they only look at one kind of ref:
+`git branch -d` and `-m`, and `git tag -d`. `git checkout v1` takes the
+branch, and a full name would detach HEAD. On the other side of a push,
+`ops::push_branch`, `ops::delete_remote_branch` and pushing a tag always
+name the ref in full, because we may not know which refs the remote has.
+When the user types an upstream, `ops::set_upstream` looks for a remote
+branch with that name first, and then for a local one.
+
+Reading has the same problem: for a checked out branch `v1`,
+`git symbolic-ref --short HEAD` says `heads/v1` when there is a tag `v1`.
+`ops::head_branch` reads the full name and takes `refs/heads/` off.
+
 ### The command log
 
 `Git` keeps the last 500 commands it ran with `run`, with their output
@@ -312,6 +342,11 @@ works. The app suspends while it runs (see `background-work.md`).
 - `ssh_never_asks_on_the_terminal` in `tests/ops.rs` fetches through
   a fake ssh command and checks that ssh would run the askpass program,
   and that the program fails.
+- `merging_a_branch_with_the_name_of_another_ref` and the tests after it
+  in `tests/ops.rs` run each operation on refs that share their short
+  names, and check the commits, the messages and the commands.
+  `the_sidebar_acts_on_the_chosen_ref_among_those_with_the_same_name` in
+  `tests/ui.rs` does the same from the sidebar.
 - `editor_setting_keeps_its_bytes` in `tests/ops.rs` checks that an
   editor setting that isn't UTF-8 comes back as it is.
 - The property tests that use the real git, such as

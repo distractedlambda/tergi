@@ -5914,3 +5914,151 @@ fn reverts_a_hunk_and_lines_of_a_commit() {
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
     assert_eq!(s.read("f.txt"), base);
 }
+
+/// Select the branch `name` in the sidebar, or the remote branch or tag.
+fn select_ref(ui: &mut Ui, name: &str, kind: fn(&SideRow) -> bool) {
+    ui.app.sidebar_visible = Some(true);
+    ui.run_cmd(Cmd::Focus(Focus::Sidebar));
+    let refs = &ui.app.refs;
+    let row = ui
+        .app
+        .sidebar
+        .rows
+        .iter()
+        .position(|r| {
+            kind(r)
+                && match r {
+                    SideRow::Branch(i) => refs.branches[*i].name == name,
+                    SideRow::RemoteBranch(i) => refs.remote_branches[*i].full_name() == name,
+                    SideRow::Tag(i) => refs.tags[*i].name == name,
+                    _ => false,
+                }
+        })
+        .unwrap_or_else(|| panic!("no row for {name}\n{}", ui.screen()));
+    ui.app.sidebar_select(row);
+}
+
+#[test]
+fn the_sidebar_acts_on_the_chosen_ref_among_those_with_the_same_name() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    let base = s.commit_all("base");
+    let commit_on = |name: &str| {
+        s.sh(&["checkout", "-q", "--detach", &base]);
+        s.write(&format!("{name}.txt"), "x\n");
+        s.commit_all(name)
+    };
+    // The tag `v1` and the local branch `origin/topic` are on the first
+    // commit. The branch `v1` and the remote branch aren't.
+    let v1 = commit_on("one");
+    let topic = commit_on("two");
+    s.sh(&["update-ref", "refs/heads/v1", &v1]);
+    s.sh(&["update-ref", "refs/remotes/origin/topic", &topic]);
+    s.sh(&["update-ref", "refs/tags/v1", &base]);
+    s.sh(&["update-ref", "refs/heads/origin/topic", &base]);
+    s.sh(&["checkout", "-q", "main"]);
+    s.write("b.txt", "b\n");
+    let main = s.commit_all("On main");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    let branch = |r: &SideRow| matches!(r, SideRow::Branch(_));
+    let remote = |r: &SideRow| matches!(r, SideRow::RemoteBranch(_));
+    let tag = |r: &SideRow| matches!(r, SideRow::Tag(_));
+    // The tags start out folded.
+    ui.run_cmd(Cmd::ToggleSideSection(SideKey::Header("tags".into())));
+
+    // Merge, from the menu.
+    for (name, kind, id, subject) in [
+        (
+            "v1",
+            branch as fn(&SideRow) -> bool,
+            &v1,
+            "Merge branch 'v1'",
+        ),
+        (
+            "origin/topic",
+            remote,
+            &topic,
+            "Merge remote-tracking branch 'origin/topic'",
+        ),
+    ] {
+        select_ref(&mut ui, name, kind);
+        ui.dot('M');
+        ui.settle();
+        assert_eq!(status_text(&ui), Some(format!("Merged {name}").as_str()));
+        assert_eq!(s.sh(&["rev-parse", "HEAD^2"]).trim(), id);
+        assert_eq!(s.sh(&["log", "-1", "--format=%s"]).trim(), subject);
+    }
+
+    // Rebase.
+    s.sh(&["reset", "-q", "--hard", &main]);
+    select_ref(&mut ui, "v1", branch);
+    ui.dot('R');
+    ui.settle();
+    assert_eq!(s.sh(&["rev-parse", "HEAD~"]).trim(), v1);
+
+    // New branch. The input box names the ref as the sidebar does.
+    for (i, (name, kind, id)) in [
+        ("v1", branch as fn(&SideRow) -> bool, &v1),
+        ("v1", tag, &base),
+        ("origin/topic", remote, &topic),
+        ("origin/topic", branch, &base),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        select_ref(&mut ui, name, kind);
+        ui.dot('b');
+        let hint = format!("Created at {name} and checked out");
+        assert!(ui.screen().contains(&hint), "{}", ui.screen());
+        ui.type_text(&format!("new{i}"));
+        ui.key(KeyCode::Enter);
+        ui.settle();
+        let head = s.sh(&["rev-parse", "HEAD"]);
+        assert_eq!(head.trim(), id, "{name}: {}", ui.screen());
+    }
+
+    // Check out.
+    select_ref(&mut ui, "v1", branch);
+    ui.dot(' ');
+    ui.settle();
+    assert_eq!(s.sh(&["symbolic-ref", "HEAD"]), "refs/heads/v1\n");
+}
+
+/// Git's short name for a checked out branch `v1` is `heads/v1` when there
+/// is a tag `v1` too. Push compares it with the branch the menu named.
+#[test]
+fn pushing_a_branch_with_the_name_of_a_tag() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let origin = &bare_remotes(&s, &dir, &["origin"])[0];
+    s.sh(&["checkout", "-q", "-b", "v1"]);
+    s.sh(&["push", "-q", "-u", "origin", "v1"]);
+    s.sh(&["tag", "v1"]);
+    s.write("a.txt", "b\n");
+    let tip = s.commit_all("Change a");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.git('P');
+    ui.key(KeyCode::Char('P'));
+    ui.settle();
+    assert_eq!(status_text(&ui), Some("Pushed"), "{}", ui.screen());
+    let pushed = s.sh(&["--git-dir", origin, "rev-parse", "refs/heads/v1"]);
+    assert_eq!(pushed.trim(), tip);
+    // Delete on remote, when the remote has the tag as well.
+    s.sh(&["push", "-q", "origin", "refs/tags/v1"]);
+    ui.wait("the remote branch", |u| {
+        !u.app.refs.remote_branches.is_empty()
+    });
+    select_ref(&mut ui, "origin/v1", |r| {
+        matches!(r, SideRow::RemoteBranch(_))
+    });
+    ui.dot('d');
+    ui.key(KeyCode::Char('y'));
+    ui.settle();
+    assert_eq!(status_text(&ui), Some("Deleted v1 on origin"));
+    let left = s.sh(&["--git-dir", origin, "for-each-ref", "--format=%(refname)"]);
+    assert_eq!(left, "refs/tags/v1\n");
+}

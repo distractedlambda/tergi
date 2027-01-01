@@ -488,14 +488,16 @@ pub async fn abort_rebase(git: &Git) -> Result<()> {
     Ok(())
 }
 
-/// Rebase the current branch onto another commit.
+/// Rebase the current branch onto a ref, given by its full name, or onto
+/// another commit.
 pub async fn rebase_onto(git: &Git, upstream: impl AsRef<[u8]>) -> Result<Outcome> {
     ensure_idle(git).await?;
+    let upstream = super::ops::exact_name(git, upstream.as_ref()).await;
     let mut args: Vec<&OsStr> = REBASE.iter().map(OsStr::new).collect();
     args.extend([
         OsStr::new("--autostash"),
         OsStr::new("--end-of-options"),
-        os_str(upstream.as_ref()),
+        os_str(&upstream),
     ]);
     let r = git.run(&args).await.map(|_| ());
     finish(git, r).await

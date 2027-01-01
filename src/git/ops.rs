@@ -17,12 +17,51 @@ use bstr::BString;
 use super::cli::{Git, RunOpts};
 use super::diff::{DiffLine, FileDiff, LineKind};
 use super::patch::build_patch;
+use super::refs::short_ref;
 use crate::git::ObjectId;
 use crate::util::os_str;
 
 /// A ref name or other bytes as an argument for git.
 fn arg(name: &impl AsRef<[u8]>) -> &OsStr {
     os_str(name.as_ref())
+}
+
+/// How to name a ref to git: by its short name, such as `main`, when git
+/// reads that as the ref, and otherwise by its full name, `rev`.
+///
+/// A branch can have the same name as a tag, and a local branch can be
+/// called `origin/main`. For most commands, git then takes the tag, or the
+/// local branch, or refuses. The full name is always exact, but the short
+/// one is what shows in the command log, in reflogs and in the messages of
+/// merges. Anything that isn't the full name of a branch or a tag, such as
+/// a commit id, comes back as it is.
+pub async fn exact_name(git: &Git, rev: &[u8]) -> BString {
+    let short = short_ref(rev);
+    if short != rev && is_name_of(git, short, rev).await {
+        short.into()
+    } else {
+        rev.into()
+    }
+}
+
+/// Whether git reads `short` as the ref with the full name `refname`, and
+/// as nothing else.
+async fn is_name_of(git: &Git, short: &[u8], refname: &[u8]) -> bool {
+    // Git reads "-" as the branch that was checked out before, and as many
+    // hex digits as an id has as an id. `rev-parse` doesn't say so.
+    if short == b"-" || ObjectId::from_hex(short).is_ok() {
+        return false;
+    }
+    git.read(&[
+        os_str(b"rev-parse"),
+        os_str(b"--verify"),
+        os_str(b"--quiet"),
+        os_str(b"--symbolic-full-name"),
+        os_str(b"--end-of-options"),
+        os_str(short),
+    ])
+    .await
+    .is_ok_and(|out| out.stdout.trim_ascii_end() == refname)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,11 +229,11 @@ pub async fn unstage_all(git: &Git, has_head: bool) -> Result<()> {
 
 /// The branch that is checked out, or `None` when HEAD is detached.
 pub async fn head_branch(git: &Git) -> Option<BString> {
-    let out = git
-        .read(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .await
-        .ok()?;
-    Some(out.stdout.trim_ascii_end().into())
+    // With `--short`, git would say `heads/v1` for a branch `v1` when there
+    // is a tag `v1` too.
+    let out = git.read(&["symbolic-ref", "--quiet", "HEAD"]).await.ok()?;
+    let name = out.stdout.trim_ascii_end().strip_prefix(b"refs/heads/")?;
+    Some(name.into())
 }
 
 /// The remote that a plain `git push` would push to, for a push that has
@@ -399,16 +438,17 @@ pub async fn checkout_remote(
     }
 }
 
-/// Create a branch named `name`, which the user typed, at the ref or
-/// commit `at`. The branch has no upstream, even when `at` is a remote
-/// branch or `branch.autoSetupMerge` is `always`. Pushing it the first
-/// time asks where to.
+/// Create a branch named `name`, which the user typed, at `at`, the full
+/// name of a ref or a commit id. The branch has no upstream, even when
+/// `at` is a remote branch or `branch.autoSetupMerge` is `always`. Pushing
+/// it the first time asks where to.
 pub async fn create_branch(
     git: &Git,
     name: &str,
     at: impl AsRef<[u8]>,
     checkout: bool,
 ) -> Result<()> {
+    let at = exact_name(git, at.as_ref()).await;
     if checkout {
         git.run(&[
             OsStr::new("checkout"),
@@ -455,28 +495,47 @@ pub async fn delete_branch(git: &Git, name: impl AsRef<[u8]>, force: bool) -> Re
     Ok(())
 }
 
+/// Delete branch `name` on `remote`.
 pub async fn delete_remote_branch(
     git: &Git,
     remote: impl AsRef<[u8]>,
     name: impl AsRef<[u8]>,
 ) -> Result<()> {
+    // The remote can have a tag with the same name. We may not know of it,
+    // so this always gives the full name. With the short one, git refuses,
+    // or deletes the tag if the branch is already gone.
+    let full = [b"refs/heads/", name.as_ref()].concat();
     git.run(&[
         OsStr::new("push"),
         OsStr::new("--delete"),
         OsStr::new("--end-of-options"),
         arg(&remote),
-        arg(&name),
+        os_str(&full),
     ])
     .await?;
     Ok(())
 }
 
-/// Make `branch` track `upstream`, which the user typed.
+/// Make `branch` track `upstream`, which the user typed. When a remote
+/// branch has that name, it is the one meant, even if a local branch or a
+/// tag has it too.
 pub async fn set_upstream(git: &Git, branch: impl AsRef<[u8]>, upstream: &str) -> Result<()> {
+    let mut exact = BString::from(upstream);
+    for dir in ["refs/remotes/", "refs/heads/"] {
+        let full = format!("{dir}{upstream}");
+        if git
+            .read(&["show-ref", "--verify", "--quiet", &full])
+            .await
+            .is_ok()
+        {
+            exact = exact_name(git, full.as_bytes()).await;
+            break;
+        }
+    }
     git.run(&[
         OsStr::new("branch"),
         OsStr::new("--set-upstream-to"),
-        OsStr::new(upstream),
+        arg(&exact),
         OsStr::new("--end-of-options"),
         arg(&branch),
     ])
@@ -506,15 +565,69 @@ pub async fn delete_tag(git: &Git, name: impl AsRef<[u8]>) -> Result<()> {
     Ok(())
 }
 
+/// Merge a branch, given by its full name, or any other revision into the
+/// checked out branch.
 pub async fn merge(git: &Git, rev: impl AsRef<[u8]>) -> Result<()> {
-    git.run(&[
-        OsStr::new("merge"),
-        OsStr::new("--no-edit"),
-        OsStr::new("--end-of-options"),
-        arg(&rev),
-    ])
-    .await?;
+    let name = exact_name(git, rev.as_ref()).await;
+    let message = merge_message(git, &name).await;
+    let mut args = vec![OsStr::new("merge"), OsStr::new("--no-edit")];
+    if let Some(m) = &message {
+        // The message has the log that `merge.log` asks for already.
+        args.extend([OsStr::new("--no-log"), OsStr::new("-m"), m]);
+    }
+    args.extend([OsStr::new("--end-of-options"), arg(&name)]);
+    git.run(&args).await?;
     Ok(())
+}
+
+/// The message for merging `name`, or `None` if the one that `git merge`
+/// writes will do.
+///
+/// Git puts the name into the message as it is on the command line. For a
+/// full name, that gives "Merge branch 'refs/heads/v1'". So we have git
+/// write the message for the short name, the way `git merge` has it
+/// written, with the user's settings.
+async fn merge_message(git: &Git, name: &[u8]) -> Option<OsString> {
+    let kind: &[u8] = if name.starts_with(b"refs/heads/") {
+        b"branch"
+    } else if name.starts_with(b"refs/remotes/") {
+        b"remote-tracking branch"
+    } else {
+        return None;
+    };
+    let commit = [name, b"^{commit}"].concat();
+    let id = git
+        .read(&[
+            os_str(b"rev-parse"),
+            os_str(b"--verify"),
+            os_str(b"--end-of-options"),
+            os_str(&commit),
+        ])
+        .await
+        .ok()?;
+    // A line of `FETCH_HEAD`, where "." is this repository.
+    let line = [
+        id.stdout.trim_ascii_end(),
+        b"\t\t",
+        kind,
+        b" '",
+        short_ref(name),
+        b"' of .\n",
+    ]
+    .concat();
+    let out = git
+        .read_opts(
+            &["fmt-merge-msg"],
+            &RunOpts {
+                stdin: Some(line),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    // It is empty when there is nothing to merge.
+    let message = out.stdout.trim_ascii_end();
+    (!message.is_empty()).then(|| OsString::from_vec(message.to_vec()))
 }
 
 /// Fast-forward the checked out branch to `rev`. Like a checkout, this
@@ -760,10 +873,9 @@ async fn stash_commits(
     };
 
     // These are the subjects git gives a stash's commits.
-    let branch = match git.read(&["symbolic-ref", "-q", "--short", "HEAD"]).await {
-        Ok(out) => out.stdout.trim_ascii().to_vec(),
-        Err(_) => b"(no branch)".to_vec(),
-    };
+    let branch = head_branch(git)
+        .await
+        .unwrap_or_else(|| "(no branch)".into());
     let head_line = git
         .read(&["log", "-1", "--no-show-signature", "--format=%h %s", "HEAD"])
         .await?
@@ -871,7 +983,10 @@ async fn stash_ref(git: &Git, stash: ObjectId) -> Result<String> {
         .lines()
         .position(|l| ObjectId::from_hex(l.as_bytes()).ok() == Some(stash))
     {
-        Some(i) => Ok(format!("stash@{{{i}}}")),
+        // With a branch or a tag called `stash`, git says that `stash@{0}`
+        // is not a stash reference.
+        Some(i) if is_name_of(git, b"stash", b"refs/stash").await => Ok(format!("stash@{{{i}}}")),
+        Some(i) => Ok(format!("refs/stash@{{{i}}}")),
         None => bail!("The stash no longer exists."),
     }
 }

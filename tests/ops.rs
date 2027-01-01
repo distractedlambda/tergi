@@ -922,3 +922,287 @@ async fn fast_forward_keeps_uncommitted_changes() {
         .expect_err("not ahead");
     assert_eq!(s.sh(&["rev-parse", "main"]).trim(), ahead);
 }
+
+/// A commit on a new branch `name`, made from the commit `at`. Only the
+/// branch points at it, and `main` stays checked out.
+fn branch_with_commit(s: &Scratch, name: &str, at: &str) -> String {
+    s.sh(&["checkout", "-q", "--detach", at]);
+    s.write(&format!("{}.txt", name.replace('/', "-")), "x\n");
+    let id = s.commit_all(&format!("On {name}"));
+    s.sh(&["update-ref", &format!("refs/heads/{name}"), &id]);
+    s.sh(&["checkout", "-q", "main"]);
+    id
+}
+
+/// Refs that share their short names. Branch `v1` has a commit that tag
+/// `v1` doesn't, and the same goes for remote branch `origin/topic` and
+/// the local branch and the tag with that name. Branch `plain` and remote
+/// branch `origin/plain` share theirs with nothing. Each kind of ref has
+/// its own commit, and `main` has one that none of them have. Returns the
+/// commits of `v1`, `origin/topic` and `plain`.
+fn refs_with_the_same_names(s: &Scratch) -> (String, String, String) {
+    s.write("a.txt", "a\n");
+    let base = s.commit_all("base");
+    let v1 = branch_with_commit(s, "v1", &base);
+    let topic = branch_with_commit(s, "topic", &base);
+    let plain = branch_with_commit(s, "plain", &base);
+    s.sh(&["remote", "add", "origin", "/nowhere"]);
+    s.sh(&["update-ref", "refs/remotes/origin/topic", &topic]);
+    s.sh(&["update-ref", "refs/remotes/origin/plain", &plain]);
+    s.sh(&["update-ref", "refs/tags/v1", &base]);
+    s.sh(&["update-ref", "refs/tags/origin/topic", &base]);
+    s.sh(&["update-ref", "refs/heads/origin/topic", &base]);
+    s.write("b.txt", "b\n");
+    s.commit_all("On main");
+    (v1, topic, plain)
+}
+
+/// The last command that changed something, as the command log shows it.
+fn last_command(s: &Scratch) -> String {
+    let log = s.git.log_entries();
+    log.last().expect("a command").command.clone()
+}
+
+#[tokio::test]
+async fn merging_a_branch_with_the_name_of_another_ref() {
+    let s = Scratch::new();
+    let (v1, topic, plain) = refs_with_the_same_names(&s);
+    s.sh(&["checkout", "-q", "-b", "side"]);
+    let side = s.sh(&["rev-parse", "HEAD"]);
+    for log in [false, true] {
+        s.sh(&["config", "merge.log", &log.to_string()]);
+        for (name, id, title, ambiguous) in [
+            ("refs/heads/v1", &v1, "branch 'v1'", true),
+            (
+                "refs/remotes/origin/topic",
+                &topic,
+                "remote-tracking branch 'origin/topic'",
+                true,
+            ),
+            ("refs/heads/plain", &plain, "branch 'plain'", false),
+            (
+                "refs/remotes/origin/plain",
+                &plain,
+                "remote-tracking branch 'origin/plain'",
+                false,
+            ),
+        ] {
+            ops::merge(&s.git, name).await.expect("merge");
+            assert_eq!(s.sh(&["rev-parse", "HEAD^2"]).trim(), id, "{name}");
+            let short = name.splitn(3, '/').nth(2).expect("a short name");
+            let subject = s.sh(&["log", "-1", "--format=%s", id]);
+            let mut want = format!("Merge {title} into side\n");
+            if log {
+                want += &format!("\n* {short}:\n  {subject}");
+            }
+            assert_eq!(s.sh(&["log", "-1", "--format=%B"]).trim(), want.trim());
+            // Git gets the short name when that is enough.
+            let last = last_command(&s);
+            if ambiguous {
+                assert!(last.ends_with(&format!(" {name}")), "{last}");
+            } else {
+                let plain = format!("git merge --no-edit --end-of-options {short}");
+                assert_eq!(last, plain);
+            }
+            s.sh(&["reset", "-q", "--hard", side.trim()]);
+        }
+    }
+
+    // A fast-forward, and a merge with nothing to do.
+    s.sh(&["reset", "-q", "--hard", &format!("{v1}~")]);
+    for _ in 0..2 {
+        ops::merge(&s.git, "refs/heads/v1").await.expect("merge");
+        assert_eq!(s.sh(&["rev-parse", "HEAD"]).trim(), v1);
+    }
+}
+
+#[tokio::test]
+async fn rebasing_onto_a_branch_with_the_name_of_another_ref() {
+    let s = Scratch::new();
+    let (v1, topic, plain) = refs_with_the_same_names(&s);
+    let main = s.sh(&["rev-parse", "HEAD"]).trim().to_string();
+    for (name, id) in [
+        ("refs/heads/v1", &v1),
+        ("refs/remotes/origin/topic", &topic),
+        ("refs/heads/plain", &plain),
+    ] {
+        s.sh(&["reset", "-q", "--hard", &main]);
+        rebase::rebase_onto(&s.git, name).await.expect("rebase");
+        assert_eq!(s.sh(&["rev-parse", "HEAD~"]).trim(), id, "{name}");
+    }
+    let last = last_command(&s);
+    assert!(last.ends_with(" --end-of-options plain"), "{last}");
+}
+
+#[tokio::test]
+async fn new_branches_from_refs_with_the_same_name() {
+    let s = Scratch::new();
+    let (v1, topic, _) = refs_with_the_same_names(&s);
+    let base = s.sh(&["rev-parse", "refs/tags/v1"]).trim().to_string();
+    for (i, (at, id)) in [
+        ("refs/heads/v1", &v1),
+        ("refs/tags/v1", &base),
+        ("refs/remotes/origin/topic", &topic),
+        ("refs/heads/origin/topic", &base),
+        ("refs/tags/origin/topic", &base),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for checkout in [false, true] {
+            let name = format!("new-{i}-{checkout}");
+            ops::create_branch(&s.git, &name, at, checkout)
+                .await
+                .expect("branch");
+            assert_eq!(s.sh(&["rev-parse", &name]).trim(), id, "{at}");
+            assert_eq!(upstream(&s, &name), "");
+        }
+    }
+    ops::create_branch(&s.git, "last", "refs/remotes/origin/plain", true)
+        .await
+        .expect("branch");
+    let last = last_command(&s);
+    assert!(last.ends_with(" --end-of-options origin/plain"), "{last}");
+}
+
+/// Git reads these names as something else even when no other ref has them.
+#[tokio::test]
+async fn names_that_git_reads_as_something_else() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    let one = s.commit_all("one");
+    s.write("a.txt", "b\n");
+    let two = s.commit_all("two");
+    for name in ["-", "@", "HEAD", "stash", one.as_str()] {
+        s.sh(&["update-ref", &format!("refs/heads/{name}"), &one]);
+    }
+    s.sh(&["update-ref", "refs/heads/plain", &one]);
+    s.write("a.txt", "c\n");
+    s.sh(&["stash", "-q"]);
+    for name in ["-", "@", "HEAD", "stash", one.as_str()] {
+        let full = format!("refs/heads/{name}");
+        assert_eq!(ops::exact_name(&s.git, full.as_bytes()).await, full);
+    }
+    for (rev, want) in [("refs/heads/plain", "plain"), (&two, &two), ("-f", "-f")] {
+        assert_eq!(ops::exact_name(&s.git, rev.as_bytes()).await, want);
+    }
+    // With this, git takes the first ref that matches, and says nothing.
+    s.sh(&["config", "core.warnAmbiguousRefs", "false"]);
+    s.sh(&["tag", "plain"]);
+    for (rev, want) in [
+        ("refs/heads/plain", "refs/heads/plain"),
+        ("refs/tags/plain", "plain"),
+    ] {
+        assert_eq!(ops::exact_name(&s.git, rev.as_bytes()).await, want);
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_remote_branch_leaves_the_tag_with_its_name() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let origin = bare_remote(&s, &dir, "origin");
+    s.sh(&["push", "-q", "origin", "main:refs/heads/v1"]);
+    s.sh(&["push", "-q", "origin", "main:refs/tags/v1"]);
+    let refs = || s.sh(&["--git-dir", &origin, "for-each-ref", "--format=%(refname)"]);
+    ops::delete_remote_branch(&s.git, "origin", "v1")
+        .await
+        .expect("delete");
+    assert_eq!(refs(), "refs/heads/main\nrefs/tags/v1\n");
+    // The branch is gone already. Whether that is an error is git's to say,
+    // but the tag has to stay.
+    let _ = ops::delete_remote_branch(&s.git, "origin", "v1").await;
+    assert_eq!(refs(), "refs/heads/main\nrefs/tags/v1\n");
+}
+
+#[tokio::test]
+async fn tracking_a_remote_branch_with_the_name_of_another_ref() {
+    let s = Scratch::new();
+    refs_with_the_same_names(&s);
+    let full = |branch: &str| {
+        let branch = format!("refs/heads/{branch}");
+        s.sh(&["for-each-ref", "--format=%(upstream)", &branch])
+    };
+    for (branch, typed, want) in [
+        ("v1", "origin/topic", "refs/remotes/origin/topic\n"),
+        ("v1", "origin/plain", "refs/remotes/origin/plain\n"),
+        ("plain", "v1", "refs/heads/v1\n"),
+        ("plain", "heads/origin/topic", "refs/heads/origin/topic\n"),
+    ] {
+        ops::set_upstream(&s.git, branch, typed)
+            .await
+            .expect("set upstream");
+        assert_eq!(full(branch), want, "{branch} to {typed}");
+    }
+    assert!(
+        ops::set_upstream(&s.git, "v1", "origin/none")
+            .await
+            .is_err()
+    );
+}
+
+/// The checked out branch shares its name with a tag. Its settings still
+/// count, and a stash names it as git would.
+#[tokio::test]
+async fn checked_out_branch_with_the_name_of_a_tag() {
+    let s = Scratch::new();
+    refs_with_the_same_names(&s);
+    ops::checkout(&s.git, "v1").await.expect("checkout");
+    assert_eq!(s.sh(&["symbolic-ref", "HEAD"]), "refs/heads/v1\n");
+    assert_eq!(ops::head_branch(&s.git).await, Some("v1".into()));
+    s.sh(&["config", "branch.v1.pushRemote", "fork"]);
+    let remotes = ["origin".into(), "fork".into()];
+    assert_eq!(
+        ops::push_remote(&s.git, &remotes).await,
+        Some("fork".into())
+    );
+    s.write("a.txt", "changed\n");
+    ops::stash_file(&s.git, &["a.txt"], "")
+        .await
+        .expect("stash");
+    assert_eq!(s.sh(&["stash", "list", "--format=%gs"]), "On v1: a.txt\n");
+
+    // Renaming and deleting only ever touch the branch.
+    ops::rename_branch(&s.git, "v1", "v2")
+        .await
+        .expect("rename");
+    s.sh(&["tag", "v2"]);
+    ops::checkout(&s.git, "main").await.expect("checkout");
+    ops::delete_branch(&s.git, "v2", true)
+        .await
+        .expect("delete");
+    assert_eq!(s.sh(&["tag", "-l", "v*"]), "v1\nv2\n");
+    assert_eq!(s.sh(&["branch", "--list", "v*"]), "");
+
+    ops::checkout(&s.git, "main").await.expect("checkout");
+    assert_eq!(ops::head_branch(&s.git).await, Some("main".into()));
+    s.sh(&["checkout", "-q", "--detach"]);
+    assert_eq!(ops::head_branch(&s.git).await, None);
+}
+
+#[tokio::test]
+async fn stashes_next_to_a_branch_called_stash() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    s.sh(&["update-ref", "refs/heads/stash", "HEAD"]);
+    let stash = |text: &str| {
+        s.write("a.txt", text);
+        s.sh(&["stash", "push", "-q"]);
+        let id = s.sh(&["rev-parse", "refs/stash"]);
+        ObjectId::from_hex(id.trim().as_bytes()).expect("stash id")
+    };
+    let (one, two, three) = (stash("one\n"), stash("two\n"), stash("three\n"));
+    ops::stash_apply(&s.git, one, true).await.expect("pop");
+    assert_eq!(s.read("a.txt"), "one\n");
+    s.sh(&["checkout", "--", "a.txt"]);
+    ops::stash_drop(&s.git, three).await.expect("drop");
+    assert_eq!(
+        s.sh(&["stash", "list", "--format=%H"]).trim(),
+        two.to_string()
+    );
+    ops::stash_apply(&s.git, two, false).await.expect("apply");
+    assert_eq!(s.read("a.txt"), "two\n");
+}

@@ -23,7 +23,7 @@ use crate::git::diff::FileDiff;
 use crate::git::diff::FileTexts;
 use crate::git::ops::{self, ApplyMode, ResetMode};
 use crate::git::rebase::{self, Action, Outcome, RepoState};
-use crate::git::refs::{Branch, Refs, RemoteBranch, Tag};
+use crate::git::refs::{Branch, Refs, RemoteBranch, Tag, short_ref};
 use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::textarea::TextArea;
 use crate::util::{fs_path, os_str};
@@ -172,7 +172,8 @@ pub enum Cmd {
     Move(ObjectId, bool),
     Planner(ObjectId),
     CheckoutCommit(ObjectId),
-    /// Ask for the name of a new branch at this ref or commit.
+    /// Ask for the name of a new branch at this ref, given by its full
+    /// name, or at this commit.
     NewBranch(BString),
     NewTag(ObjectId),
     CherryPick(ObjectId),
@@ -270,7 +271,10 @@ pub enum Cmd {
     DeleteBranch(BString, bool),
     DeleteRemoteBranch(BString, BString),
     SetUpstream(BString),
+    /// Merge the branch with this full name, such as `refs/heads/main`. A
+    /// tag can have the same short name, and git would take that.
     Merge(BString),
+    /// Rebase onto the branch with this full name, or onto this commit.
     RebaseOnto(BString),
     DeleteTag(BString),
     PushTag(BString),
@@ -508,6 +512,7 @@ impl Menu {
 
 pub enum Purpose {
     NewBranch {
+        /// The full name of a ref, or a commit id.
         at: BString,
     },
     RenameBranch(BString),
@@ -1746,7 +1751,7 @@ impl App {
             act(
                 Some(Key::ch('b')),
                 "New branch from here…",
-                Cmd::NewBranch(name.clone()),
+                Cmd::NewBranch(b.refname()),
             )
             .hint(),
             act(
@@ -1761,11 +1766,7 @@ impl App {
             )
             .hint()
             .enabled(!is_current),
-            act(
-                Some(Key::ch('u')),
-                "Set upstream…",
-                Cmd::SetUpstream(name.clone()),
-            ),
+            act(Some(Key::ch('u')), "Set upstream…", Cmd::SetUpstream(name)),
             // The checked out branch always shows, so it can't be
             // hidden. If it was hidden before it was checked out,
             // it can still be shown again.
@@ -1778,12 +1779,12 @@ impl App {
             v.push(act(
                 Some(Key::ch('M')),
                 format!("Merge into {cur}"),
-                Cmd::Merge(name.clone()),
+                Cmd::Merge(b.refname()),
             ));
             v.push(act(
                 Some(Key::ch('R')),
                 format!("Rebase {cur} onto this"),
-                Cmd::RebaseOnto(name),
+                Cmd::RebaseOnto(b.refname()),
             ));
         }
         v
@@ -1792,7 +1793,6 @@ impl App {
     /// The actions on a remote branch, in the sidebar and in its submenu
     /// in the history.
     fn remote_branch_actions(&self, rb: &RemoteBranch) -> Vec<ActionDef> {
-        let full = rb.full_name();
         let mut v = vec![
             act(
                 Some(Key::ch(' ')),
@@ -1803,7 +1803,7 @@ impl App {
             act(
                 Some(Key::ch('b')),
                 "New branch from here…",
-                Cmd::NewBranch(full.clone()),
+                Cmd::NewBranch(rb.refname()),
             )
             .hint(),
             act(
@@ -1817,12 +1817,12 @@ impl App {
             v.push(act(
                 Some(Key::ch('M')),
                 format!("Merge into {cur}"),
-                Cmd::Merge(full.clone()),
+                Cmd::Merge(rb.refname()),
             ));
             v.push(act(
                 Some(Key::ch('R')),
                 format!("Rebase {cur} onto this"),
-                Cmd::RebaseOnto(full),
+                Cmd::RebaseOnto(rb.refname()),
             ));
         }
         v
@@ -2967,16 +2967,9 @@ impl App {
                     "Delete remote branch",
                     After::Nothing,
                     move |r, _| async move {
-                        r.git
-                            .run(&[
-                                os_str(b"push"),
-                                os_str(b"--delete"),
-                                os_str(b"--end-of-options"),
-                                os_str(&remote),
-                                os_str(&name),
-                            ])
+                        ops::delete_remote_branch(&r.git, &remote, &name)
                             .await
-                            .map(|_| format!("Deleted {name} on {remote}"))
+                            .map(|()| format!("Deleted {name} on {remote}"))
                     },
                 );
             }
@@ -3006,7 +2999,9 @@ impl App {
                 );
             }
             Cmd::Merge(b) => self.spawn_op("Merge", After::Nothing, move |r, _| async move {
-                ops::merge(&r.git, &b).await.map(|()| format!("Merged {b}"))
+                ops::merge(&r.git, &b)
+                    .await
+                    .map(|()| format!("Merged {}", short_name(b.as_ref())))
             }),
             Cmd::RebaseOnto(b) => self.rebase_op("Rebase", move |r| async move {
                 rebase::rebase_onto(&r.git, &b).await
@@ -3928,7 +3923,7 @@ fn tag_actions(t: &Tag) -> Vec<ActionDef> {
         act(
             Some(Key::ch('b')),
             "New branch from here…",
-            Cmd::NewBranch(t.name.clone()),
+            Cmd::NewBranch(t.refname()),
         ),
     ]
 }
@@ -4011,10 +4006,11 @@ pub fn short(id: &ObjectId) -> String {
     id.short()
 }
 
+/// The name to show for a ref, given by its full name, or for a commit id.
 fn short_name(s: &BStr) -> String {
     if s.len() == 40 && s.iter().all(u8::is_ascii_hexdigit) {
         s[..7].to_str_lossy().into_owned()
     } else {
-        s.to_str_lossy().into_owned()
+        short_ref(s).to_str_lossy().into_owned()
     }
 }

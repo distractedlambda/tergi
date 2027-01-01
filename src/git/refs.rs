@@ -45,6 +45,7 @@ pub struct RemoteBranch {
 }
 
 impl RemoteBranch {
+    /// The name with the remote, such as `origin/main`.
     pub fn full_name(&self) -> BString {
         [self.remote.as_slice(), b"/", self.name.as_slice()]
             .concat()
@@ -68,6 +69,26 @@ pub struct Tag {
     pub name: BString,
     /// The commit the tag points at, after peeling annotated tags.
     pub target: ObjectId,
+}
+
+impl Tag {
+    /// The full name, under `refs/tags/`.
+    pub fn refname(&self) -> BString {
+        [b"refs/tags/".as_slice(), &self.name].concat().into()
+    }
+}
+
+/// The name to show for a branch or a tag with the full name `refname`,
+/// such as `main` for `refs/heads/main`. Anything else, such as a commit
+/// id, comes back as it is.
+///
+/// Refs of different kinds can have the same short name, so git may take
+/// it for another ref. `ops::exact_name` gives a name for git.
+pub fn short_ref(refname: &[u8]) -> &[u8] {
+    [&b"refs/heads/"[..], b"refs/remotes/", b"refs/tags/"]
+        .iter()
+        .find_map(|dir| refname.strip_prefix(*dir))
+        .unwrap_or(refname)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
