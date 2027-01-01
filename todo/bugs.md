@@ -204,3 +204,16 @@ because of the `1` in the mouse report.
 The cause is `parse_event` in `src/terminal/parse.rs`, which reads ESC
 ESC as one Esc key. Crossterm's parser, which it was copied from, does
 the same.
+
+## Errors over several lines show `�` in the status bar
+
+When a background load fails and git's error has more than one line,
+the status bar shows `�` for each line break, as in "git diff-files
+failed:�error: open("a")…�fatal: cannot hash a".
+
+An unreadable changed file shows it (see "One unreadable changed file
+keeps the whole status from loading").
+
+The cause is in `src/app/mod.rs`, where the errors of loading the refs,
+the status, a comparison and a commit go to `set_status` as they are.
+terdown and tess put theirs on one line with `util::one_line`.
