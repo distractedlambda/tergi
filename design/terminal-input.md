@@ -133,6 +133,11 @@ What changed from crossterm's:
   knows the kitty keyboard protocol's flags (`CSI ? flags u`), the
   primary device attributes (`CSI ? … c`), and the color scheme
   reports (`CSI ? 997 ; 1 n` for dark and `; 2 n` for light).
+- **Esc before another sequence.** Crossterm's parser takes `ESC ESC`
+  for one Esc key. Over a slow connection, Esc often comes in one read
+  with the sequence after it, and the rest of that sequence then came
+  out as letters. No sequence we read starts with two ESC bytes, so the
+  first is the Esc key and the second starts over.
 - **OSC strings.** `ESC ]` starts an OSC string only while answers to a
   query are on their way, which `Expect` says. The string ends with ST
   (`ESC \`) or BEL. Otherwise `ESC ]` is still Alt+], which a terminal
@@ -186,7 +191,7 @@ of date by then. The main loop asks:
 
 - `src/terminal/parse.rs` checks parsing keys in the legacy encodings
   and the kitty protocol's, mouse events in each encoding, pastes, focus
-  changes, sequences split between reads, reports that don't swallow the
+  changes, sequences split between reads, Esc right before a sequence, reports that don't swallow the
   keys after them, gathering answers, `ESC ]` before and after a query,
   and the forms of colors.
 - `shows_a_pipe_as_it_comes` in `tests/tess.rs` types keys while

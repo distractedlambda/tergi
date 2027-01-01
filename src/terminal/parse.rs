@@ -171,6 +171,12 @@ impl Parser {
     pub fn advance(&mut self, bytes: &[u8], more: bool, out: &mut Vec<Input>) {
         let osc = self.expect.active();
         for (i, &b) in bytes.iter().enumerate() {
+            if b == ESC && self.buffer == [ESC] {
+                // No sequence starts with two of them, so the first was
+                // the Esc key, and this one may start a sequence.
+                self.take(Parsed::Event(Event::Key(KeyCode::Esc.into())), out);
+                self.buffer.clear();
+            }
             self.buffer.push(b);
             let more = i + 1 < bytes.len() || more;
             match parse_event(&self.buffer, more, osc) {
@@ -288,7 +294,6 @@ fn parse_event(buffer: &[u8], more: bool, osc: bool) -> Parse {
                 b'O' => parse_ss3(buffer),
                 b'[' => parse_csi(buffer),
                 b']' if osc => parse_osc(buffer),
-                ESC => Ok(key(KeyCode::Esc)),
                 _ => parse_event(&buffer[1..], more, false).map(|parsed| match parsed {
                     Some(Parsed::Event(Event::Key(mut k))) => {
                         k.modifiers |= KeyModifiers::ALT;
@@ -912,7 +917,6 @@ mod tests {
         let k = |code, modifiers| KeyEvent::new(code, modifiers);
         let cases: &[(&[u8], KeyEvent)] = &[
             (b"\x1b", k(KeyCode::Esc, NONE)),
-            (b"\x1b\x1b", k(KeyCode::Esc, NONE)),
             (b"a", k(KeyCode::Char('a'), NONE)),
             (b"A", k(KeyCode::Char('A'), SHIFT)),
             (b"\x1bc", k(KeyCode::Char('c'), ALT)),
@@ -1068,6 +1072,28 @@ mod tests {
             out.last(),
             Some(&Input::Event(Event::Key(KeyCode::Esc.into())))
         );
+    }
+
+    /// Without the kitty keyboard protocol, Esc is a single byte, which
+    /// can come in one read with the sequence after it.
+    #[test]
+    fn esc_right_before_another_sequence() {
+        let esc = Input::Event(Event::Key(KeyCode::Esc.into()));
+        let moved = Input::Event(one_event(b"\x1b[<35;10;5M"));
+        assert_eq!(parse(b"\x1b\x1b[<35;10;5M"), [esc.clone(), moved]);
+        let up = Input::Event(Event::Key(KeyCode::Up.into()));
+        assert_eq!(
+            parse(b"\x1b\x1b\x1b[A"),
+            [esc.clone(), esc.clone(), up.clone()]
+        );
+        assert_eq!(parse(b"\x1b\x1b"), [esc.clone(), esc.clone()]);
+
+        // The same when the bytes come in two reads.
+        let mut parser = Parser::new(Arc::new(Expect::default()));
+        let mut out = Vec::new();
+        parser.advance(b"\x1b", true, &mut out);
+        parser.advance(b"\x1b[A", false, &mut out);
+        assert_eq!(out, [esc, up]);
     }
 
     /// Reports and answers we don't know are dropped whole, and the keys
