@@ -181,3 +181,21 @@ To see the first, make the commits `two`, `fixup! two` and `four`, stage
 a change, and amend it into `fixup! two`. To see the second, make the
 commits `two`, `three` and `fixup! three`, and amend a staged change
 into `two`. `fixup! three` is gone afterwards.
+
+## A branch with the same name as a tag isn't the one that's used
+
+When a branch and a tag have the same name, the actions on the branch in
+the sidebar pass git the bare name, which git reads as the tag:
+
+- "Merge into ..." merges the tag's commit, and "Rebase ... onto this"
+  rebases onto it. Both report success.
+- "New branch from here" fails with `ambiguous object name`.
+- "Delete on remote" fails with `dst refspec ... matches more than one`
+  when the remote has both.
+
+To see it, make a tag `v1` on an old commit and a branch `v1` with a new
+one, and merge the branch `v1` from the sidebar. Nothing is merged.
+
+`branch_actions` and `remote_branch_actions` in `src/app/cmd.rs` make
+these commands from the short names. Full names such as `refs/heads/v1`
+would be exact.
