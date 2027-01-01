@@ -228,3 +228,21 @@ file in tess.
 `lex` of these languages in `src/highlight/` starts at the mark. Those of
 others, such as Lua and Markdown, start after it. For shells and fish,
 nothing is wrong, since they read the mark as part of the first word too.
+
+## Questions and text boxes draw over their frame in a short window
+
+In a short window, a question whose text wraps to a few lines draws the
+text under its buttons and over its bottom border. The text box of a
+longer message does the same in a window with fewer than 17 rows:
+its last lines are under the buttons, and the cursor can go there. An
+error message shows none of its text in a window with 8 rows or fewer,
+only the button.
+
+To see it, press `r` in the planner in a window with 12 rows and type
+ten lines. Or discard a file with a long name in a window with 6 rows
+and 60 columns.
+
+In `draw_overlays` in `src/ui/draw.rs`, the frames of `Overlay::Confirm`
+and `Overlay::Input` are limited to the window's height, but the number
+of lines in them isn't (`lines` and `text_h`). `Overlay::Message` leaves
+8 rows around its text (`max_body`), which is more than it needs.
