@@ -2931,6 +2931,112 @@ fn resize_and_draw(ui: &mut Ui, w: u16, h: u16) {
     ui.draw();
 }
 
+#[test]
+fn a_short_window_shows_rows_of_the_plan() {
+    let s = repo_with_change();
+    let mut ui = open_planner(&s);
+    ui.key(KeyCode::Char('j'));
+    for h in (5..=14).chain((5..=14).rev()) {
+        resize_and_draw(&mut ui, 80, h);
+        let screen = ui.screen();
+        assert!(planner_rows(&ui).contains(&1), "{h} rows\n{screen}");
+        assert_eq!(screen.contains("Edit history"), h >= 7, "{screen}");
+        assert_eq!(screen.contains("enter starts"), h >= 9, "{screen}");
+    }
+}
+
+/// The top dialog's rows inside its frame, after checking that nothing is
+/// drawn over the frame's last line.
+fn dialog_lines(ui: &Ui) -> Vec<String> {
+    let r = ui.find_hit(|t| matches!(t, Target::Overlay));
+    let buf = ui.term.backend().buffer();
+    let row = |y: u16| -> String { (r.x..r.right()).map(|x| buf[(x, y)].symbol()).collect() };
+    let line = "─".repeat(usize::from(r.width) - 2);
+    let screen = ui.screen();
+    assert_eq!(row(r.bottom() - 1), format!("╰{line}╯"), "{screen}");
+    (r.y + 1..r.bottom() - 1)
+        .map(|y| row(y).trim_matches(['│', ' ']).to_string())
+        .collect()
+}
+
+#[test]
+fn dialogs_fit_in_a_short_window() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+
+    // A question.
+    let name = format!("{}end.txt", "long name ".repeat(16));
+    let unit = Unit::File(Section::Unstaged, name.into());
+    ui.run_cmd(Cmd::Discard(unit));
+    assert!(matches!(
+        ui.app.overlays.last(),
+        Some(Overlay::Confirm { .. })
+    ));
+    for h in 5..=14 {
+        resize_and_draw(&mut ui, 60, h);
+        let lines = dialog_lines(&ui);
+        let screen = ui.screen();
+        assert!(!lines[0].is_empty() || !lines[1].is_empty(), "{screen}");
+        let button = lines.last().expect("a line").contains("(y)");
+        assert_eq!(button, h >= 6, "{screen}");
+        // The text says so when some of it is missing.
+        let whole = lines.iter().any(|l| l.contains(".txt"));
+        assert_ne!(whole, screen.contains('…'), "{screen}");
+        assert!(whole || h < 10, "{screen}");
+    }
+    ui.key(KeyCode::Esc);
+
+    // An error. Its text scrolls.
+    let text: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
+    ui.app
+        .show_error("Something failed", &anyhow::anyhow!(text.join("\n")));
+    for h in 5..=16 {
+        resize_and_draw(&mut ui, 60, h);
+        let lines = dialog_lines(&ui);
+        assert_eq!(lines[0], "line 0", "{}", ui.screen());
+        let button = lines.last().expect("a line").contains("OK");
+        assert_eq!(button, h >= 6, "{}", ui.screen());
+        for _ in 0..10 {
+            ui.key(KeyCode::Down);
+            ui.draw();
+        }
+        assert!(
+            dialog_lines(&ui).iter().any(|l| l == "line 9"),
+            "{}",
+            ui.screen()
+        );
+        for _ in 0..10 {
+            ui.key(KeyCode::Up);
+        }
+    }
+}
+
+#[test]
+fn a_text_box_keeps_its_cursor_in_a_short_window() {
+    let s = repo_with_change();
+    let mut ui = open_planner(&s);
+    ui.key(KeyCode::Char('r'));
+    ui.wait("the message dialog", |u| {
+        matches!(u.app.overlays.last(), Some(Overlay::Input(_)))
+    });
+    for i in 0..10 {
+        ui.key(KeyCode::Enter);
+        ui.type_text(&format!("line {i}"));
+    }
+    for h in 5..=20 {
+        resize_and_draw(&mut ui, 80, h);
+        let lines = dialog_lines(&ui);
+        let screen = ui.screen();
+        assert!(lines.iter().any(|l| l == "line 9"), "{screen}");
+        let button = lines.last().expect("a line").contains("ctrl+enter");
+        assert_eq!(button, h >= 6, "{screen}");
+        let text = ui.app.areas.input;
+        let at = ui.term.get_cursor_position().expect("cursor");
+        assert!(text.contains(at), "{at} isn't in {text}\n{screen}");
+    }
+}
+
 /// Turn the wheel by `lines`, down or, if it's negative, up. The frame is
 /// drawn after each step.
 fn wheel(ui: &mut Ui, lines: isize) {

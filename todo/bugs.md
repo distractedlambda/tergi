@@ -114,32 +114,3 @@ focus to the detail pane here would make the rest of a message being
 typed run commands. Something similar happens in windows of 22 columns
 or fewer, where the history takes all of the width and the detail pane
 can have the focus without showing.
-
-## Questions and text boxes draw over their frame in a short window
-
-In a short window, a question whose text wraps to a few lines draws the
-text under its buttons and over its bottom border. The text box of a
-longer message does the same in a window with fewer than 17 rows:
-its last lines are under the buttons, and the cursor can go there. An
-error message shows none of its text in a window with 8 rows or fewer,
-only the button.
-
-To see it, press `r` in the planner in a window with 12 rows and type
-ten lines. Or discard a file with a long name in a window with 6 rows
-and 60 columns.
-
-In `draw_overlays` in `src/ui/draw.rs`, the frames of `Overlay::Confirm`
-and `Overlay::Input` are limited to the window's height, but the number
-of lines in them isn't (`lines` and `text_h`). `Overlay::Message` leaves
-8 rows around its text (`max_body`), which is more than it needs.
-
-## The planner shows no commits in a very short window
-
-In a window with 9 rows or fewer, the planner has its heading and its
-last line of help, but no rows of the plan, though the keys still move
-the selection and change actions.
-
-To see it, press `i` on a commit in a window with 9 rows.
-
-`layout` in `src/ui/draw.rs` always keeps 5 lines of the pane for the
-text around the rows (`Areas::planner_rows`).

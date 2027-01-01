@@ -339,7 +339,12 @@ user had scrolled away from it.
 In a short window, the lists get shorter, down to one row. When that
 isn't enough for the fetch and push dialogs, `draw_choices` leaves out
 the blank lines and scrolls the options along with the list. Then it
-leaves out the heading, and then the buttons. In a narrow window, menus
+leaves out the heading, and then the buttons. `DialogRoom` shares out
+the lines of the other dialogs in the same way: first the blank lines
+go, then an input box's hint, and the buttons only when nothing else
+would fit. A question that still doesn't fit ends with `…`. The planner
+leaves out the blank lines, the help and then the heading, so that it
+always has rows. In a narrow window, menus
 and the palette leave out keys, and dialogs the Cancel button.
 
 A menu can preview its items. The theme menu sets `preview` to
@@ -562,6 +567,9 @@ above:
   `palette_commands_change_and_save_settings`.
 - `draws_at_any_size`, which draws the main screens and dialogs at
   many small sizes to catch layout code that panics.
+- `dialogs_fit_in_a_short_window`,
+  `a_text_box_keeps_its_cursor_in_a_short_window` and
+  `a_short_window_shows_rows_of_the_plan`.
 - `names_in_dialogs_are_drawn_like_code`, which also changes the theme
   while a dialog is open. The unit tests in `ui/prose.rs` check that
   `Prose::wrap` breaks lines as plain text was broken before, and keeps

@@ -220,10 +220,16 @@ fn layout(app: &mut App, area: Rect) {
     app.areas.history = inner(app.areas.history_frame);
     app.areas.planner = inner(app.areas.planner_frame);
     // Two lines of text and a blank one go above the rows, and a blank
-    // line and one of text below them.
+    // line and one of text below them. In a short window, the blank lines
+    // go first, then the help, and then the heading.
     let p = app.areas.planner;
-    let rows = p.height.saturating_sub(5);
-    app.areas.planner_rows = Rect::new(p.x, p.y + 3, p.width, rows);
+    let (above, below) = match p.height {
+        0..3 => (0, 0),
+        3..5 => (1, 0),
+        5..8 => (2, 1),
+        _ => (3, 2),
+    };
+    app.areas.planner_rows = Rect::new(p.x, p.y + above, p.width, p.height - above - below);
     app.areas.detail = inner(app.areas.detail_frame);
     if app.hidden_by_zoom(Focus::Sidebar) {
         app.areas.sidebar_frame = Rect::default();
@@ -2038,24 +2044,29 @@ fn draw_planner(app: &App, buf: &mut Buffer, hits: &mut Hits) {
     let a = app.areas.planner;
     let t = &app.theme;
     fill(buf, a, t.bg);
-    let base = p.base.map_or_else(|| "the root".to_string(), |b| b.short());
-    put(
-        buf,
-        a.x + 1,
-        a.y,
-        &format!("Edit history: {} commits on top of {base}", p.rows.len()),
-        a.width.saturating_sub(2),
-        Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-    );
-    put(
-        buf,
-        a.x + 1,
-        a.y + 1,
-        "Newest at the top. Drag rows or use ctrl+j/k to reorder. Click an action to change it.",
-        a.width.saturating_sub(2),
-        Style::default().fg(t.dim),
-    );
     let list = app.areas.planner_rows;
+    // `layout` leaves out the lines that there's no room for.
+    if list.y > a.y {
+        let base = p.base.map_or_else(|| "the root".to_string(), |b| b.short());
+        put(
+            buf,
+            a.x + 1,
+            a.y,
+            &format!("Edit history: {} commits on top of {base}", p.rows.len()),
+            a.width.saturating_sub(2),
+            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+        );
+    }
+    if list.y > a.y + 1 {
+        put(
+            buf,
+            a.x + 1,
+            a.y + 1,
+            "Newest at the top. Drag rows or use ctrl+j/k to reorder. Click an action to change it.",
+            a.width.saturating_sub(2),
+            Style::default().fg(t.dim),
+        );
+    }
     let first = p.scroll.offset();
     for (i, r) in p
         .rows
@@ -2114,6 +2125,9 @@ fn draw_planner(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         if matches!(r.action, PlanAction::Squash | PlanAction::Fixup) {
             put(buf, a.x + 10, y, "↓", 1, st.fg(t.warn));
         }
+    }
+    if list.bottom() == a.bottom() {
+        return;
     }
     let by = a.bottom().saturating_sub(1);
     let help = "enter starts the rebase, esc cancels";
@@ -2276,6 +2290,48 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
+/// How many lines a dialog can have inside its frame.
+fn inner_height(area: Rect) -> u16 {
+    area.height.saturating_sub(4)
+}
+
+/// What a dialog with a text and a row of buttons has room for.
+#[derive(Clone, Copy)]
+struct DialogRoom {
+    /// The lines of the text.
+    lines: u16,
+    /// The blank lines around it.
+    blanks: u16,
+    buttons: bool,
+}
+
+impl DialogRoom {
+    /// Share out the `inner` lines inside the frame. The text has `want`
+    /// lines. If fewer than `least` of them fit with the blank lines, those
+    /// go. The buttons go when the text would have nothing left, since they
+    /// have keys too.
+    fn new(inner: u16, want: u16, least: u16, blanks: u16) -> DialogRoom {
+        let roomy = inner.saturating_sub(blanks + 1);
+        let (lines, blanks, buttons) = if roomy >= least {
+            (roomy, blanks, true)
+        } else if inner > 1 {
+            (inner - 1, 0, true)
+        } else {
+            (inner, 0, false)
+        };
+        DialogRoom {
+            lines: lines.min(want),
+            blanks,
+            buttons,
+        }
+    }
+
+    /// The height with the frame.
+    fn height(self) -> u16 {
+        self.lines + self.blanks + u16::from(self.buttons) + 2
+    }
+}
+
 fn frame(buf: &mut Buffer, r: Rect, t: &Theme, title: Option<&str>) {
     Clear.render(r, buf);
     let mut b = Block::bordered()
@@ -2387,45 +2443,60 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
             } => {
                 let w = 64u16.min(area.width.saturating_sub(4));
                 let lines = body.wrap(usize::from(w.saturating_sub(4)));
-                let h = lines.len() as u16 + 5;
-                let r = centered(area, w, h);
+                let want = lines.len() as u16;
+                // A blank line above the text, and one below it.
+                let room = DialogRoom::new(inner_height(area), want, want, 2);
+                let r = centered(area, w, room.height());
                 frame(buf, r, t, Some(title));
                 if top {
                     hits.push((r, Target::Overlay));
                 }
                 let st = Style::default().bg(t.panel).fg(t.fg);
-                for (i, l) in lines.iter().enumerate() {
-                    put_prose(
-                        buf,
-                        r.x + 2,
-                        r.y + 2 + i as u16,
-                        l,
-                        r.width.saturating_sub(4),
-                        st,
-                        st.fg(t.code()),
-                    );
+                let y = r.y + 1 + u16::from(room.blanks > 0);
+                let max = r.width.saturating_sub(4);
+                for (i, l) in lines.iter().take(usize::from(room.lines)).enumerate() {
+                    put_prose(buf, r.x + 2, y + i as u16, l, max, st, st.fg(t.code()));
+                }
+                // The rest of the text doesn't fit.
+                if room.lines < want
+                    && let Some(last) = room.lines.checked_sub(1)
+                {
+                    let end = width(lines[usize::from(last)].as_str(), 4) as u16;
+                    let x = r.x + 2 + end.min(max.saturating_sub(1));
+                    put(buf, x, y + last, "…", 1, st);
                 }
                 let yes = yes.clone();
                 let yes_label = format!("{yes_label} (y)");
-                draw_dialog_buttons(
-                    t,
-                    mouse,
-                    buf,
-                    hits,
-                    r,
-                    vec![
-                        ("Cancel (n)", Cmd::CloseOverlay, None),
-                        (&yes_label, yes, Some(t.badge_danger)),
-                    ],
-                    top,
-                );
+                if room.buttons {
+                    draw_dialog_buttons(
+                        t,
+                        mouse,
+                        buf,
+                        hits,
+                        r,
+                        vec![
+                            ("Cancel (n)", Cmd::CloseOverlay, None),
+                            (&yes_label, yes, Some(t.badge_danger)),
+                        ],
+                        top,
+                    );
+                }
             }
             Overlay::Input(b) => {
                 let w = if b.text.multiline { 80u16 } else { 60 }.min(area.width.saturating_sub(4));
-                let hint_lines = b.hint.wrap(usize::from(w.saturating_sub(4)));
-                let text_h: u16 = if b.text.multiline { 10 } else { 1 };
-                let h = text_h + hint_lines.len() as u16 + 6;
-                let r = centered(area, w, h);
+                let mut hint_lines = b.hint.wrap(usize::from(w.saturating_sub(4)));
+                let want: u16 = if b.text.multiline { 10 } else { 1 };
+                // A blank line above the text box, and two below it. The
+                // hint goes if it leaves the box too little.
+                let least = want.min(3);
+                let inner = inner_height(area);
+                let under = inner.saturating_sub(hint_lines.len() as u16);
+                let mut room = DialogRoom::new(under, want, least, 3);
+                if room.lines < least {
+                    hint_lines.clear();
+                    room = DialogRoom::new(inner, want, least, 3);
+                }
+                let r = centered(area, w, hint_lines.len() as u16 + room.height());
                 frame(buf, r, t, Some(&b.title));
                 if top {
                     hits.push((r, Target::Overlay));
@@ -2444,9 +2515,9 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 }
                 let tr = Rect::new(
                     r.x + 2,
-                    r.y + 2 + hint_lines.len() as u16,
+                    r.y + 1 + hint_lines.len() as u16 + u16::from(room.blanks > 0),
                     r.width.saturating_sub(4),
-                    text_h,
+                    room.lines,
                 );
                 let pos = b.text.render(
                     buf,
@@ -2462,7 +2533,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     input_area = Some(tr);
                 }
                 let by = r.bottom().saturating_sub(2);
-                if let Some(s) = b.text.vim_label(vim_keys) {
+                if let Some(s) = b.text.vim_label(vim_keys).filter(|_| room.buttons) {
                     put(
                         buf,
                         r.x + 2,
@@ -2477,18 +2548,20 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 } else {
                     "OK (enter)"
                 };
-                draw_dialog_buttons(
-                    t,
-                    mouse,
-                    buf,
-                    hits,
-                    r,
-                    vec![
-                        ("Cancel (esc)", Cmd::CloseOverlay, None),
-                        (save, Cmd::SubmitInput, Some(t.badge_head)),
-                    ],
-                    top,
-                );
+                if room.buttons {
+                    draw_dialog_buttons(
+                        t,
+                        mouse,
+                        buf,
+                        hits,
+                        r,
+                        vec![
+                            ("Cancel (esc)", Cmd::CloseOverlay, None),
+                            (save, Cmd::SubmitInput, Some(t.badge_head)),
+                        ],
+                        top,
+                    );
+                }
             }
             Overlay::Fetch(d) => {
                 let heading = match &d.single {
@@ -2677,9 +2750,11 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
             } => {
                 let w = 80u16.min(area.width.saturating_sub(4));
                 let lines = body.wrap(usize::from(w.saturating_sub(4)));
-                let max_body = area.height.saturating_sub(8);
-                let body_h = (lines.len() as u16).min(max_body);
-                let r = centered(area, w, body_h + 5);
+                // Two blank lines below the text, which scrolls.
+                let want = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+                let room = DialogRoom::new(inner_height(area), want, want.min(3), 2);
+                let body_h = room.lines;
+                let r = centered(area, w, room.height());
                 frame(buf, r, t, Some(title));
                 if top {
                     hits.push((r, Target::Overlay));
@@ -2703,15 +2778,17 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         st.fg(t.code()),
                     );
                 }
-                draw_dialog_buttons(
-                    t,
-                    mouse,
-                    buf,
-                    hits,
-                    r,
-                    vec![("OK", Cmd::CloseOverlay, Some(t.badge_head))],
-                    top,
-                );
+                if room.buttons {
+                    draw_dialog_buttons(
+                        t,
+                        mouse,
+                        buf,
+                        hits,
+                        r,
+                        vec![("OK", Cmd::CloseOverlay, Some(t.badge_head))],
+                        top,
+                    );
+                }
             }
         }
     }
