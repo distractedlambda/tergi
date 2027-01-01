@@ -293,8 +293,10 @@ fn aborting_says_what_happens_to_the_commits() {
     s.sh(&["reset", "-q", "--hard", "HEAD~2"]);
     block_on(ops::cherry_pick(&s.git, &ids)).expect_err("no conflict");
     ui.run_cmd(Cmd::Refresh);
-    ui.wait("the conflict", |u| {
-        u.screen().contains("Merge conflicts (1)")
+    // The question depends on where HEAD is, which comes with the refs, and
+    // those can load after the working directory.
+    ui.wait("the conflict and the refs", |u| {
+        u.app.idle() && u.screen().contains("Merge conflicts (1)")
     });
     ui.run_cmd(Cmd::AbortOp);
     let question = asked(&ui);
