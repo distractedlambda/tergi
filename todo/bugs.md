@@ -215,3 +215,17 @@ rows and press Enter.
 `planner_start` in `src/app/planner.rs` clears `App::planner` before
 `spawn_op` refuses, and `submit_edit` in `src/app/cmd.rs` closes the
 editor before `submit_input` gets there.
+
+## Text typed in the message box while a commit runs is lost
+
+The message box keeps its text until the commit is done, and it can be
+edited in the meantime. When the commit finishes, the box is emptied,
+including whatever was typed since. With a slow `pre-commit` hook that
+can be a good part of the next message.
+
+To see it, add a `pre-commit` hook that sleeps for a few seconds, commit
+from the message box, go back to it and type.
+
+`on_op_done` in `src/app/mod.rs` handles `After::ClearMessage` by
+clearing the box, without checking that it still holds the message that
+was committed.
