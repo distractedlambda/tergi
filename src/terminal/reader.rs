@@ -81,7 +81,8 @@ pub struct Reader {
     /// Whether to ask again once the query on its way is answered, since
     /// the answers may be out of date by the time they come.
     again: bool,
-    /// Input that came while we waited for answers.
+    /// Input that came while we waited for answers, or that `next_if`
+    /// left.
     held: VecDeque<Input>,
 }
 
@@ -180,6 +181,23 @@ impl Reader {
             None => std::future::pending().await,
         }
     }
+
+    /// The next thing the terminal sent, if it's here already and `want`
+    /// takes it. Otherwise it stays for `next`.
+    pub fn next_if(&mut self, want: impl FnOnce(&Input) -> bool) -> io::Result<Option<Input>> {
+        let input = match self.held.pop_front() {
+            Some(input) => input,
+            None => match self.rx.try_recv() {
+                Ok(input) => input?,
+                Err(_) => return Ok(None),
+            },
+        };
+        if want(&input) {
+            return Ok(Some(input));
+        }
+        self.held.push_front(input);
+        Ok(None)
+    }
 }
 
 /// The thread that reads the terminal.
@@ -264,5 +282,52 @@ fn read(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{Event, KeyCode};
+
+    use super::*;
+
+    /// A reader without a terminal, which gets `input`.
+    fn reader(input: impl IntoIterator<Item = io::Result<Input>>) -> Reader {
+        let (tx, rx) = unbounded_channel();
+        for i in input {
+            tx.send(i).expect("send");
+        }
+        Reader {
+            rx,
+            tx,
+            thread: None,
+            parser: None,
+            expect: Arc::default(),
+            asking: None,
+            again: false,
+            held: VecDeque::new(),
+        }
+    }
+
+    fn key(c: char) -> Input {
+        Input::Event(Event::Key(KeyCode::Char(c).into()))
+    }
+
+    #[tokio::test]
+    async fn next_if_leaves_what_isnt_wanted_in_its_place() {
+        let mut r = reader(['a', 'b', 'c'].map(|c| Ok(key(c))));
+        let mut next_if = |c| r.next_if(|i| *i == key(c)).expect("no error");
+        assert_eq!(next_if('a'), Some(key('a')));
+        assert_eq!(next_if('c'), None);
+        assert_eq!(next_if('b'), Some(key('b')));
+        assert_eq!(next_if('b'), None);
+        assert_eq!(r.next().await.expect("no error"), key('c'));
+        assert_eq!(r.next_if(|_| true).expect("no error"), None);
+    }
+
+    #[test]
+    fn next_if_gives_errors() {
+        let mut r = reader([Err(io::ErrorKind::Other.into())]);
+        assert!(r.next_if(|_| false).is_err());
     }
 }

@@ -103,7 +103,8 @@ Every tool is a module of the one crate, and they share its modules:
 - `terminal::session`: what every main loop does with the terminal. A
   `Session` takes the terminal and gives it back, waits for its colors
   before the first frame, draws frames, sends the title and the
-  pointer's shape when they change, waits for input or a new size, and
+  pointer's shape when they change, waits for input or a new size,
+  gathers a burst of mouse moves for one frame, and
   lets an editor or the shell have the terminal for a while. It also
   sends the reports that bring the tool back. The loops themselves stay
   apart, since each tool waits for other things besides.

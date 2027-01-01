@@ -226,7 +226,14 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
             Some(change) = changes.recv() => change,
             () = edge::wait(viewer.drag_due()) => Next::Drag,
         };
-        apply(&mut viewer, next);
+        match next {
+            Next::Terminal(took) => {
+                for took in session.burst(took)? {
+                    apply(&mut viewer, Next::Terminal(took));
+                }
+            }
+            next => apply(&mut viewer, next),
+        }
         // Take in what else has come, such as more pieces of a pipe,
         // before drawing again, but not so much that the keys wait.
         for _ in 0..DRAIN {

@@ -4,9 +4,10 @@
 //! terminal's part, since the main loop does the asking.
 
 use bstr::ByteSlice as _;
+use rustix::process::Signal;
 
 use crate::common::Scratch;
-use crate::common::pty::Terminal;
+use crate::common::pty::{Terminal, signal};
 
 /// The answers to the color questions of a query, for text color `fg` on
 /// background `bg`, and the answer to the kitty keyboard protocol's
@@ -124,4 +125,45 @@ fn outside_rex_the_theme_is_tergis() {
     assert_eq!(out.find(background(bg)), None);
     // Without an answer to the kitty protocol's question, it stays off.
     assert_eq!(out.find(b"\x1b[>1u"), None);
+}
+
+/// How many frames a tool has drawn, each in a synchronized update.
+fn frames(out: &[u8]) -> usize {
+    out.find_iter(b"\x1b[?2026h").count()
+}
+
+/// Mouse moves and steps of the wheel that pile up while a tool is busy
+/// cost it a few frames, not one each, and the key after them still
+/// arrives.
+#[test]
+fn a_burst_of_mouse_moves_costs_few_frames() {
+    const MOVES: usize = 200;
+    let s = Scratch::new();
+    s.write("a.md", "words\n");
+    s.commit_all("first");
+    for args in [&["tergi"][..], &["terdown", "a.md"], &["tess", "a.md"]] {
+        let mut t = Terminal::tool(args, s.path(), None);
+        let shown = if args[0] == "tergi" {
+            &b"first"[..]
+        } else {
+            b"words"
+        };
+        t.wait_for("the first frame", |out| out.find(shown).is_some(), || {});
+        // A stopped tool is as busy as can be.
+        signal(t.pid(), Signal::STOP);
+        let before = frames(&t.output());
+        let mut burst = String::new();
+        for i in 0..MOVES {
+            // 35 is a move without a button, and 65 a step down.
+            let button = if i % 4 == 3 { 65 } else { 35 };
+            burst.push_str(&format!("\x1b[<{button};{};5M", 10 + i % 50));
+        }
+        burst.push('q');
+        t.type_bytes(burst.as_bytes());
+        signal(t.pid(), Signal::CONT);
+        let (status, out) = t.finish();
+        assert!(status.success(), "{args:?}: {status}");
+        let drawn = frames(&out) - before;
+        assert!(drawn < MOVES / 4, "{args:?} drew {drawn} frames");
+    }
 }

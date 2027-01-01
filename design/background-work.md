@@ -26,9 +26,11 @@ tool's loop does with the terminal is in `src/terminal/session.rs`
    and reports go to the terminal's code rather than `App::handle`
    (`terminal-input.md`).
 4. Handle it with `App::handle`.
-5. Handle everything else that is already queued, up to 1000 events,
-   before drawing again. A burst of mouse moves then costs one redraw,
-   not one per event.
+5. Handle what else is already queued before drawing again, up to 1000
+   events of each kind: the `AppEvent`s, and after a mouse move or a
+   step of the wheel, the moves and steps that came after it. A burst
+   then costs one redraw, not one per event. Keys and clicks get a frame
+   each (see "Bursts of input" in `terminal-input.md`).
 6. Quit, or suspend for an editor or Ctrl+Z, if a handler asked for it.
 
 `App::handle` and everything it calls are plain functions. They change

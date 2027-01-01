@@ -94,11 +94,15 @@ async fn work(app: &mut App, session: &mut Session, resume: Option<Reporter>) ->
                 Some(ev) => app.handle(ev),
                 None => break,
             },
-            took = session.next() => take(app, took?),
+            took = session.next() => {
+                for took in session.burst(took?)? {
+                    take(app, took);
+                }
+            }
             () = edge::wait(drag_due) => app.drag_on(Instant::now()),
         }
-        // Handle everything that piled up before drawing again, so a
-        // burst of mouse moves doesn't cause a burst of redraws.
+        // Handle what piled up in the background too before drawing again,
+        // so a burst of events doesn't cause a burst of redraws.
         for _ in 0..1000 {
             match app.try_recv() {
                 Some(ev) => app.handle(ev),

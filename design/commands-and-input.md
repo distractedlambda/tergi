@@ -429,9 +429,9 @@ it changes.
   hunk (see "Moving the edges of hunks" in `diffs.md`).
 - Dragging a divider resizes the panes. Dragging a planner row moves it.
 - Clicks are looked up in the hits of the last frame. The main loop
-  handles every queued event before it draws again, so a click can
-  name a row that an earlier event in the same batch removed. Clicks
-  on detail rows that are gone do nothing.
+  always draws right before it takes a click, so the hits are up to date
+  (see "Bursts of input" in `terminal-input.md`). Clicks on detail rows
+  that are gone do nothing all the same.
 - A diagonal swipe on a trackpad scrolls both ways at once. So after a
   scroll step on one axis, steps on the other axis are ignored for
   100 ms (`ui::wheel`). Shift with the wheel counts as sideways.

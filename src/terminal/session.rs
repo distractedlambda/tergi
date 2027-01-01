@@ -2,15 +2,29 @@
 //! the terminal, whatever it shows.
 
 use anyhow::{Context as _, Result};
-use crossterm::event::Event;
+use crossterm::event::{Event, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::Frame;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+use super::parse::Input;
 use super::reader::Reader;
 use super::{ANSWER_WAIT, Mouse, Term, Took};
 use crate::resume::Reporter;
+
+/// How much of a burst goes into one frame at most, so that a mouse that
+/// never stops can't keep the screen from changing.
+const BURST: usize = 1000;
+
+/// Whether `e` is the mouse moving, with or without a button down, or a
+/// step of its wheel.
+fn is_motion(e: &Event) -> bool {
+    matches!(
+        e,
+        Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_))
+    )
+}
 
 /// The terminal while a tool has it, from `start` until this is dropped.
 pub struct Session {
@@ -100,6 +114,34 @@ impl Session {
                 Ok(Took::Event(Event::Resize(w, h)))
             }
         }
+    }
+
+    /// All that a main loop should handle before it draws again, after
+    /// `next` gave `first`. When that's the mouse moving or its wheel,
+    /// it's every such event that has come since, so that a burst of them
+    /// costs one frame.
+    ///
+    /// Anything else gets a frame of its own. Keys and clicks act on what
+    /// is on screen, and some of that is only worked out while drawing,
+    /// such as what can be clicked and how far a list can scroll. They can
+    /// also quit, or give the terminal to an editor that should get the
+    /// input after them.
+    pub fn burst(&mut self, first: Took) -> Result<Vec<Took>> {
+        let moving = matches!(&first, Took::Event(e) if is_motion(e));
+        let mut burst = vec![first];
+        while moving && burst.len() < BURST {
+            // Answers and reports can come in between. They aren't the
+            // user's, so they don't end the burst.
+            let more = self.input.next_if(|i| match i {
+                Input::Event(e) => is_motion(e),
+                Input::Scheme(_) | Input::Answers(_) => true,
+            });
+            match more.context("could not read from the terminal")? {
+                Some(i) => burst.push(super::take(&mut self.input, i)?),
+                None => break,
+            }
+        }
+        Ok(burst)
     }
 
     /// Give the terminal to something else, such as an editor, while

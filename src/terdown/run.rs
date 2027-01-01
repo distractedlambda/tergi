@@ -192,7 +192,11 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
             () = edge::wait(viewer.drag_due()) => Next::Drag,
         };
         match next {
-            Next::Terminal(took) => take(&mut viewer, took),
+            Next::Terminal(took) => {
+                for took in session.burst(took)? {
+                    take(&mut viewer, took);
+                }
+            }
             Next::Drag => viewer.drag_on(Instant::now()),
             // The viewer showed another file since this one changed.
             Next::File(g, _) if g != watched.generation => {}

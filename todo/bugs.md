@@ -80,20 +80,6 @@ looks like a race. One guess is a working directory load that started
 before the unstage finished, which dropped the fold that `MoveFolds`
 moved (see "Folding" in `design/diffs.md`). The cause is unknown.
 
-## A burst of mouse moves draws a frame for each
-
-The main loop means to handle everything that's queued before it draws
-again, so that a burst of mouse moves or wheel steps costs one frame
-(`design/background-work.md`). But it only takes in the app's own events
-that way, with `App::try_recv`. What the terminal sends comes on a
-channel of its own, in `Reader`, since tergi reads the terminal itself,
-and `work` in `src/app/run.rs` takes one thing from it for each frame.
-The loops of terdown and tess do the same. A frame is quick, so it only
-shows when frames are slow, as over a slow connection.
-
-`Reader` would need a way to take what has come without waiting, and
-the loops would have to stop taking input once a key quits or suspends.
-
 ## A cancelled search in tess goes on from a match that moved
 
 When a file changes while tess's search prompt is open, and other than

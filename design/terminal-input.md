@@ -96,6 +96,28 @@ The window size comes from `SIGWINCH`, which `Session::next`
 (`src/terminal/session.rs`) gets from Tokio and turns into an
 `Event::Resize`, as crossterm did.
 
+## Bursts of input
+
+The mouse can send events faster than a tool draws, above all over a slow
+connection. So when `Session::next` gives a mouse move, a drag or a step
+of the wheel, the main loops pass it to `Session::burst`, which adds
+every such event that has come since, up to 1000. They handle them all
+before they draw again. Each event is still handled, so no step of the
+wheel is lost. `Reader::next_if` takes what has come without waiting,
+and keeps the first thing that doesn't belong to the burst for
+`Reader::next`.
+
+A key, a click, a paste or a focus change ends a burst, and gets a frame
+of its own:
+
+- Keys and clicks act on what is on screen, and some of that is only
+  worked out while drawing: what can be clicked (`App::hits`), where the
+  panes are, and how far a list can scroll. The command log, for example,
+  opens with a scroll offset of `usize::MAX`, which the first frame
+  brings into range.
+- A key can quit, or start an editor, and what comes after it isn't for
+  the tool then.
+
 ## The parser
 
 `Parser::advance` takes bytes as they come and keeps the start of a
@@ -170,6 +192,11 @@ of date by then. The main loop asks:
 - `shows_a_pipe_as_it_comes` in `tests/tess.rs` types keys while
   standard input is a pipe. On Linux they come from `/dev/tty`, and on
   macOS from standard output.
+- The tests in `src/terminal/reader.rs` check that `next_if` keeps the
+  input in order.
+- `a_burst_of_mouse_moves_costs_few_frames` in `tests/terminal.rs` sends
+  mouse moves and steps of the wheel to each tool while it's stopped, and
+  counts the frames it draws once it goes on.
 - `tests/terminal.rs` runs the executable on a pseudo-terminal with the
   harness in `tests/common/pty.rs`, which answers each query. In
   `the_theme_follows_the_terminal`, tergi draws in the colors it was
