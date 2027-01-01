@@ -20,7 +20,9 @@ tool's loop does with the terminal is in `src/terminal/session.rs`
 2. Set the mouse pointer shape, the terminal's title and the program
    status, each if it changed (see `tabs.md`).
 3. Wait for input from the terminal, an `AppEvent` from `App::next`,
-   or a change of the window's size (`SIGWINCH`). The terminal's answers
+   a change of the window's size (`SIGWINCH`), or the time to scroll
+   again during a drag ("Scrolling during a drag" in
+   `commands-and-input.md`). The terminal's answers
    and reports go to the terminal's code rather than `App::handle`
    (`terminal-input.md`).
 4. Handle it with `App::handle`.

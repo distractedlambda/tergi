@@ -16,6 +16,7 @@ pub mod tree;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -23,6 +24,7 @@ use crossterm::event::{
 
 use crate::config::Config;
 use crate::theme::{TerminalColors, Theme};
+use crate::ui::edge::{EdgeScroll, Edges};
 use crate::ui::markdown::{self, Rendered};
 use crate::ui::select::{Place, Selection};
 use crate::ui::text::line_width;
@@ -97,6 +99,8 @@ pub struct Viewer {
     /// Text for the main loop to copy to the clipboard.
     pub clipboard: Option<String>,
     wheel: Wheel,
+    /// Scrolls while a drag is held at an edge.
+    edge: EdgeScroll,
 }
 
 /// What is on screen.
@@ -208,6 +212,7 @@ impl Viewer {
             selection: None,
             clipboard: None,
             wheel: Wheel::default(),
+            edge: EdgeScroll::default(),
         }
     }
 
@@ -490,6 +495,7 @@ impl Viewer {
             Event::FocusLost => {
                 self.mouse = None;
                 self.press = None;
+                self.edge.stop();
             }
             Event::Paste(s) => {
                 if let Some(t) = self.browsing_mut() {
@@ -506,6 +512,9 @@ impl Viewer {
     fn key(&mut self, k: KeyEvent) {
         self.message = None;
         self.selection = None;
+        // The selection comes back once the mouse moves, if the button is
+        // still down.
+        self.edge.stop();
         if self.browsing {
             self.tree_key(k);
             return;
@@ -685,23 +694,10 @@ impl Viewer {
                     at: self.place_at(x, y),
                     link,
                 });
+                self.edge.start(self.edges_at(y));
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some(press) = self.press else {
-                    return;
-                };
-                // Dragging onto the top line or the bar scrolls, to select
-                // more than a screen.
-                let rows = self.rows();
-                if y == 0 {
-                    self.scroll_by(-1);
-                } else if usize::from(y) >= rows {
-                    self.scroll_by(1);
-                }
-                self.selection = Some(Selection {
-                    anchor: press.at,
-                    head: self.place_at(x, y),
-                });
+                self.drag(x, y, Instant::now());
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 let Some(press) = self.press.take() else {
@@ -721,12 +717,55 @@ impl Viewer {
                     }
                 }
             }
+            // The button is up, even if the terminal didn't say so.
+            MouseEventKind::Moved => self.edge.stop(),
             _ => match self.wheel.step(&m) {
                 Some(Step::Lines(n)) => self.scroll_by(n),
                 Some(Step::Columns(n)) => self.hscroll_by(n),
                 None => {}
             },
         }
+    }
+
+    /// Select up to the cell under the mouse, and scroll if it's at an
+    /// edge, to select more than a screen.
+    fn drag(&mut self, x: u16, y: u16, now: Instant) {
+        let Some(press) = self.press else {
+            return;
+        };
+        let (_, lines) = self.edge.step(self.edges_at(y), now);
+        if lines != 0 {
+            self.scroll_by(lines);
+        }
+        self.selection = Some(Selection {
+            anchor: press.at,
+            head: self.place_at(x, y),
+        });
+    }
+
+    /// When a drag that's held at an edge scrolls next, if there is one.
+    /// The main loop calls `drag_on` then.
+    pub fn drag_due(&self) -> Option<Instant> {
+        self.press.and(self.edge.due())
+    }
+
+    /// Go on with a drag whose mouse stays where it is.
+    pub fn drag_on(&mut self, now: Instant) {
+        match self.mouse {
+            Some((x, y)) => self.drag(x, y, now),
+            None => self.edge.stop(),
+        }
+    }
+
+    /// The edges that a row of the terminal is at, where a drag scrolls:
+    /// the top line and the bar.
+    fn edges_at(&self, y: u16) -> Edges {
+        let lines = if y == 0 {
+            -1
+        } else {
+            isize::from(usize::from(y) >= self.rows())
+        };
+        (0, lines)
     }
 
     /// The place in the document under a cell of the terminal, as near
@@ -1925,8 +1964,11 @@ mod tests {
         // Dragging onto the bar scrolls down, and onto the top line up.
         press(&mut v, KeyCode::Char('g'));
         mouse(&mut v, MouseEventKind::Down(left), 1, 4, none);
-        for _ in 0..3 {
-            mouse(&mut v, MouseEventKind::Drag(left), 1, 10, none);
+        mouse(&mut v, MouseEventKind::Drag(left), 1, 10, none);
+        assert_eq!(v.scroll, 1);
+        // It goes on by time, with the mouse held there.
+        for _ in 0..2 {
+            v.drag_on(v.drag_due().unwrap());
         }
         assert_eq!(v.scroll, 3);
         mouse(&mut v, MouseEventKind::Up(left), 1, 10, none);
@@ -1941,6 +1983,16 @@ mod tests {
         assert_eq!(v.scroll, 2);
         mouse(&mut v, MouseEventKind::Up(left), 1, 0, none);
         assert!(v.clipboard.take().is_some());
+        assert_eq!(v.drag_due(), None);
+        // A drag along the top line selects in it, without scrolling.
+        mouse(&mut v, MouseEventKind::Down(left), 1, 0, none);
+        for x in 2..10 {
+            mouse(&mut v, MouseEventKind::Drag(left), x, 0, none);
+        }
+        assert_eq!((v.scroll, v.drag_due()), (2, None));
+        assert_eq!(v.selected(0..10), [(2, 0..9)]);
+        mouse(&mut v, MouseEventKind::Up(left), 9, 0, none);
+        assert_eq!(v.clipboard.take().as_deref(), Some("Paragraph"));
         // A drag that comes back to where it started copies nothing.
         mouse(&mut v, MouseEventKind::Down(left), 1, 4, none);
         mouse(&mut v, MouseEventKind::Drag(left), 5, 4, none);

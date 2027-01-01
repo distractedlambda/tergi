@@ -53,6 +53,11 @@ impl App {
         ) {
             self.finished = None;
         }
+        // A drag goes on scrolling only while the mouse is all that the user
+        // uses, and only in this window.
+        if !matches!(ev, Event::Mouse(_) | Event::Resize(..)) {
+            self.edge.stop();
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.handle_key(k),
             Event::Mouse(m) => self.handle_mouse(m),
@@ -885,8 +890,10 @@ impl App {
                 let target = self.target_at(x, y);
                 self.right_click(target.as_ref(), x, y);
             }
-            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(x, y),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(x, y, Instant::now()),
             MouseEventKind::Up(_) => self.drag = None,
+            // The button is up, even if the terminal didn't say so.
+            MouseEventKind::Moved => self.edge.stop(),
             _ => match self.wheel.step(&m) {
                 Some(Step::Lines(n)) => self.scroll_at(x, y, n),
                 Some(Step::Columns(n)) => self.hscroll_at(x, y, n),
@@ -1016,6 +1023,7 @@ impl App {
                             self.detail.anchor = Some(i);
                         }
                         self.drag = Some(Drag::DiffSelect);
+                        self.edge.start((0, 0));
                     }
                     Some(
                         Row::File { .. } | Row::Section(_) | Row::Notice { .. } | Row::Meta(_),
@@ -1192,7 +1200,24 @@ impl App {
         }));
     }
 
-    fn drag_to(&mut self, x: u16, y: u16) {
+    /// When a drag over the lines of a diff that's held past an edge of the
+    /// pane scrolls next, if there is one. The main loop calls `drag_on`
+    /// then.
+    pub fn drag_due(&self) -> Option<Instant> {
+        self.edge
+            .due()
+            .filter(|_| matches!(self.drag, Some(Drag::DiffSelect)))
+    }
+
+    /// Go on with a drag whose mouse stays where it is.
+    pub fn drag_on(&mut self, now: Instant) {
+        if self.drag_due().is_some() {
+            let (x, y) = self.mouse;
+            self.drag_to(x, y, now);
+        }
+    }
+
+    fn drag_to(&mut self, x: u16, y: u16, now: Instant) {
         match self.drag.clone() {
             Some(Drag::Splitter(Splitter::Sidebar)) => {
                 // `clamp` panics when the upper bound is below the lower one.
@@ -1211,17 +1236,26 @@ impl App {
             Some(Drag::DiffSelect) => {
                 let a = self.areas.doc;
                 if a.height == 0 {
+                    self.edge.stop();
                     return;
                 }
                 // Dragging past the edge scrolls. A file's header at the
                 // top covers the row under it, so the edge is below it then.
                 let top =
                     |app: &Self| a.y + u16::from(app.detail.sticky_header(a.height).is_some());
-                if y < top(self) {
-                    self.detail.scroll = self.detail.scroll.saturating_sub(1).max(self.doc_top());
-                } else if y >= a.y + a.height {
-                    self.detail.scroll =
-                        (self.detail.scroll + 1).min(self.detail.rows.len().saturating_sub(1));
+                let edge = if y < top(self) {
+                    -1
+                } else {
+                    isize::from(y >= a.y + a.height)
+                };
+                let (_, lines) = self.edge.step((0, edge), now);
+                if lines != 0 {
+                    self.detail.scroll = self
+                        .detail
+                        .scroll
+                        .saturating_add_signed(lines)
+                        .min(self.detail.rows.len().saturating_sub(1))
+                        .max(self.doc_top());
                 }
                 let rel = usize::from(y.clamp(top(self), a.y + a.height - 1) - a.y);
                 let row = (self.detail.scroll + rel).min(self.detail.rows.len().saturating_sub(1));

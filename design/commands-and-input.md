@@ -424,7 +424,7 @@ it changes.
   (`rewriting-history.md` explains the two parts of the selection). A
   click without either ends the selection.
 - Dragging over diff lines selects them. Dragging past the top or bottom
-  edge scrolls.
+  edge scrolls (see "Scrolling during a drag").
 - Dragging a hunk's header or the bar under it moves that edge of the
   hunk (see "Moving the edges of hunks" in `diffs.md`).
 - Dragging a divider resizes the panes. Dragging a planner row moves it.
@@ -440,6 +440,31 @@ it changes.
   or a text box, does nothing. Then the question isn't lost by
   accident. The same goes for the reword and squash message editor in
   the detail pane (see `rewriting-history.md`).
+
+### Scrolling during a drag
+
+A drag that selects lines or text scrolls at the edges, so that it can
+select more than a screen. tergi, terdown and tess share the rules for
+that, in `EdgeScroll` (`src/ui/edge.rs`).
+
+The terminal only reports the mouse when it gets to another cell. If
+each report scrolled a line, moving along an edge would scroll wildly,
+and holding the mouse still wouldn't scroll at all. So it goes by time.
+The first step comes as the mouse gets to the edge, and then there's one
+every 40 ms for as long as it's held there. `drag_due` says when the next
+step is due, and the main loop waits for that along with everything else
+and calls `drag_on`, which does what another report of the mouse in the
+same place would do.
+
+In terdown and tess, the top line of the text is an edge too, because
+the mouse can't go above it. A drag can also start there, to select part
+of that line. So an edge that a drag starts at doesn't scroll until the
+mouse has left it once. The same goes for the blank columns and the line
+numbers beside the text in tess.
+
+Letting go stops the scrolling, and so does a key, the window losing the
+focus, or a report that the mouse moved without a button, in case the
+terminal never said that the button came up.
 
 ## The terminal
 

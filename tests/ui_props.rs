@@ -603,6 +603,11 @@ fn run_step(ui: &mut Ui, s: &Scratch, files: &Files, step: &Step) -> Result<(), 
                     KeyModifiers::NONE,
                 );
                 ui.draw();
+                // Held past an edge, it scrolls again.
+                if let Some(due) = ui.app.drag_due() {
+                    ui.app.drag_on(due);
+                    ui.draw();
+                }
             }
             mouse(
                 ui,

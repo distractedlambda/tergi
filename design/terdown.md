@@ -264,8 +264,9 @@ Shift held in most of them. But a reader is for reading, and copying
 text out of it is common, so terdown selects text itself
 (`select.rs`). A drag selects from the cell where the button went down
 to the one under the mouse, both included, and draws it in the theme's
-selection color. Dragging onto the top line or onto the bar scrolls a
-line each time the mouse moves there, to select more than a screen.
+selection color. Dragging onto the top line or onto the bar scrolls for
+as long as the mouse is held there, to select more than a screen
+("Scrolling during a drag" in `commands-and-input.md`).
 When the button comes up, terdown copies the text with OSC 52, which
 works over SSH too, if the terminal allows it, as Rex does. The
 selection stays on screen until the next key or click. It goes by the

@@ -39,6 +39,7 @@ use crate::highlight::{self, FileHighlight, Highlighter};
 use crate::state::{self, Store};
 use crate::terdiff;
 use crate::theme::{TerminalColors, Theme};
+use crate::ui::edge::EdgeScroll;
 use crate::ui::prose::Prose;
 use crate::ui::textarea::{Register, TextArea};
 use crate::ui::wheel::Wheel;
@@ -628,6 +629,9 @@ pub struct App {
     pub drag: Option<Drag>,
     last_click: Option<(Instant, u16, u16)>,
     wheel: Wheel,
+    /// Scrolls the detail pane while a drag over its lines is held past
+    /// an edge.
+    edge: EdgeScroll,
     pub size: (u16, u16),
 
     /// Something the event loop has to do outside of `handle`, such as
@@ -804,6 +808,7 @@ impl App {
             drag: None,
             last_click: None,
             wheel: Wheel::default(),
+            edge: EdgeScroll::default(),
             size: (80, 24),
             suspend: None,
             clipboard: None,

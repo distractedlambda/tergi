@@ -171,6 +171,26 @@ fn searches_and_numbers_the_lines() {
 }
 
 #[test]
+fn scrolls_while_a_drag_is_held_on_the_bar() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text: String = (100..200).map(|i| format!("line{i}\n")).collect();
+    std::fs::write(dir.path().join("lines.txt"), text).expect("write");
+    let mut t = tess(dir.path(), &["lines.txt"], None);
+    t.wait_for("the text", |out| has(out, "line100"), || {});
+    // Down on the third line, and then one move onto the bar. The mouse
+    // stays there until the end of the text shows.
+    t.type_bytes(b"\x1b[<0;2;3M\x1b[<32;8;30M");
+    t.wait_for("the last line", |out| has(out, "Bot"), || {});
+    t.type_bytes(b"\x1b[<0;8;30m");
+    let all: Vec<String> = (102..200).map(|i| format!("line{i}")).collect();
+    let copy = format!("\x1b]52;c;{}\x07", base64(all.join("\n").as_bytes()));
+    t.wait_for("the copy", |out| has(out, &copy), || {});
+    t.type_bytes(b"q");
+    let (status, _) = t.finish();
+    assert!(status.success(), "{status}");
+}
+
+#[test]
 fn reports_the_file_by_its_full_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("notes"), "Text.\n").expect("write");

@@ -5,6 +5,7 @@ use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
@@ -22,7 +23,7 @@ use crate::terminal::session::Session;
 use crate::terminal::{self, Mouse, Took};
 use crate::theme::Theme;
 use crate::tool::{self, Launch};
-use crate::ui::markdown;
+use crate::ui::{edge, markdown};
 
 /// Read Markdown in the terminal.
 #[derive(Parser)]
@@ -68,6 +69,8 @@ enum Next {
     FolderChanged,
     /// What went wrong when `rex` was asked to open a link.
     Failed(String),
+    /// A drag that's held at an edge scrolls again.
+    Drag,
 }
 
 /// The file's bytes as text. Markdown is text, but a file that isn't
@@ -186,9 +189,11 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
         let next = tokio::select! {
             took = session.next() => Next::Terminal(took?),
             Some(change) = changes.recv() => change,
+            () = edge::wait(viewer.drag_due()) => Next::Drag,
         };
         match next {
             Next::Terminal(took) => take(&mut viewer, took),
+            Next::Drag => viewer.drag_on(Instant::now()),
             // The viewer showed another file since this one changed.
             Next::File(g, _) if g != watched.generation => {}
             Next::File(_, Ok(bytes)) => viewer.set_text(text(bytes)),

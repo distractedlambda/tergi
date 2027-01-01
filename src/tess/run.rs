@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, IsTerminal as _, Read, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
@@ -16,6 +17,7 @@ use crate::resume::Reporter;
 use crate::terminal::session::Session;
 use crate::terminal::{self, Mouse, Took};
 use crate::tool::{self, Launch};
+use crate::ui::edge;
 
 /// Page through text in the terminal, scrolling long lines sideways.
 #[derive(Parser)]
@@ -75,6 +77,8 @@ enum Next {
     File(std::io::Result<Vec<u8>>),
     Config(Result<Config, String>),
     Lexed(Colors),
+    /// A drag that's held at an edge scrolls again.
+    Drag,
 }
 
 /// The text to show.
@@ -220,6 +224,7 @@ async fn run(launch: &Launch, cli: Cli) -> Result<()> {
         let next = tokio::select! {
             took = session.next() => Next::Terminal(took?),
             Some(change) = changes.recv() => change,
+            () = edge::wait(viewer.drag_due()) => Next::Drag,
         };
         apply(&mut viewer, next);
         // Take in what else has come, such as more pieces of a pipe,
@@ -279,6 +284,7 @@ fn apply(viewer: &mut Viewer, next: Next) {
         Next::Config(Ok(cfg)) => viewer.set_config(cfg),
         Next::Config(Err(e)) => viewer.message = Some((e, true)),
         Next::Lexed(colors) => viewer.set_colors(colors),
+        Next::Drag => viewer.drag_on(Instant::now()),
     }
 }
 

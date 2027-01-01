@@ -174,7 +174,9 @@ and tess selects text itself, as terdown does: a drag selects from the
 cell where the button went down to the one under the mouse, and when
 the button comes up, tess copies the text with OSC 52. Dragging onto
 the top line or the bar scrolls, and so does dragging past the left or
-right edge of the text, to select more than a screen. The lines between
+right edge of the text, to select more than a screen. It goes on for as
+long as the mouse is held there ("Scrolling during a drag" in
+`commands-and-input.md`). The lines between
 the ends are copied whole, with their tabs, even where they're
 scrolled off the screen.
 
@@ -198,7 +200,8 @@ A pipe can't come back, so tess reports `clear` in its place.
   sideways and toggle line numbers, follow the end as pieces come and
   as the file changes, type searches and go through their matches,
   lex small texts at once, large ones in the background and a pipe's
-  again only when it's needed, and select and copy with the mouse. A property test takes random steps, with
+  again only when it's needed, and select and copy with the mouse,
+  scrolling while it's held at an edge. A property test takes random steps, with
   keys, pieces of a pipe, new text, sizes, drags and the wheel, and
   checks that the view stays in the text and that drawing doesn't
   panic.
@@ -210,7 +213,8 @@ A pipe can't come back, so tess reports `clear` in its place.
 - `tests/tess.rs` runs the executable on a pseudo-terminal: it colors a
   file in its language and shows it again after it's replaced, shows a
   pipe's first line before the rest has come, searches and shows line
-  numbers, and reports the file by its full path. The test of a pipe
+  numbers, scrolls to the end while a drag is held on the bar, and
+  reports the file by its full path. The test of a pipe
   runs tess in a session of its own, so that its `/dev/tty` is the
   pseudo-terminal. Perl sets that up, since macOS has no `setsid`
   command. Into a pipe, tess copies its input as it is.

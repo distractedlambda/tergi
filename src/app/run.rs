@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -17,6 +18,7 @@ use crate::state::Store;
 use crate::terminal::session::Session;
 use crate::terminal::{self, Mouse, Took};
 use crate::tool::{self, Launch};
+use crate::ui::edge;
 
 /// Yet another terminal Git client.
 #[derive(Parser)]
@@ -86,12 +88,14 @@ async fn work(app: &mut App, session: &mut Session, resume: Option<Reporter>) ->
             status = s;
         }
 
+        let drag_due = app.drag_due();
         tokio::select! {
             ev = app.next() => match ev {
                 Some(ev) => app.handle(ev),
                 None => break,
             },
             took = session.next() => take(app, took?),
+            () = edge::wait(drag_due) => app.drag_on(Instant::now()),
         }
         // Handle everything that piled up before drawing again, so a
         // burst of mouse moves doesn't cause a burst of redraws.

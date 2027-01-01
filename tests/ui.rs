@@ -4356,7 +4356,24 @@ fn the_header_at_the_top_never_hides_the_cursor() {
     assert_eq!(ui.app.detail.scroll, ra + 29);
     assert_eq!(ui.app.detail.cursor, ra + 30);
     assert!(shown(&ui), "{}", ui.screen());
-    ui.mouse(MouseEventKind::Up(MouseButton::Left), a.x + 10, a.y);
+    // It goes on by time while the mouse is held there, and not for each
+    // cell that it crosses.
+    let due = ui.app.drag_due().expect("more scrolling");
+    ui.app.drag_on(due);
+    ui.draw();
+    assert_eq!(ui.app.detail.scroll, ra + 28);
+    assert_eq!(ui.app.detail.cursor, ra + 29);
+    assert!(shown(&ui), "{}", ui.screen());
+    // Back over the lines, and when the button comes up, it stops.
+    let y = a.y + 5;
+    ui.mouse(MouseEventKind::Drag(MouseButton::Left), a.x + 10, y);
+    assert_eq!(ui.app.drag_due(), None);
+    let below = a.y + a.height;
+    ui.mouse(MouseEventKind::Drag(MouseButton::Left), a.x + 10, below);
+    assert_eq!(ui.app.detail.scroll, ra + 29);
+    assert!(ui.app.drag_due().is_some());
+    ui.mouse(MouseEventKind::Up(MouseButton::Left), a.x + 10, below);
+    assert_eq!(ui.app.drag_due(), None);
 }
 
 /// Two files with two hunks each, changed in the newest commit, which is
