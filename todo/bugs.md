@@ -181,3 +181,17 @@ unless they're part of a letter. To see it, select a word with a
 zero-width space in it. The `text` functions in `src/terdown/select.rs`
 and `src/tess/select.rs` put the text together from `ui::text::cells`,
 which skips what isn't drawn.
+
+## Some reference checks keep an old corpus after an update
+
+`dev/reference/run.sh` keeps its work directory between runs. The
+`prepare` scripts of `fish`, `kotlin`, `lua`, `scala`, `swift` and `zig`
+only copy the corpus there when there's no copy yet, whatever version
+that copy is. After an update of the version in one of their
+`Containerfile`s, the check goes on lexing the old files without saying
+so.
+
+To see it, run one of them, change which files its `Containerfile` puts
+in the corpus, and run it again. It reports the same number of files.
+The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
+after the version.
