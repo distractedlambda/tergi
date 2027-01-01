@@ -1691,10 +1691,12 @@ fn commits_and_amends_from_the_message_box() {
     ui.git('c');
     ui.type_text("#3 Use a digit");
     ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
-    ui.settle();
-    ui.wait("the new commit", |u| u.app.history.commits.len() == 3);
+    // The history can show the new commit before the app hears that the
+    // commit is done, which is when it empties the box.
+    ui.wait("the new commit", |u| {
+        u.app.history.commits.len() == 3 && u.app.message.is_empty()
+    });
     assert_eq!(s.log()[0], "#3 Use a digit");
-    assert!(ui.app.message.is_empty());
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
 
     // Amend only the message.
@@ -1839,10 +1841,10 @@ fn vim_keys_edit_and_commit_the_message() {
     assert_eq!(ui.app.vim_mode(), Some(Mode::Normal));
 
     ui.type_text("ZZ");
-    ui.settle();
-    ui.wait("the new commit", |u| u.app.history.commits.len() == 3);
+    ui.wait("the new commit", |u| {
+        u.app.history.commits.len() == 3 && u.app.message.is_empty()
+    });
     assert_eq!(s.log()[0], "Repair the bug");
-    assert!(ui.app.message.is_empty());
     assert_eq!(ui.app.message.vim_mode(), Mode::Insert);
 
     // Esc in normal mode leaves the box, and it's in insert mode again
