@@ -3221,9 +3221,9 @@ impl App {
         }));
     }
 
-    /// Open the right-click menu for the focused pane, at `at` or near the
-    /// selected row. Unlike other menus, it stays near the row when the
-    /// keyboard opens it, because it acts on that row.
+    /// Open the right-click menu for the pane that takes the keys, at `at`
+    /// or near the selected row. Unlike other menus, it stays near the row
+    /// when the keyboard opens it, because it acts on that row.
     pub fn open_context_menu(&mut self, at: Option<(u16, u16)>) {
         let items: Vec<ActionDef> = self
             .actions(self.context())
@@ -3237,15 +3237,22 @@ impl App {
             // The message box is drawn above the rows, so its menu goes
             // under it.
             let m = self.areas.message;
-            if self.focus == Focus::Detail && self.doc_top() > self.detail.cursor && m.height > 0 {
+            let context = self.context();
+            if context == Context::Detail && self.doc_top() > self.detail.cursor && m.height > 0 {
                 return (m.x + 3, m.bottom());
             }
-            let a = match self.focus {
-                Focus::Sidebar => (
+            let a = match context {
+                Context::Planner => (
+                    self.areas.planner_rows,
+                    self.planner
+                        .as_ref()
+                        .map_or(0, |p| p.selected.saturating_sub(p.scroll.offset())),
+                ),
+                Context::Sidebar => (
                     self.areas.sidebar,
                     self.sidebar.selected.saturating_sub(self.sidebar.scroll),
                 ),
-                Focus::History => (
+                Context::History => (
                     self.areas.history,
                     // The menu goes below the second row of the entry.
                     ((self.history.current_row() + 1) * usize::from(HISTORY_ROW_HEIGHT))

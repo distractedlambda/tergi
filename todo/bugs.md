@@ -171,13 +171,6 @@ when the name is taken.
 stopped halfway isn't a failure in this sense: its messages are in
 files in the git directory, and it goes on with them.
 
-## The planner's menu opens away from the selected row
-
-`.` in the planner opens the menu of the selected row somewhere else,
-usually near the top. `open_context_menu` in `src/app/cmd.rs` places the
-menu by the pane that has the focus, which is the history or the detail
-pane under the planner, and has no case for the planner itself.
-
 ## The command palette draws over its frame in a short window
 
 In a window with fewer than about 22 rows, the palette's list goes on

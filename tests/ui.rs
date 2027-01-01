@@ -3001,6 +3001,31 @@ fn resizing_keeps_the_planner_scrolled() {
     assert!(planner_rows(&ui).contains(&39), "{}", ui.screen());
 }
 
+/// The pane that had the focus is under the planner, and doesn't matter.
+#[test]
+fn the_menu_of_the_planner_opens_below_the_selected_row() {
+    let s = Scratch::new();
+    let mut ui = open_long_planner(&s, 40);
+    for focus in [Focus::History, Focus::Detail, Focus::Sidebar] {
+        ui.app.focus = focus;
+        ui.key(KeyCode::Char('g'));
+        for (down, scroll) in [(0, 0), (12, 0), (3, 10), (20, 0)] {
+            for _ in 0..down {
+                ui.key(KeyCode::Char('j'));
+            }
+            wheel(&mut ui, scroll);
+            let selected = ui.app.planner.as_ref().expect("the planner").selected;
+            let row = ui.find_hit(|t| *t == Target::PlannerRow(selected));
+            ui.key(KeyCode::Char('.'));
+            let menu = top_menu(&ui).area;
+            // Near the bottom, the menu is as far down as it fits.
+            let below = (row.y + 1).min(36 - menu.height - 1);
+            assert_eq!((menu.x, menu.y), (row.x + 4, below), "{}", ui.screen());
+            ui.key(KeyCode::Esc);
+        }
+    }
+}
+
 /// The items of the open menu, or the rows of the open dialog, that are
 /// on the screen.
 fn overlay_rows(ui: &Ui) -> Vec<usize> {
