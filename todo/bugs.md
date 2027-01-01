@@ -108,3 +108,20 @@ To see it, run one of them, change which files its `Containerfile` puts
 in the corpus, and run it again. It reports the same number of files.
 The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
 after the version.
+
+## With `log.showSignature`, signature checks end up in messages and names
+
+With `log.showSignature=true`, `git log` prints the result of checking a
+commit's signature before the commit, on standard output. tergi reads a
+commit's message with `git log -1`, so the message starts with text such
+as "Good signature from ...", or "No signature" for SSH signatures
+without an allowed signers file. Rewording, squashing or amending the
+commit puts that text in the new message. Editing or splitting the
+commit also puts it in the author's name.
+
+To see it, set `log.showSignature` to `true` and reword a signed commit,
+or edit its contents with `.E` and commit it again.
+
+`commit_message` in `src/git/ops.rs` and `Author::of` in
+`src/git/rebase.rs` run `git log` without `--no-show-signature`, which
+the history walk in `src/git/log.rs` passes.
