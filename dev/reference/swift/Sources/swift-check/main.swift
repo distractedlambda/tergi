@@ -27,6 +27,12 @@
 // where names start and end. `generate` writes <cases> of them to
 // <directory>, picked with <seed>.
 //
+// A byte order mark at the start of a file is left out before
+// swift-syntax reads it. The compiler's own lexer and tergi take the text
+// after the mark for the start of the file, but swift-syntax doesn't: a
+// `#!` there isn't a shebang line to it, and a `/` can't start a regex
+// literal.
+//
 // `tokens` prints the lexer's tokens for a file, and then the parser's,
 // to help find out why tergi disagrees with them.
 
@@ -381,7 +387,9 @@ var all = ""
 for (n, line) in list.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
   if line.isEmpty { continue }
   let path = line.split(separator: "\t", maxSplits: 1).last.map(String.init) ?? String(line)
-  let src = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
+  let file = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
+  let mark = file.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+  let src = [UInt8](file[mark...])
   guard let toks = try? String(contentsOfFile: "\(work)/tokens/\(n).tok", encoding: .utf8) else {
     // tergi only lexes UTF-8, so it writes no tokens for other files.
     if String(validating: src, as: UTF8.self) != nil {
@@ -412,12 +420,14 @@ for (n, line) in list.split(separator: "\n", omittingEmptySubsequences: false).e
   var gotIdents: [Range] = []
   for tl in toks.split(separator: "\n") {
     let f = tl.split(separator: " ")
-    guard f.count == 3, let s = Int(f[0]), let e = Int(f[1]), let k = Kind(rawValue: String(f[2])),
-      s <= e, e <= src.count
+    guard f.count == 3, let from = Int(f[0]), let to = Int(f[1]),
+      let k = Kind(rawValue: String(f[2])), mark <= from, from <= to, to <= file.count
     else {
       print("\(work)/tokens/\(n).tok: bad line \(tl)")
       exit(1)
     }
+    let s = from - mark
+    let e = to - mark
     for i in s..<e { got[i] = .kind(k) }
     if k == .Identifier { gotIdents.append(Range(start: s, end: e)) }
   }
