@@ -367,3 +367,16 @@ pressing Enter, add the word at the end of the file.
 `Viewer::set_text` in `src/terdown/mod.rs` forgets the current match and
 finds the matches again, but doesn't go to one. tess had the same bug,
 and now handles it with `find_typed`.
+
+## A byte order mark hides the first heading in terdown
+
+In a document that starts with a UTF-8 byte order mark, as some Windows
+editors write, a heading on the first line is drawn as a paragraph that
+starts with `#`, without a heading's color, and the keys that go to
+headings skip it. Front matter isn't recognized either, and comes out as
+a paragraph or a heading.
+
+To see it, run `printf '\357\273\277# Title\n' | terdown`.
+
+`text` in `src/terdown/run.rs` leaves the mark in the text, and
+pulldown-cmark doesn't skip it.
