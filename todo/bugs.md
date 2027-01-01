@@ -293,3 +293,22 @@ cherry-pick a commit that conflicts.
 `state_in` in `src/git/rebase.rs` looks for the two refs as files in the
 git directory. It reads files only, because the app calls it while it
 handles an event.
+
+## The message box keeps the focus in a window too short to show it
+
+In a window of 12 rows or fewer (13 with the banner of an operation in
+progress), the staging view has no room for the message box and leaves
+it out. It can still have or get the focus. What the user types then
+goes into the message without showing anywhere, and there's no text
+cursor either.
+
+To see it, press `.c` in a tall window, make the window 12 rows high and
+type.
+
+`layout` in `src/ui/draw.rs` only makes room for the box when the detail
+pane is more than 8 rows high inside its border, and nothing moves the
+focus when it isn't. The sidebar had the same problem, but moving the
+focus to the detail pane here would make the rest of a message being
+typed run commands. Something similar happens in windows of 22 columns
+or fewer, where the history takes all of the width and the detail pane
+can have the focus without showing.
