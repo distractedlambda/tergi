@@ -218,6 +218,11 @@ fn layout(app: &mut App, area: Rect) {
     app.areas.sidebar = inner(app.areas.sidebar_frame);
     app.areas.history = inner(app.areas.history_frame);
     app.areas.planner = inner(app.areas.planner_frame);
+    // Two lines of text and a blank one go above the rows, and a blank
+    // line and one of text below them.
+    let p = app.areas.planner;
+    let rows = p.height.saturating_sub(5);
+    app.areas.planner_rows = Rect::new(p.x, p.y + 3, p.width, rows);
     app.areas.detail = inner(app.areas.detail_frame);
     if app.hidden_by_zoom(Focus::Sidebar) {
         app.areas.sidebar_frame = Rect::default();
@@ -285,7 +290,7 @@ fn layout(app: &mut App, area: Rect) {
     clamp(&mut app.detail.scroll, doc_len, doc_h);
     app.detail.scroll = app.detail.scroll.max(app.doc_top());
     if let Some(p) = &mut app.planner {
-        let h = app.areas.planner.height.saturating_sub(4);
+        let h = app.areas.planner_rows.height;
         let sel = p.selected;
         if sel < p.scroll {
             p.scroll = sel;
@@ -2054,16 +2059,15 @@ fn draw_planner(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         a.width.saturating_sub(2),
         Style::default().fg(t.dim),
     );
-    let list_y = a.y + 3;
-    let h = a.height.saturating_sub(5);
+    let list = app.areas.planner_rows;
     for (i, r) in p
         .rows
         .iter()
         .enumerate()
         .skip(p.scroll)
-        .take(usize::from(h))
+        .take(usize::from(list.height))
     {
-        let y = list_y + (i - p.scroll) as u16;
+        let y = list.y + (i - p.scroll) as u16;
         let rr = Rect::new(a.x, y, a.width, 1);
         let dragging = matches!(app.drag, Some(Drag::Planner(d)) if d == i);
         let bg = if dragging {

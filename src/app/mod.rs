@@ -513,6 +513,8 @@ pub struct Areas {
     pub message: Rect,
     pub input: Rect,
     pub planner: Rect,
+    /// The part of the planner that its list of commits scrolls in.
+    pub planner_rows: Rect,
     pub body: Rect,
 }
 

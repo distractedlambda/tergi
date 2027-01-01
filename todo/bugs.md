@@ -171,18 +171,6 @@ when the name is taken.
 stopped halfway isn't a failure in this sense: its messages are in
 files in the git directory, and it goes on with them.
 
-## The selected row of the planner can be just below the last one shown
-
-In a plan with more rows than fit, moving down with `j` puts the
-selected row one below the last row on the screen. It only shows after
-moving back up.
-
-To see it, open the planner with `i` on a commit that is 60 commits back
-and hold `j`.
-
-`layout` in `src/ui/draw.rs` scrolls as if the planner showed
-`height - 4` rows, but `draw_planner` only draws `height - 5`.
-
 ## The wheel can't scroll the planner or a long menu past the selection
 
 The mouse wheel does nothing in the planner while the selected row is at

@@ -2876,6 +2876,47 @@ fn a_reword_without_its_dialog_goes_back_to_pick() {
     assert!(matches!(ui.app.overlays.as_slice(), [Overlay::Log { .. }]));
 }
 
+/// Open the planner on `n` commits.
+fn open_long_planner(s: &Scratch, n: usize) -> Ui {
+    many_commits(s, n);
+    let mut ui = Ui::open(s);
+    ui.wait_loaded(n);
+    ui.app.select_history(n);
+    ui.dot('i');
+    ui.wait("the planner", |u| u.app.planner.is_some());
+    ui
+}
+
+/// The rows of the planner that are on the screen.
+fn planner_rows(ui: &Ui) -> Vec<usize> {
+    ui.app
+        .hits
+        .iter()
+        .filter_map(|(_, t)| match t {
+            Target::PlannerRow(i) => Some(*i),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_selected_row_of_the_planner_stays_on_the_screen() {
+    let s = Scratch::new();
+    let mut ui = open_long_planner(&s, 40);
+    let moves = [('j', 39), ('k', 39), ('J', 20), ('G', 1), ('K', 20)];
+    for (c, times) in moves {
+        for _ in 0..times {
+            ui.key(KeyCode::Char(c));
+            let selected = ui.app.planner.as_ref().expect("the planner").selected;
+            assert!(
+                planner_rows(&ui).contains(&selected),
+                "row {selected} is off screen after {c}\n{}",
+                ui.screen()
+            );
+        }
+    }
+}
+
 /// Start an operation that runs until the returned sender is used.
 fn start_slow_op(ui: &mut Ui) -> tokio::sync::oneshot::Sender<()> {
     let (done, wait) = tokio::sync::oneshot::channel::<()>();
