@@ -372,13 +372,15 @@ fn the_banner_shows_a_pick_in_a_reftable_repository() {
     ui.run_cmd(Cmd::CherryPick(two));
     ui.settle();
     ui.key(KeyCode::Enter);
-    let screen = ui.screen();
-    assert!(screen.contains("Cherry-pick in progress"), "{screen}");
+    // Only git can tell that the pick stopped, so the banner comes and
+    // goes when the refs have loaded, a little after the operation.
+    ui.wait("the banner", |u| {
+        u.screen().contains("Cherry-pick in progress")
+    });
     ui.run_cmd(Cmd::AbortOp);
     ui.key(KeyCode::Enter);
     ui.settle();
-    let screen = ui.screen();
-    assert!(!screen.contains("in progress"), "{screen}");
+    ui.wait("the banner to go", |u| !u.screen().contains("in progress"));
     assert_eq!(s.log(), ["main", "base"]);
 }
 
