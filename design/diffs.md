@@ -1130,6 +1130,12 @@ also leave out quotes. In C, which has no raw strings, the `R` is a
 name and the quote starts an ordinary string. Without quotes in the
 delimiter, that string can't end inside the token that Logos matched.
 
+The `[[` and `]]` around an attribute such as `[[nodiscard]]` get the
+attribute color, and what's between them is colored like any other code.
+Only an attribute can start with two `[` in a row, but `a[b[0]]` also
+ends with two `]`. So the lexer remembers for each open `[` whether it
+starts an attribute, and gives its `]` the same color.
+
 ### TOML
 
 `toml.rs` follows TOML 1.1, which adds the `\e` and `\xHH` escapes and

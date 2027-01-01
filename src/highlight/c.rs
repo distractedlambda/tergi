@@ -65,6 +65,9 @@ enum Token {
     #[token("%:")]
     Hash,
 
+    // The start of an attribute, such as `[[nodiscard]]`. Nothing else can
+    // have two `[` in a row. The `]]` isn't a token, because the brackets
+    // in `a[b[0]]` end that way too. `State::brackets` tells them apart.
     #[token("[[")]
     Attribute,
 
@@ -283,6 +286,9 @@ struct State<'a> {
     /// The `#` of the directive we're in.
     hash: Range<usize>,
     skip: Option<Skip>,
+    /// Whether each `[` that's still open is one of the two that start an
+    /// attribute, so that its `]` gets the same color.
+    brackets: Vec<bool>,
 }
 
 impl State<'_> {
@@ -363,8 +369,18 @@ impl State<'_> {
             }
             Ok(Token::RawStr) => Kind::String,
             Ok(Token::Number) => Kind::Number,
-            Ok(Token::Attribute) => Kind::Attribute,
+            Ok(Token::Attribute) => {
+                self.brackets.extend([true, true]);
+                Kind::Attribute
+            }
             Ok(Token::Hash | Token::Operator) => Kind::Operator,
+            Ok(Token::Punctuation) if slice == "[" => {
+                self.brackets.push(false);
+                Kind::Punctuation
+            }
+            Ok(Token::Punctuation) if slice == "]" && self.brackets.pop() == Some(true) => {
+                Kind::Attribute
+            }
             Ok(Token::Punctuation) => Kind::Punctuation,
             Ok(Token::Ident) => word(self.lang, slice).unwrap_or(Kind::Identifier),
             Ok(Token::Newline | Token::Comment) | Err(()) => return,
@@ -475,6 +491,7 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
         directive: Directive::None,
         hash: 0..0,
         skip: None,
+        brackets: Vec::new(),
     };
     while let Some(token) = lex.next() {
         let span = lex.span();
@@ -755,7 +772,7 @@ mod tests {
             tokens("[[nodiscard]] a[b[0]] std::vector<::x> f(...)"),
             [
                 ("[[", Kind::Attribute),
-                ("]]", Kind::Punctuation),
+                ("]]", Kind::Attribute),
                 ("[", Kind::Punctuation),
                 ("[", Kind::Punctuation),
                 ("0", Kind::Number),
@@ -766,6 +783,56 @@ mod tests {
                 (">", Kind::Operator),
                 ("(...)", Kind::Punctuation),
             ]
+        );
+    }
+
+    /// The `]]` that ends an attribute has the color of its `[[`, and other
+    /// brackets don't.
+    #[test]
+    fn ends_of_attributes() {
+        for lang in [Language::C, Language::Cpp] {
+            assert_eq!(
+                tokens_in(lang, "[[a(b[0], \"]]\")]] c[d[1]]"),
+                [
+                    ("[[", Kind::Attribute),
+                    ("(", Kind::Punctuation),
+                    ("[", Kind::Punctuation),
+                    ("0", Kind::Number),
+                    ("],", Kind::Punctuation),
+                    ("\"]]\"", Kind::String),
+                    (")", Kind::Punctuation),
+                    ("]]", Kind::Attribute),
+                    ("[", Kind::Punctuation),
+                    ("[", Kind::Punctuation),
+                    ("1", Kind::Number),
+                    ("]]", Kind::Punctuation),
+                ]
+            );
+        }
+        // An attribute can end right after another bracket, over several
+        // lines, or with its two `]` apart.
+        assert_eq!(
+            tokens("[[x[y]]] [[\nz\n] /**/ ]"),
+            [
+                ("[[", Kind::Attribute),
+                ("[", Kind::Punctuation),
+                ("]", Kind::Punctuation),
+                ("]]", Kind::Attribute),
+                ("[[", Kind::Attribute),
+                ("]", Kind::Attribute),
+                ("/**/", Kind::Comment),
+                ("]", Kind::Attribute),
+            ]
+        );
+        // Brackets that don't pair up, as in code that's being written, and
+        // ones in code that `#if 0` leaves out.
+        assert_eq!(
+            kinds_of(
+                Language::Cpp,
+                "] [[a int b[2]; [ [[c]]\n[[d\n#if 0\n]] [\n#endif\n]]",
+                Kind::Attribute
+            ),
+            ["[[", "[[", "]]", "[[", "]]"]
         );
     }
 
