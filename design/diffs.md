@@ -884,15 +884,17 @@ every name that isn't a keyword or part of an attribute's path is an
 identifier, and gets a color from its name.
 
 An attribute is colored from `#[` up to the end of its path, such as
-`#[rustfmt::skip`. Finding where the attribute itself ends would take a
-parser. The path follows the reference's simple paths, so it can start
-with `::`, and `crate`, `self`, `super` and `$crate` are segments of it.
-A macro's `$name` there is colored as a segment too. In
-`#[unsafe(no_mangle)]`, `unsafe` keeps the keyword color and the path
-inside it is the attribute's. rustc allows whitespace and comments
-between `#`, `!` and `[`, so the lexer looks past them from each `#`.
-A doc comment there ends the attribute, because rustc reads it as an
-attribute of its own.
+`#[rustfmt::skip`, and so is the `]` that ends it. What's between them,
+such as `(Debug)` in `#[derive(Debug)]`, is colored like any other code.
+Brackets always pair up in Rust, so the lexer finds that `]` by
+remembering for each open `[` whether it starts an attribute. The path
+follows the reference's simple paths, so it can start with `::`, and
+`crate`, `self`, `super` and `$crate` are segments of it. A macro's
+`$name` there is colored as a segment too. In `#[unsafe(no_mangle)]`,
+`unsafe` keeps the keyword color and the path inside it is the
+attribute's. rustc allows whitespace and comments between `#`, `!` and
+`[`, so the lexer looks past them from each `#`. A doc comment there
+ends the attribute, because rustc reads it as an attribute of its own.
 
 The Rust lexer follows rustc's own lexer, `rustc_lexer`, even where
 rustc only reads something so that it can report an error. So `'ab'`
