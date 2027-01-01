@@ -273,3 +273,23 @@ focus to the detail pane here would make the rest of a message being
 typed run commands. Something similar happens in windows of 22 columns
 or fewer, where the history takes all of the width and the detail pane
 can have the focus without showing.
+
+## A byte order mark changes the colors of some files' first lines
+
+In a file that starts with a UTF-8 byte order mark, as some Windows
+editors write, a few lexers don't know the first line for what it is:
+
+- In C and C++, a `#include` or another directive gets the colors of
+  operators and identifiers.
+- In Kotlin, `import` or `package` is colored as an identifier.
+- In TOML, the mark itself counts as an identifier, or as part of the
+  first key.
+- In JavaScript, TypeScript, Kotlin, Rust, Scala and Swift, a `#!` line
+  isn't a comment.
+
+To see it, run `printf '\357\273\277#include <a>\n' > a.c` and open the
+file in tess.
+
+`lex` of these languages in `src/highlight/` starts at the mark. Those of
+others, such as Lua and Markdown, start after it. For shells and fish,
+nothing is wrong, since they read the mark as part of the first word too.
