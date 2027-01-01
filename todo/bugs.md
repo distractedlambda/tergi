@@ -125,3 +125,25 @@ or edit its contents with `.E` and commit it again.
 `commit_message` in `src/git/ops.rs` and `Author::of` in
 `src/git/rebase.rs` run `git log` without `--no-show-signature`, which
 the history walk in `src/git/log.rs` passes.
+
+## `# Conflicts:` lines stay in the message after a rebase tergi didn't start
+
+When a pick of a rebase conflicts, git prepares a message that ends with
+the conflicting files in comment lines. Continuing in tergi a rebase
+that was started in a terminal, or by tergi's own "Pull with rebase",
+commits those lines as part of the message:
+
+```
+Change a
+
+# Conflicts:
+#	a.txt
+```
+
+To see it, run `git rebase` in a terminal so that it stops at a
+conflict, resolve and stage the file, and continue in tergi.
+
+`continue_rebase` in `src/git/rebase.rs` passes the settings in
+`REBASE`, which make `\x01` the comment character. That's right for a
+rebase that was started with the same settings, but here git wrote the
+comments with `#`.
