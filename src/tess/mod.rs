@@ -227,8 +227,10 @@ impl Viewer {
         self.text = Text::whole(bytes, self.cfg.tab_width);
         self.generation += 1;
         self.colors = None;
-        // The matches move, and the next search goes on from the view.
-        if let Some(s) = &mut self.search {
+        // The matches move, and the next search goes on from the view. So
+        // does the one that cancelling the prompt brings back.
+        let before = self.prompt.as_mut().and_then(|p| p.before.as_mut());
+        for s in self.search.iter_mut().chain(before) {
             s.current = None;
         }
         self.selection = None;
@@ -1033,6 +1035,24 @@ mod tests {
         assert!(v.search.is_none() && !v.quit);
         press(&mut v, KeyCode::Esc);
         assert!(v.quit);
+    }
+
+    #[test]
+    fn a_cancelled_search_forgets_a_match_that_moved() {
+        let mut v = viewer("-\n-\n-\nneedle\n-\nneedle\n");
+        v.layout(80, 10);
+        keys(&mut v, "/needle");
+        press(&mut v, KeyCode::Enter);
+        let line = |v: &Viewer| v.search.as_ref()?.current.as_ref().map(|h| h.line);
+        assert_eq!(line(&v), Some(3));
+        keys(&mut v, "/x");
+        v.set_text(b"-\nneedle\n-\n-\n-\nneedle\n");
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(v.search.as_ref().unwrap().query, "needle");
+        assert_eq!(line(&v), None);
+        // It goes on from the view, not from where the match was.
+        keys(&mut v, "n");
+        assert_eq!(line(&v), Some(1));
     }
 
     #[test]

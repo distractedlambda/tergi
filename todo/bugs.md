@@ -80,15 +80,6 @@ looks like a race. One guess is a working directory load that started
 before the unstage finished, which dropped the fold that `MoveFolds`
 moved (see "Folding" in `design/diffs.md`). The cause is unknown.
 
-## A cancelled search in tess goes on from a match that moved
-
-When a file changes while tess's search prompt is open, and other than
-by growing, Esc brings back the search from before with the match it was
-at in the old text. The next `n` goes on from there if that line is on
-screen, though the match may be somewhere else now. `Viewer::set_text` in
-`src/tess/mod.rs` forgets the current match of the search being typed, but
-not the one of `Prompt::before`. terdown's forgets both.
-
 ## "No matches" in tess stays after a pipe brings one
 
 Type a search in tess that finds nothing yet, while a pipe is still
