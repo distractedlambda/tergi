@@ -57,6 +57,14 @@ Then the history stays as it is and only the labels change. Checking
 out another branch often changes no tips either, but it moves HEAD, and
 the graph is laid out around HEAD.
 
+It also starts one when the last walk failed, so every refresh of the
+refs tries again, whether the user asked for it or not. That can't turn
+into a loop, because each refresh leads to one more walk at most, and a
+failed `git log` writes nothing that the watcher reports. A refresh
+doesn't start a running walk over. But if that walk then fails, it may
+have read git's files before the refresh, so one more walk follows it
+(`History::try_again`).
+
 ## Hidden branches
 
 The user can hide local and remote branches from the history.
@@ -192,6 +200,14 @@ at that point, and `held` keeps the batches that came before it.
 Without the first, the history would flash empty on every refresh.
 Without the second, a list scrolled past the first batch would jump up
 to the end of that batch and stay there.
+
+When a walk fails, the list stays as it is, with the error below its
+last commit. With a commit-graph file, git may have printed many commits
+before it got to the one it can't read. A walk that tries again with the
+same tips (`History::retrying`) only replaces the list once it has more
+commits than the list does, or is done. Otherwise the error, and the
+commits after the first batch, would go away and come back with every
+refresh.
 
 ## The graph
 
@@ -365,6 +381,10 @@ how many whole entries fit in the pane, which is how far paging moves.
 - `tests/ui.rs` has `selection_follows_its_commit_through_a_reload`,
   `a_reload_keeps_the_history_scrolled`,
   `first_load_starts_at_the_top` and `stashes_show_in_the_history`.
+  `a_refresh_tries_a_failed_walk_again`,
+  `a_refresh_during_a_walk_that_fails_tries_again` and
+  `trying_a_failed_walk_again_leaves_the_list_alone` move the object of
+  a commit away, and put it back later.
   `commits_ahead_of_head_are_beside_its_line` checks the graph on
   screen, before and after a checkout that changes no tips.
   `fast_forwards_only_to_commits_ahead` checks which commits offer a

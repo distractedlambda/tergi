@@ -310,8 +310,16 @@ pub struct History {
     /// What the new walk has sent so far, while that isn't enough to
     /// replace the list.
     held: Option<log::Batch>,
-    /// Why the last walk failed, if it did.
+    /// Why the last walk failed, if it did. While another walk runs, this
+    /// stays until that one replaces the list.
     pub error: Option<String>,
+    /// Whether the running walk tries a failed one again, with the same
+    /// tips.
+    retrying: bool,
+    /// Whether a refresh came while the running walk was already under way.
+    /// If that walk fails, it may have read git's files before the refresh,
+    /// so another one tries again right away.
+    try_again: bool,
     /// The last answer of `is_descendant`, because the actions ask it
     /// for every frame. It is cleared whenever the list changes.
     descendant_memo: std::cell::Cell<Option<(ObjectId, ObjectId, bool)>>,
@@ -1295,6 +1303,7 @@ impl App {
         self.history.loading = true;
         self.history.replace_on_next = true;
         self.history.held = None;
+        self.history.try_again = false;
         let head = self.refs.head;
         self.history.head = head;
         self.history.tips = tips.clone();
@@ -1333,6 +1342,9 @@ impl App {
                 if self.history.generation.is_current(generation) {
                     self.history.loading = false;
                     self.history.error = Some(e);
+                    if self.history.try_again {
+                        self.update_tips();
+                    }
                 }
             }
             AppEvent::Refs(r) => {
@@ -1501,6 +1513,12 @@ impl App {
     /// the hidden branches and stashes. Walk the history again if the tips
     /// or HEAD changed. A checkout can move HEAD between two commits that
     /// are tips anyway, but the graph has to be laid out again.
+    ///
+    /// This also tries a walk that failed again, since what was wrong may
+    /// be gone. That can't go on by itself, because a failed walk changes
+    /// nothing that the watcher reports. A walk that is still running goes
+    /// on, so that frequent refreshes can't keep it from finishing, and
+    /// if it fails, one more follows it.
     fn update_tips(&mut self) {
         let tips = self.refs.tips(&self.hidden);
         let stashes = self.refs.stash_tips(&self.hidden);
@@ -1520,8 +1538,12 @@ impl App {
         let changed_tips =
             differ(&tips, &self.history.tips) || differ(&stashes, &self.history.stashes);
         let changed_head = self.refs.head != self.history.head;
-        if changed_tips || changed_head || self.history.generation.current() == 0 {
+        let changed = changed_tips || changed_head || self.history.generation.current() == 0;
+        if !changed && self.history.loading {
+            self.history.try_again = true;
+        } else if changed || self.history.error.is_some() {
             self.start_history_walk(tips, stashes);
+            self.history.retrying = !changed;
         }
     }
 
@@ -1539,9 +1561,15 @@ impl App {
             }
             // A list that ends above the bottom of the pane would make it
             // scroll up, and it would stay there when the rest arrives.
-            let bottom = (h.scroll + usize::from(self.areas.history.height))
+            let mut bottom = (h.scroll + usize::from(self.areas.history.height))
                 .div_ceil(usize::from(HISTORY_ROW_HEIGHT))
                 .min(h.row_count());
+            // A walk that failed partway probably fails at the same commit
+            // again. Until it gets further than that, the list and the
+            // error stay, so that they don't flicker with every refresh.
+            if h.retrying {
+                bottom = h.row_count() + 1;
+            }
             if !batch.done && batch.commits.len() + 1 < bottom {
                 h.held = Some(batch);
                 return;

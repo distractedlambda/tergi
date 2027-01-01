@@ -204,19 +204,6 @@ usually near the top. `open_context_menu` in `src/app/cmd.rs` places the
 menu by the pane that has the focus, which is the history or the detail
 pane under the planner, and has no case for the planner itself.
 
-## A failed walk of the history isn't tried again
-
-When `git log` fails, the history shows the error and stays as it is.
-Refreshing doesn't run it again, even once the cause is gone. Only a
-change to a ref, or to which branches are hidden, does.
-
-To see it, move the object of an old commit out of `.git/objects`, start
-tergi, put the object back and refresh.
-
-`update_tips` in `src/app/mod.rs` only starts a walk when the tips or
-HEAD differ from those of the last walk, whether or not it
-succeeded.
-
 ## The command palette draws over its frame in a short window
 
 In a window with fewer than about 22 rows, the palette's list goes on

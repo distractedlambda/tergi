@@ -3864,6 +3864,145 @@ fn a_reload_keeps_the_history_scrolled() {
     }
 }
 
+/// Move the object of `commit` away, so that git can't read it. Returns
+/// where it was and where it is now.
+fn hide_object(s: &Scratch, commit: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let id = s.sh(&["rev-parse", commit]);
+    let (dir, rest) = id.trim().split_at(2);
+    let from = s.file(&format!(".git/objects/{dir}/{rest}"));
+    let to = s.file(".git/hidden-object");
+    std::fs::rename(&from, &to).expect("move the object away");
+    (from, to)
+}
+
+#[test]
+fn a_refresh_tries_a_failed_walk_again() {
+    let s = four_commits();
+    let (from, to) = hide_object(&s, "HEAD~2");
+    let mut ui = Ui::open(&s);
+    ui.wait("the walk to fail", |u| u.app.history.error.is_some());
+    assert!(ui.screen().contains("Couldn't read the history"));
+    // With the cause still there, it fails again, but not by itself.
+    let walks = ui.app.history.generation.current();
+    ui.git('r');
+    ui.wait("the walk to fail again", |u| {
+        u.app.history.generation.current() > walks && !u.app.history.loading
+    });
+    assert!(ui.app.history.error.is_some());
+    let walks = ui.app.history.generation.current();
+    let quiet = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < quiet {
+        if let Some(ev) = ui.next_event(Duration::from_millis(10)) {
+            ui.handle(ev);
+        }
+    }
+    assert_eq!(ui.app.history.generation.current(), walks);
+
+    std::fs::rename(to, from).expect("put the object back");
+    ui.git('r');
+    ui.wait_loaded(4);
+    assert_eq!(ui.app.history.error, None);
+    assert!(!ui.screen().contains("Couldn't read the history"));
+}
+
+#[test]
+fn a_refresh_during_a_walk_that_fails_tries_again() {
+    let s = four_commits();
+    let (from, to) = hide_object(&s, "HEAD~2");
+    let mut ui = Ui::open(&s);
+    // The next event, without handling it.
+    let next = |ui: &mut Ui| {
+        let ev = ui.next_event(Duration::from_secs(15));
+        ev.expect("an event")
+    };
+    let failure = loop {
+        match next(&mut ui) {
+            ev @ AppEvent::HistoryError(..) => break ev,
+            ev => ui.handle(ev),
+        }
+    };
+    // As far as the app knows, the walk still runs while the refresh
+    // comes in.
+    std::fs::rename(to, from).expect("put the object back");
+    ui.git('r');
+    loop {
+        let ev = next(&mut ui);
+        let refs = matches!(ev, AppEvent::Refs(_));
+        ui.handle(ev);
+        if refs {
+            break;
+        }
+    }
+    assert!(ui.app.history.loading);
+    ui.handle(failure);
+    ui.wait_loaded(4);
+    assert_eq!(ui.app.history.error, None);
+}
+
+/// With a commit-graph file, git prints commits before it gets to the one
+/// it can't read. Trying again must not make them, or the error, go away
+/// for a moment.
+#[test]
+fn trying_a_failed_walk_again_leaves_the_list_alone() {
+    let s = Scratch::new();
+    many_commits(&s, 300);
+    s.sh(&["commit-graph", "write", "--reachable"]);
+    // `git fast-import` writes a pack, and only loose objects can be moved
+    // away one by one.
+    let pack = s.sh(&["rev-parse", "--git-path", "objects/pack"]);
+    unpack(&s, pack.trim());
+    let (from, to) = hide_object(&s, "HEAD~250");
+    let mut ui = Ui::open(&s);
+    ui.wait("the walk to fail", |u| u.app.history.error.is_some());
+    assert_eq!(ui.app.history.commits.len(), 200);
+    ui.app.select_history(150);
+    ui.draw();
+    let (selected, scroll) = (ui.app.history.selected, ui.app.history.scroll);
+
+    let walks = ui.app.history.generation.current();
+    ui.git('r');
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui.app.history.loading || ui.app.history.generation.current() == walks {
+        assert!(Instant::now() < deadline, "timed out waiting for the walk");
+        if let Some(ev) = ui.next_event(Duration::from_millis(10)) {
+            ui.handle(ev);
+        }
+        let h = &ui.app.history;
+        assert_eq!(h.commits.len(), 200);
+        assert!(h.error.is_some());
+        assert_eq!((h.selected_row(), h.scroll), (Some(150), scroll));
+    }
+
+    std::fs::rename(to, from).expect("put the object back");
+    ui.git('r');
+    ui.wait_loaded(300);
+    assert_eq!(ui.app.history.error, None);
+    assert_eq!(ui.app.history.selected, selected);
+    assert_eq!(ui.app.history.scroll, scroll);
+}
+
+/// Turn the packs in the folder `dir` of `s` into loose objects.
+fn unpack(s: &Scratch, dir: &str) {
+    let packs = std::fs::read_dir(s.file(dir)).expect("the packs");
+    let away = s.file(".git/packs");
+    std::fs::rename(s.file(dir), &away).expect("move the packs away");
+    std::fs::create_dir(s.file(dir)).expect("mkdir");
+    for e in packs.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().ends_with(".pack") {
+            continue;
+        }
+        let pack = std::fs::File::open(away.join(name)).expect("open the pack");
+        let status = std::process::Command::new("git")
+            .args(["unpack-objects", "-q"])
+            .current_dir(s.path())
+            .stdin(pack)
+            .status()
+            .expect("run git unpack-objects");
+        assert!(status.success());
+    }
+}
+
 #[test]
 fn sidebar_selection_follows_its_branch_through_a_reload() {
     let s = repo_with_change();
