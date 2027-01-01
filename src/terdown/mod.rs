@@ -297,6 +297,8 @@ impl Viewer {
         if let Some(w) = self.wrapped {
             self.render(w);
             self.clamp();
+            // The search being typed may have its first match now, or none.
+            self.find_typed();
         }
     }
 
@@ -875,23 +877,27 @@ impl Viewer {
         if self.search.as_ref().map(|s| s.query.as_str()) == Some(query.as_str()) {
             return;
         }
-        let (scroll, back) = (p.scroll, p.back);
-        self.scroll = scroll;
+        self.scroll = p.scroll;
         self.hscroll = p.hscroll;
-        self.search = None;
-        let mut wrapped = false;
-        if !query.is_empty() {
-            let mut s = Search::new(query, back);
+        self.search = (!query.is_empty()).then(|| {
+            let mut s = Search::new(query, p.back);
             s.find(&self.doc);
-            let next = s.next(back, scroll..scroll + self.rows());
-            self.search = Some(s);
-            if let Some((i, w)) = next {
-                wrapped = w;
-                self.go(i);
-            }
-        }
-        if let Some(p) = &mut self.prompt {
-            p.wrapped = wrapped;
+            s
+        });
+        self.find_typed();
+    }
+
+    /// Go to the first match of the search being typed from the screen
+    /// on, if there is one, and note whether it's past an end.
+    fn find_typed(&mut self) {
+        let rows = self.scroll..self.scroll + self.rows();
+        let Some(p) = &mut self.prompt else {
+            return;
+        };
+        let next = self.search.as_ref().and_then(|s| s.next(p.back, rows));
+        p.wrapped = next.is_some_and(|(_, wrapped)| wrapped);
+        if let Some((i, _)) = next {
+            self.go(i);
         }
     }
 
@@ -1659,6 +1665,53 @@ mod tests {
         assert!(!v.search.as_ref().unwrap().back);
         assert_eq!(current_line(&v), 10);
         assert!(v.message.is_some(), "it went on from the top");
+    }
+
+    #[test]
+    fn a_search_being_typed_finds_a_match_that_comes_later() {
+        let line = |v: &Viewer| v.search.as_ref()?.current.map(|_| current_line(v));
+        let plain = haystack().replace("needle", "word");
+        for (open, back) in [('/', false), ('?', true)] {
+            let mut v = viewer(&plain);
+            v.layout(80, 10);
+            press(&mut v, KeyCode::Char('j'));
+            press(&mut v, KeyCode::Char(open));
+            typed(&mut v, "needle");
+            assert_eq!((line(&v), v.scroll), (None, 1));
+            v.set_text(format!("{plain}\n\nA needle."));
+            assert_eq!(line(&v), Some(80));
+            assert_eq!(v.scroll, 71);
+            assert_eq!(v.count().as_deref(), Some("1/1"));
+            // Searching up only gets there from the top.
+            assert_eq!(v.prompt.as_ref().unwrap().wrapped, back);
+            // Later ones don't move the view from the first.
+            v.set_text(format!("{plain}\n\nA needle.\n\nA needle."));
+            assert_eq!((line(&v), v.scroll), (Some(80), 71));
+            press(&mut v, KeyCode::Enter);
+            assert_eq!(v.message, None);
+            assert_eq!((line(&v), v.scroll), (Some(80), 71));
+        }
+
+        // Esc still goes back to where the view was.
+        let mut v = viewer(&plain);
+        v.layout(80, 10);
+        press(&mut v, KeyCode::Char('j'));
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "needle");
+        v.set_text(format!("{plain}\n\nA needle."));
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(v.scroll, 1);
+
+        // New text can lose the match too, and bring another one.
+        press(&mut v, KeyCode::Char('/'));
+        typed(&mut v, "needle");
+        v.set_text(plain);
+        assert_eq!(line(&v), None);
+        v.set_text("A.\n\nA needle.".into());
+        assert_eq!(line(&v), Some(2));
+        v.set_text("A.".into());
+        press(&mut v, KeyCode::Enter);
+        assert_eq!(v.message, Some(("Not found: needle".into(), true)));
     }
 
     #[test]

@@ -108,7 +108,10 @@ otherwise from the screen, as the prompt does. A match comes into view
 in the middle of the screen if it isn't all on it, and sideways if it's
 in code past the edge. Going past an end goes on from the other, and
 says so in the bar, as vim does. When the file changes, the matches
-move, so there is no current match until the next `n`.
+move, so there is no current match until the next `n`. But while a
+search is being typed, it goes to its first match in the new text, from
+the screen on, as tess does, and Esc still goes back to where the view
+was.
 
 Every match gets the theme's `find` background, a tint of the palette's
 yellow, and keeps its text colors. The current match is drawn in

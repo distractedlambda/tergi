@@ -215,19 +215,6 @@ To see it, press Ctrl+P in a window with 18 rows.
 The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
 height of its frame is limited to the window's, but `list_h` isn't.
 
-## terdown doesn't go to a match that comes while a search is typed
-
-When the file changes while a search is being typed, and the new text
-has the first match, terdown counts the match but doesn't scroll to it.
-Enter then ends the search without going there either.
-
-To see it, search for a word that isn't in the document, and before
-pressing Enter, add the word at the end of the file.
-
-`Viewer::set_text` in `src/terdown/mod.rs` forgets the current match and
-finds the matches again, but doesn't go to one. tess had the same bug,
-and now handles it with `find_typed`.
-
 ## A byte order mark hides the first heading in terdown
 
 In a document that starts with a UTF-8 byte order mark, as some Windows
