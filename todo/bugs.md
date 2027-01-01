@@ -96,28 +96,6 @@ in the corpus, and run it again. It reports the same number of files.
 The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
 after the version.
 
-## `# Conflicts:` lines stay in the message after a rebase tergi didn't start
-
-When a pick of a rebase conflicts, git prepares a message that ends with
-the conflicting files in comment lines. Continuing in tergi a rebase
-that was started in a terminal, or by tergi's own "Pull with rebase",
-commits those lines as part of the message:
-
-```
-Change a
-
-# Conflicts:
-#	a.txt
-```
-
-To see it, run `git rebase` in a terminal so that it stops at a
-conflict, resolve and stage the file, and continue in tergi.
-
-`continue_rebase` in `src/git/rebase.rs` passes the settings in
-`REBASE`, which make `\x01` the comment character. That's right for a
-rebase that was started with the same settings, but here git wrote the
-comments with `#`.
-
 ## Amending staged changes into a commit mixes up `fixup!` commits
 
 `fixup_staged_into` in `src/git/rebase.rs` commits the staged changes

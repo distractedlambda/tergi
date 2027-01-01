@@ -15,7 +15,7 @@ use ratatui::style::Color;
 use bstr::BString;
 use common::Scratch;
 use common::ui::Ui;
-use tergi::app::cmd::{ActionDef, Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
+use tergi::app::cmd::{ActionDef, Cmd, Context, Menu, Overlay, PullMode, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
 use tergi::app::input::{Target, palette_filter};
 use tergi::app::planner::PlanAction;
@@ -4153,6 +4153,38 @@ fn resolves_a_conflict_and_continues_the_merge() {
     ui.wait("the merge commit", |u| u.app.history.commits.len() == 4);
     let screen = ui.screen();
     assert!(!screen.contains("in progress"), "{screen}");
+}
+
+/// `git pull` starts its rebase without tergi's settings, so the comments
+/// about the conflict start with `#`.
+#[test]
+fn continues_a_pull_that_stopped_to_rebase() {
+    let s = Scratch::new();
+    s.write("f.txt", "a\n");
+    s.commit_all("init");
+    s.sh(&["checkout", "-q", "-b", "upstream"]);
+    s.write("f.txt", "theirs\n");
+    s.commit_all("theirs");
+    s.sh(&["checkout", "-q", "main"]);
+    s.write("f.txt", "ours\n");
+    s.commit_all("#42 ours");
+    s.sh(&["branch", "-q", "--set-upstream-to=upstream"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(3);
+    ui.run_cmd(Cmd::Pull(PullMode::Rebase));
+    ui.settle();
+    assert!(matches!(
+        ui.app.overlays.last(),
+        Some(Overlay::Message { .. })
+    ));
+    ui.key(KeyCode::Enter);
+    s.write("f.txt", "both\n");
+    s.sh(&["add", "f.txt"]);
+    ui.run_cmd(Cmd::ContinueOp);
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log(), ["#42 ours", "theirs", "init"]);
+    assert_eq!(s.sh(&["log", "-1", "--format=%b"]).trim(), "");
 }
 
 #[test]

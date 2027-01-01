@@ -592,6 +592,169 @@ async fn skipping_a_conflicted_reword_skips_its_message() {
     assert_eq!(s.sh(&["rev-parse", "HEAD"]).trim(), a);
 }
 
+/// A message with lines that git would take for comments.
+const HASH_MESSAGE: &str = "#42 Change f\n\n# Heading\ntext";
+
+fn commit_as_is(s: &Scratch, message: &str) -> String {
+    s.sh(&["add", "-A"]);
+    s.sh(&["commit", "-q", "--cleanup=verbatim", "-m", message]);
+    s.sh(&["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// Run `git rebase` as from a terminal, without tergi's settings, and
+/// check that it stops.
+fn rebase_in_terminal(s: &Scratch, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(s.path())
+        .env("GIT_EDITOR", "true")
+        .arg("rebase")
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(!out.status.success(), "the rebase stops");
+}
+
+fn message(s: &Scratch, rev: &str) -> String {
+    s.sh(&["log", "-1", "--format=%B", rev]).trim_end().into()
+}
+
+/// When a pick conflicts, git lists the files in comments below the
+/// message. They must go when the rebase continues, whatever the comments
+/// start with, but lines of the message that look like comments must stay.
+#[tokio::test]
+async fn continuing_a_rebase_from_a_terminal_strips_only_gits_comments() {
+    for (backend, settings) in [
+        ("--merge", &[][..]),
+        ("--merge", &[("core.commentChar", ";")]),
+        ("--merge", &[("core.commentChar", "auto")]),
+        // Git before 2.45 ignores this one and uses `#`.
+        ("--merge", &[("core.commentString", "//")]),
+        ("--merge", &[("commit.cleanup", "verbatim")]),
+        ("--merge", &[("commit.cleanup", "strip")]),
+        ("--merge", &[("commit.cleanup", "scissors")]),
+        (
+            "--merge",
+            &[("commit.cleanup", "scissors"), ("core.commentChar", "%")],
+        ),
+        ("--apply", &[]),
+        ("--apply", &[("commit.cleanup", "strip")]),
+    ] {
+        // The second message ends with the comments of an earlier conflict,
+        // which are part of it.
+        let kept = "Change f\n\n# Conflicts:\n#\tf.txt";
+        for text in [HASH_MESSAGE, kept] {
+            let s = Scratch::new();
+            s.write("f.txt", "a\n");
+            s.commit_all("a");
+            s.sh(&["checkout", "-q", "-b", "side"]);
+            s.write("f.txt", "side\n");
+            commit_as_is(&s, text);
+            s.sh(&["checkout", "-q", "main"]);
+            s.write("f.txt", "main\n");
+            s.commit_all("b");
+            s.sh(&["checkout", "-q", "side"]);
+            for (key, value) in settings {
+                s.sh(&["config", key, value]);
+            }
+            rebase_in_terminal(&s, &[backend, "main"]);
+            s.write("f.txt", "both\n");
+            s.sh(&["add", "f.txt"]);
+            let st = rebase::state(&s.git).await;
+            let r = rebase::continue_op(&s.git, &st).await.expect("continue");
+            assert_eq!(r, Outcome::Done);
+            assert_eq!(message(&s, "HEAD"), text, "{backend} {settings:?}");
+        }
+    }
+}
+
+/// At an `edit` step git adds no comments to the message, so comments at
+/// its end are the commit's own.
+#[tokio::test]
+async fn continuing_an_edit_step_keeps_the_message() {
+    let text = "two\n\n# Conflicts:\n#\ttwo.txt";
+    let (s, ids) = four();
+    s.sh(&["reset", "-q", "--hard", &ids[0]]);
+    s.write("two.txt", "two\n");
+    commit_as_is(&s, text);
+    s.write("three.txt", "three\n");
+    s.commit_all("three");
+    s.sh(&[
+        "-c",
+        "sequence.editor=sed -i.bak -e 1s/^pick/edit/",
+        "rebase",
+        "-q",
+        "-i",
+        "HEAD~2",
+    ]);
+    s.write("two.txt", "TWO\n");
+    s.sh(&["add", "two.txt"]);
+    let r = rebase::continue_rebase(&s.git).await.expect("continue");
+    assert_eq!(r, Outcome::Done);
+    assert_eq!(message(&s, "HEAD~"), text);
+    assert_eq!(s.sh(&["show", "HEAD~:two.txt"]), "TWO\n");
+}
+
+/// A commit and three commits that `--autosquash` melds into it, where
+/// `conflict` says which of the three conflicts. Each has a line that looks
+/// like a comment.
+fn chain(verbs: [&str; 3], conflict: usize) -> Scratch {
+    let s = Scratch::new();
+    s.write("f.txt", "a\n");
+    s.commit_all("a");
+    s.write("t.txt", "t\n");
+    commit_as_is(&s, "#1 target\n\n#body");
+    s.write("f.txt", "b\n");
+    s.commit_all("other");
+    for (i, verb) in verbs.iter().enumerate() {
+        if i == conflict {
+            s.write("f.txt", "c\n");
+        } else {
+            s.write(&format!("{i}.txt"), "x\n");
+        }
+        commit_as_is(&s, &format!("{verb}! #1 target\n\n#part {i}"));
+    }
+    s
+}
+
+/// The message of a fixup or squash that conflicts is made of all the
+/// messages in its chain, between comments that start with the comment
+/// character that the rebase began with. Until the chain ends, HEAD's
+/// message has them too, and skipping goes on from that one.
+#[tokio::test]
+async fn goes_on_with_a_chain_of_fixups_from_a_terminal() {
+    for verbs in [["fixup"; 3], ["squash"; 3], ["squash", "fixup", "fixup"]] {
+        for conflict in 0..3 {
+            for skip in [false, true] {
+                let s = chain(verbs, conflict);
+                s.sh(&["config", "sequence.editor", "true"]);
+                rebase_in_terminal(&s, &["-i", "--autosquash", "HEAD~5"]);
+                let st = rebase::state(&s.git).await;
+                let r = if skip {
+                    rebase::skip_op(&s.git, &st).await.expect("skip")
+                } else {
+                    s.write("f.txt", "a\n");
+                    s.write("t.txt", "resolved\n");
+                    s.sh(&["add", "-A"]);
+                    rebase::continue_op(&s.git, &st).await.expect("continue")
+                };
+                let case = format!("{verbs:?}, conflict {conflict}, skip {skip}");
+                assert_eq!(r, Outcome::Done, "{case}");
+                let mut expected = "#1 target\n\n#body".to_string();
+                for (i, verb) in verbs.iter().enumerate() {
+                    if *verb == "squash" && !(skip && i == conflict) {
+                        expected.push_str(&format!("\n\n#part {i}"));
+                    }
+                }
+                assert_eq!(message(&s, "HEAD~"), expected, "{case}");
+                assert_eq!(message(&s, "HEAD"), "other", "{case}");
+                let files = s.sh(&["ls-tree", "--name-only", "HEAD~"]);
+                let parts = (0..3).filter(|i| files.contains(&format!("{i}.txt")));
+                assert_eq!(parts.count(), 2, "{case}");
+            }
+        }
+    }
+}
+
 /// `fixup_staged_into` commits the staged changes before it rebases.
 /// Aborting must stage them again rather than leave that commit.
 #[tokio::test]

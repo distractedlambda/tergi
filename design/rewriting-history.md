@@ -85,6 +85,30 @@ lines that start with `#` alone. The cleanup also strips trailing
 whitespace and extra blank lines from the messages of the commits that
 git replays, which `git commit` would have done to them anyway.
 
+A rebase that was started in a terminal, or by "Pull with rebase", has
+written its comments with the user's own comment character, so they
+have to change before git goes on with our settings:
+
+- When a pick conflicted, the comments are a list of the conflicts at
+  the end of `.git/rebase-merge/message`. `adopt_messages` takes the
+  list out before it continues. It finds it by its shape rather than by
+  the user's settings, because those may have changed, and a
+  `core.commentChar` of `auto` names no character. At an `edit` step git
+  adds no list, so one that is there belongs to the commit.
+- When a fixup or squash conflicted, there are comments between the
+  messages of its chain, in `message` and `message-squash`.
+  `adopt_messages` gives them our comment character. Git always puts a
+  space or a tab after it, so `#42 Fix the crash` stays a line of the
+  message. But `# Heading` looks the same as git's comments, and is
+  stripped with them, as it is without tergi.
+- Until a chain ends, HEAD's message has these comments too. Skipping a
+  fixup goes on from that message, so `strip_head` first takes them out.
+  It makes the same commit again with the clean message, and puts its id
+  in `rebase-merge/amend`, where git looks for the commit to amend.
+
+Rebases that use git's apply backend need none of this, because `git am`
+adds no comments to messages.
+
 `build_todo` refuses plans that git can't finish, through `check`:
 
 - The oldest step is a squash or a fixup. There is nothing before it to
@@ -494,6 +518,12 @@ commits off the branch.
 `reword_where_paths_are_not_utf8` rewords and squashes in a repository
 whose path isn't UTF-8, with tergi run from a folder whose name isn't
 UTF-8 either.
+`continuing_a_rebase_from_a_terminal_strips_only_gits_comments`,
+`continuing_an_edit_step_keeps_the_message` and
+`goes_on_with_a_chain_of_fixups_from_a_terminal` go on with rebases that
+plain git started, with various settings for comments and cleanup.
+`continues_a_pull_that_stopped_to_rebase` in `tests/ui.rs` does the same
+for "Pull with rebase".
 `message_files_are_removed_when_the_rebase_ends` checks that the message
 files stay while the rebase is stopped and go away when it ends.
 
