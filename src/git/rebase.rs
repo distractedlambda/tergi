@@ -397,7 +397,9 @@ fn commit_of(line: &[u8]) -> Option<&[u8]> {
             | b"reword"
             | b"r"
     )
-    .then(|| words.next())
+    // With `rebase.autoSquash`, git writes `fixup -C <id>` for a commit
+    // that `git commit --fixup=amend:` or `--fixup=reword:` made.
+    .then(|| words.find(|w| !matches!(*w, b"-C" | b"-c")))
     .flatten()
 }
 

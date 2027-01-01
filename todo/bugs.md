@@ -110,20 +110,6 @@ repository and open tergi. Minified files often look like this.
 The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
 `tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
 
-## Rewriting fails with `rebase.autoSquash` and an `amend!` commit
-
-With `rebase.autoSquash` set to `true` and an `amend!` commit among the
-commits to replay, every rewrite fails, such as rewording a commit. The
-error is "The commits to rebase changed since tergi planned this
-rebase", though nothing changed.
-
-To see it, set `rebase.autoSquash`, make a few commits, make one more
-with `git commit --fixup=amend:<commit>`, and reword one before it.
-
-Git's todo list then has a line `fixup -C <id>`. `commit_of` in
-`src/git/rebase.rs` takes the word after the command as the commit id,
-so it gets `-C`, and the list doesn't match the plan.
-
 ## A process that a hook leaves running blocks tergi
 
 When a hook starts a process in the background that keeps the hook's

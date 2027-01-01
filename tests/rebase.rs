@@ -1108,3 +1108,21 @@ async fn rebase_onto_a_branch_that_looks_like_an_option() {
     assert_eq!(s.log(), ["four", "side", "three", "two", "one"]);
     assert!(!s.file("marker").exists());
 }
+
+/// With `rebase.autoSquash`, git's own todo list has `fixup -C <id>` for an
+/// `amend!` commit. The plan keeps the commit as it is.
+#[tokio::test]
+async fn amend_commits_with_autosquash() {
+    let (s, ids) = four();
+    s.sh(&["config", "rebase.autoSquash", "true"]);
+    let amend = format!("--fixup=amend:{}", ids[2]);
+    s.sh(&["commit", "-q", "--allow-empty", &amend]);
+    s.sh(&["commit", "-q", "--allow-empty", "--fixup", &ids[3]]);
+    rebase::reword(&s.git, &exe(), id(&ids[1]), "TWO")
+        .await
+        .expect("reword");
+    assert_eq!(
+        s.log(),
+        ["fixup! four", "amend! three", "four", "three", "TWO", "one"]
+    );
+}
