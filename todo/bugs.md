@@ -291,3 +291,16 @@ commits.
 usually near the top. `open_context_menu` in `src/app/cmd.rs` places the
 menu by the pane that has the focus, which is the history or the detail
 pane under the planner, and has no case for the planner itself.
+
+## The sidebar keeps the focus when a narrow window hides it
+
+The sidebar hides itself when the window is less than 100 columns wide.
+If it had the focus, it keeps it, so the keys go to a pane that isn't on
+the screen: `j` moves its selection, and the hint bar and `.` offer
+actions on a branch that can't be seen.
+
+To see it, press `1` in a wide window and make the window narrower.
+
+`App::sidebar_shown` in `src/app/mod.rs` goes by the window's width, but
+nothing moves the focus when that changes. Hiding the sidebar with
+Ctrl+B does move it.
