@@ -276,7 +276,11 @@ What it copies is what search looks through. Quote bars, list markers,
 heading marks and the indent of code are left out. Lines that wrapped
 are joined again, with a space where the wrap took the place of one,
 so a paragraph comes out as one line, however narrow the view. Other
-lines end with a newline, and lose the blanks at their ends.
+lines end with a newline, and lose the blanks at their ends. Characters
+that take up no columns, such as a zero-width space, aren't drawn, and
+search skips them, but they are copied when they're between two cells
+of the selection (`text-width.md`). The renderer keeps them in its lines
+for that.
 
 ## Panes in Rex
 

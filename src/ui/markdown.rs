@@ -27,7 +27,7 @@ use ratatui::text::{Line, Span};
 
 use crate::highlight::Language;
 use crate::theme::{SyntaxColors, Theme};
-use crate::ui::text::{cells, width};
+use crate::ui::text::{cells, graphemes, width};
 
 /// How many columns code blocks are indented by.
 const CODE_INDENT: usize = 4;
@@ -397,9 +397,10 @@ fn spans_width(spans: &[Span]) -> usize {
 
 /// Replace the tabs in `s` with spaces up to the next tab stop, counting
 /// columns from `col`, which this moves on past `s`.
+/// Characters that take up no columns stay, so that terdown can copy them.
 fn expand_tabs(s: &str, col: &mut usize) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in cells(s, TAB) {
+    for c in graphemes(s, TAB, 0) {
         if c.text == "\t" {
             let n = TAB - *col % TAB;
             out.extend(std::iter::repeat_n(' ', n));
@@ -787,7 +788,7 @@ impl<'a> Renderer<'a> {
                         // A word too long for a line of its own is broken
                         // wherever the line ends.
                         let mut chunk = String::new();
-                        for c in cells(s, TAB) {
+                        for c in graphemes(s, TAB, 0) {
                             if used + c.width > avail && used > 0 {
                                 if !chunk.is_empty() {
                                     line.push(Span::styled(std::mem::take(&mut chunk), st), link);

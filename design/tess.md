@@ -185,7 +185,8 @@ right edge of the text, to select more than a screen. It goes on for as
 long as the mouse is held there ("Scrolling during a drag" in
 `commands-and-input.md`). The lines between
 the ends are copied whole, with their tabs, even where they're
-scrolled off the screen.
+scrolled off the screen. Characters that aren't drawn because they take
+up no columns are copied too (`text-width.md`).
 
 ## The terminal's tab and resuming
 

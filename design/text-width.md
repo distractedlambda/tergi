@@ -36,7 +36,11 @@ and gives each one a width:
 - A grapheme that is only a format character, such as a bidi override or
   a zero-width space, is left out. It never reaches the terminal, so it
   can't reorder or hide the text after it. A combining accent with no
-  letter before it, at the start of a line, is left out too.
+  letter before it, at the start of a line, is left out too. Copied text
+  keeps them, though: `covered` gives the part of a line in some columns,
+  with everything between its cells. One right at the edge of the
+  selection isn't copied, because nothing on screen shows that it's
+  there, unless it starts the line.
 - Any other grapheme is as wide as ratatui's `cell_width` says, but never
   more than 2.
 

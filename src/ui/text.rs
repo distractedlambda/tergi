@@ -5,6 +5,7 @@
 //! why we chose them.
 
 use std::num::NonZeroU16;
+use std::ops::Range;
 
 use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 use ratatui::layout::Position;
@@ -23,6 +24,7 @@ pub struct Cell<'a> {
     /// The column it starts at, counted from the start of the text.
     pub col: usize,
     /// How many columns it takes up, which is 1 or 2, or more for a tab.
+    /// Only `graphemes` gives ones that take up none.
     pub width: usize,
 }
 
@@ -55,9 +57,16 @@ pub fn cells(text: &str, tab: usize) -> impl Iterator<Item = Cell<'_>> {
 /// Split text into graphemes as `cells` does, for text that starts at
 /// column `col`, such as the rest of a line. That sets how far its tabs
 /// reach, and the columns are counted from the start of the line.
-pub fn cells_from(text: &str, tab: usize, mut col: usize) -> impl Iterator<Item = Cell<'_>> {
+pub fn cells_from(text: &str, tab: usize, col: usize) -> impl Iterator<Item = Cell<'_>> {
+    graphemes(text, tab, col).filter(|c| c.width > 0)
+}
+
+/// Split text into graphemes as `cells_from` does, but keep those with no
+/// width, for text that goes somewhere other than the screen. They are at
+/// the column of what comes after them.
+pub fn graphemes(text: &str, tab: usize, mut col: usize) -> impl Iterator<Item = Cell<'_>> {
     let tab = tab.max(1);
-    text.grapheme_indices(true).filter_map(move |(byte, g)| {
+    text.grapheme_indices(true).map(move |(byte, g)| {
         let width = if g == "\t" {
             tab - col % tab
         } else if g.contains(char::is_control) {
@@ -65,9 +74,6 @@ pub fn cells_from(text: &str, tab: usize, mut col: usize) -> impl Iterator<Item 
         } else {
             usize::from(g.cell_width().min(2))
         };
-        if width == 0 {
-            return None;
-        }
         let cell = Cell {
             byte,
             text: g,
@@ -75,8 +81,30 @@ pub fn cells_from(text: &str, tab: usize, mut col: usize) -> impl Iterator<Item 
             width,
         };
         col += width;
-        Some(cell)
+        cell
     })
+}
+
+/// The part of `line` that's drawn in the columns `cols`, for copying it.
+/// A cell that's partly in them is in it.
+///
+/// Graphemes with no width are in it when they're between two columns of
+/// `cols`. One at the edge of `cols` isn't, since nothing shows that it's
+/// there, except at column `start`, where the line's own text starts, so
+/// that lines selected from their start to past their end are whole.
+pub fn covered<'a>(line: &'a str, tab: usize, cols: &Range<usize>, start: usize) -> &'a str {
+    let mut bytes: Option<Range<usize>> = None;
+    for c in graphemes(line, tab, 0).take_while(|c| c.col < cols.end) {
+        let inside = if c.width > 0 {
+            c.col + c.width > cols.start
+        } else {
+            c.col > cols.start || c.col == cols.start && c.col == start
+        };
+        if inside {
+            bytes.get_or_insert(c.byte..c.byte).end = c.byte + c.text.len();
+        }
+    }
+    bytes.map_or("", |b| &line[b])
 }
 
 /// How many columns text takes up, with tabs reaching multiples of `tab`.
@@ -310,6 +338,22 @@ mod tests {
         assert_eq!(truncate("ab👍🏽cd", 4), "ab…");
     }
 
+    #[test]
+    fn covered_keeps_what_takes_no_columns() {
+        let s = "\u{feff}ab\u{200b}cd\u{202c}";
+        assert_eq!(covered(s, 4, &(0..usize::MAX), 0), s);
+        // Between two columns that are in it, but not at the edges.
+        assert_eq!(covered(s, 4, &(1..3), 0), "b\u{200b}c");
+        assert_eq!(covered(s, 4, &(1..2), 0), "b");
+        assert_eq!(covered(s, 4, &(2..4), 0), "cd");
+        // At the start of the line's text, and past its end.
+        assert_eq!(covered(s, 4, &(0..1), 0), "\u{feff}a");
+        assert_eq!(covered(s, 4, &(3..5), 0), "d\u{202c}");
+        assert_eq!(covered("• \u{200b}a", 4, &(2..3), 2), "\u{200b}a");
+        assert_eq!(covered("\u{200b}", 4, &(0..usize::MAX), 0), "\u{200b}");
+        assert_eq!(covered("ab", 4, &(5..9), 0), "");
+    }
+
     fn drawn(text: &str, skip: usize, w: u16) -> Vec<String> {
         let mut buf = Buffer::empty(Rect::new(0, 0, w, 1));
         draw(&mut buf, 0, 0, text, skip, usize::from(w), 4, |_| {
@@ -413,6 +457,23 @@ mod tests {
                 end = c.byte + c.text.len();
             }
             prop_assert_eq!(col, width(&s, 4));
+        }
+
+        #[test]
+        fn covered_has_the_cells_of_its_columns(s in TRICKY, from in 0usize..12, n in 1usize..12) {
+            prop_assert_eq!(covered(&s, 4, &(0..usize::MAX), 0), s.as_str());
+            let cols = from..from + n;
+            let want: Vec<Cell> = cells(&s, 4)
+                .filter(|c| c.col < cols.end && c.col + c.width > cols.start)
+                .collect();
+            let got = covered(&s, 4, &cols, 0);
+            if let (Some(first), Some(last)) = (want.first(), want.last()) {
+                let inner = &s[first.byte..last.byte + last.text.len()];
+                prop_assert!(got.contains(inner), "{:?} in {:?}", inner, got);
+            }
+            let shown: String = cells(got, 4).map(|c| c.text).collect();
+            let want: String = want.iter().map(|c| c.text).collect();
+            prop_assert_eq!(shown, want);
         }
 
         #[test]

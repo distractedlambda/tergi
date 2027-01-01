@@ -6,11 +6,12 @@
 
 use super::text::Text;
 use crate::ui::select::Selection;
-use crate::ui::text::cells;
+use crate::ui::text::covered;
 
 /// The text that `selection` covers in `text`. The lines in it are whole,
 /// but for the first and the last, and each but the last ends with a
-/// newline. A cell that's partly in it, such as a tab's, is in it.
+/// newline. A cell that's partly in it, such as a tab's, is in it, and so
+/// are the characters between its cells that aren't drawn (`covered`).
 pub fn text(selection: &Selection, text: &Text) -> String {
     let mut out = String::new();
     let lines = selection.lines();
@@ -21,11 +22,7 @@ pub fn text(selection: &Selection, text: &Text) -> String {
         let Some(cols) = selection.cols(line, 0, usize::MAX) else {
             continue;
         };
-        for c in cells(text.line(line), text.tab()).take_while(|c| c.col < cols.end) {
-            if c.col + c.width > cols.start {
-                out.push_str(c.text);
-            }
-        }
+        out.push_str(covered(text.line(line), text.tab(), &cols, 0));
     }
     out
 }
@@ -62,6 +59,16 @@ mod tests {
         assert_eq!(
             select(&Text::whole("日本語".as_bytes(), 4), (0, 3), (0, 3)),
             "本"
+        );
+    }
+
+    #[test]
+    fn copies_what_takes_no_columns() {
+        let t = Text::whole("a\u{200b}b \u{202e}c\u{202c}\n\u{200b}\nd".as_bytes(), 4);
+        assert_eq!(select(&t, (0, 0), (0, 1)), "a\u{200b}b");
+        assert_eq!(
+            select(&t, (0, 0), (2, 0)),
+            "a\u{200b}b \u{202e}c\u{202c}\n\u{200b}\nd"
         );
     }
 }

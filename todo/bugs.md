@@ -95,15 +95,6 @@ When reading the input fails, the error says "could not write to
 standard output". `copy` in `src/tess/run.rs` gives every error of
 `std::io::copy` that context, and those of reading are among them.
 
-## Copying leaves out characters that take no columns
-
-terdown and tess leave characters without a width, such as a zero-width
-space (U+200B) or a bidi override, out of the text that a drag copies,
-unless they're part of a letter. To see it, select a word with a
-zero-width space in it. The `text` functions in `src/terdown/select.rs`
-and `src/tess/select.rs` put the text together from `ui::text::cells`,
-which skips what isn't drawn.
-
 ## Some reference checks keep an old corpus after an update
 
 `dev/reference/run.sh` keeps its work directory between runs. The
