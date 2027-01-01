@@ -215,18 +215,6 @@ To see it, press Ctrl+P in a window with 18 rows.
 The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
 height of its frame is limited to the window's, but `list_h` isn't.
 
-## Empty list items aren't drawn
-
-In a commit message or a document, a list item with nothing in it, such
-as a line with only `-`, isn't shown at all. In a numbered list, its
-number is missing.
-
-To see it, open a document with `- a`, `-` and `- b` on its lines in
-terdown. It shows two items.
-
-In `src/ui/markdown.rs`, an item's marker is drawn with the item's first
-line, and an empty item has no lines.
-
 ## terdown reads `%+5` in a link as a character
 
 A `%` in a link stands for a byte when two hex digits follow it. terdown

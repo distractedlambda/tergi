@@ -529,6 +529,8 @@ so a few things differ from what Markdown would show:
   the last paragraph when every line in it is `Token: value`, or goes
   on from the line before by starting with a blank, much as `git
   interpret-trailers` reads them.
+- A list item with nothing in it shows its marker on a line of its own
+  (`Renderer::end_item`).
 - Link reference definitions show as written, where they were, since
   Markdown would hide them. A reference link keeps its label in
   brackets to go with its definition, and an inline link is followed

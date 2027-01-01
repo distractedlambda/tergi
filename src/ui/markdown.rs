@@ -208,13 +208,15 @@ pub fn body(text: &str, width: usize, theme: &Theme, identifiers: bool) -> Vec<L
     defs.sort_by_key(|r| std::cmp::Reverse(r.start));
     for (e, range) in parser.into_offset_iter() {
         // Markdown leaves out link reference definitions. Show them where
-        // they were, before the next block.
-        if matches!(e, Event::Start(_) | Event::Rule)
-            && !r.in_inline()
-            && defs.last().is_some_and(|d| d.start < range.start)
-        {
+        // they were, before the next block or the end of their list item.
+        let before = match e {
+            Event::Start(_) | Event::Rule => range.start,
+            Event::End(TagEnd::Item) => range.end,
+            _ => 0,
+        };
+        if !r.in_inline() && defs.last().is_some_and(|d| d.start < before) {
             r.flush();
-            while let Some(d) = defs.pop_if(|d| d.start < range.start) {
+            while let Some(d) = defs.pop_if(|d| d.start < before) {
                 r.verbatim(d.start, &text[d], st.dim);
             }
         }
@@ -1054,7 +1056,7 @@ impl<'a> Renderer<'a> {
                 self.flush();
                 self.styles.pop();
                 if self.flavor == Flavor::Document {
-                    self.containers.pop();
+                    self.end_item();
                     self.gap = true;
                 }
                 if let Some(text) = self.heading_text.take() {
@@ -1062,10 +1064,11 @@ impl<'a> Renderer<'a> {
                     self.anchors.push(anchor);
                 }
             }
-            TagEnd::BlockQuote(_) | TagEnd::Item => {
+            TagEnd::BlockQuote(_) => {
                 self.flush();
                 self.containers.pop();
             }
+            TagEnd::Item => self.end_item(),
             TagEnd::CodeBlock | TagEnd::MetadataBlock(_) => {
                 if let Some((lang, code)) = self.code.take() {
                     self.code_block(lang, &code);
@@ -1114,6 +1117,19 @@ impl<'a> Renderer<'a> {
                 self.styles.pop();
             }
         }
+    }
+
+    /// End a list item, or a document's heading. If it had no lines, its
+    /// marker is still to be drawn, and gets a line to itself.
+    fn end_item(&mut self) {
+        self.flush();
+        if let Some(Container::Item {
+            marker: Some(_), ..
+        }) = self.containers.last()
+        {
+            self.emit(Vec::new());
+        }
+        self.containers.pop();
     }
 
     fn code_block(&mut self, lang: Option<Language>, code: &str) {
@@ -1352,6 +1368,38 @@ mod tests {
     }
 
     #[test]
+    fn empty_items_show_their_markers() {
+        for flavor in [render, doc] {
+            for (text, lines) in [
+                ("- a\n-\n- b", &["• a", "• ", "• b"][..]),
+                ("1. a\n2.\n3. b\n4.", &["1. a", "2. ", "3. b", "4. "]),
+                ("-\n\n- b", &["• ", "", "• b"]),
+                ("- a\n  - b\n  -\n-", &["• a", "  ◦ b", "  ◦ ", "• "]),
+                // An item with only an empty list in it shares its line.
+                ("- -\n- 1.\n- b", &["• ◦ ", "• 1. ", "• b"]),
+                ("- [ ] a\n- [ ]\n- [x] b", &["• [ ] a", "• [ ]", "• [x] b"]),
+                ("> -\n> - b", &["│ • ", "│ • b"]),
+                ("- >\n- b", &["• ", "• b"]),
+            ] {
+                assert_eq!(flavor(text, 40), lines, "{text:?}");
+            }
+        }
+        // A message shows a definition in the item it's in.
+        assert_eq!(
+            render("- a\n- [x]: /u\n- b", 40),
+            ["• a", "• [x]: /u", "• b"]
+        );
+        // A document hides it, and comments.
+        assert_eq!(
+            doc("- a\n- [x]: /u\n- <!-- c -->\n- b", 40),
+            ["• a", "• ", "• ", "• b"]
+        );
+        let r = document("a\n\n- b\n-\n- c", 40, &Theme::default(), false);
+        assert_eq!(r.blocks, [0, 0, 3, 7, 9]);
+        assert_eq!(r.prefixes, [0, 0, 2, 2, 2]);
+    }
+
+    #[test]
     fn quotes_and_headings() {
         insta::assert_debug_snapshot!(render("# Title\n\n> quoted text\n> goes on\n>\n> again", 40), @r#"
         [
@@ -1510,6 +1558,28 @@ mod tests {
                 }
             }
             proptest::prop_assert!(doc.headings.windows(2).all(|w| w[0].0 < w[1].0));
+            proptest::prop_assert!(doc.headings.iter().all(|h| h.0 < doc.lines.len()));
+            // Every item has its bullet.
+            let bullets = |lines: &[Line]| {
+                let lines = plain(lines);
+                lines.iter().flat_map(|l| l.chars()).filter(|c| "•◦▪".contains(*c)).count()
+            };
+            let items = |text: &str, flavor| {
+                let mut lists = Vec::new();
+                let mut n = 0;
+                for e in Parser::new_ext(text, options(flavor)) {
+                    match e {
+                        Event::Start(Tag::List(start)) => lists.push(start.is_none()),
+                        Event::End(TagEnd::List(_)) => drop(lists.pop()),
+                        Event::Start(Tag::Item) => n += usize::from(lists.last() == Some(&true)),
+                        _ => {}
+                    }
+                }
+                n
+            };
+            proptest::prop_assert_eq!(bullets(&doc.lines), items(&text, Flavor::Document));
+            let message = &text[..trailers_start(&text).unwrap_or(text.len())];
+            proptest::prop_assert_eq!(bullets(&lines), items(message, Flavor::Message));
             let (subj, rest) = split_message(&text);
             subject(&subj, width, Style::default(), &theme);
             summary(&subj, width, Style::default(), &theme);
@@ -1553,6 +1623,10 @@ mod tests {
         assert_eq!(title[0].style.fg, Some(theme.dim));
         assert_eq!(title[1].style.fg, Some(theme.accent));
         assert!(title[1].style.add_modifier.contains(Modifier::BOLD));
+        // One with no text shows its marks.
+        let r = document("a\n#\n##\nb", 16, &theme, false);
+        assert_eq!(plain(&r.lines), ["a", "", "# ", "", "## ", "", "b"]);
+        assert_eq!(r.headings, [(2, 1), (4, 2)]);
         // A message's heading has no marks.
         assert_eq!(render("# Title\nText", 0), ["Title", "Text"]);
     }
