@@ -284,3 +284,10 @@ To see it, pick HEAD with Space, move down twice, and run
 `on_history` in `src/app/mod.rs` drops the pick from `History::picked`,
 but it only loads what's selected again when the pane was comparing two
 commits.
+
+## The planner's menu opens away from the selected row
+
+`.` in the planner opens the menu of the selected row somewhere else,
+usually near the top. `open_context_menu` in `src/app/cmd.rs` places the
+menu by the pane that has the focus, which is the history or the detail
+pane under the planner, and has no case for the planner itself.
