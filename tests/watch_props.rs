@@ -6,7 +6,7 @@
 //! again, edits `.gitignore` files and `info/exclude`, and runs git commands
 //! such as commit, checkout, stash and merge. Some cases use the reftable
 //! format, and some watch a linked worktree while git commands also run in
-//! the main one.
+//! the main one. That worktree can be inside the main one's `.git` folder.
 //!
 //! Before and after each burst, the test asks git what the app would show.
 //! For the working directory, that is the status, the index and the content
@@ -189,7 +189,8 @@ struct Case {
     setup: Vec<Op>,
     bursts: Vec<Vec<Op>>,
     reftable: bool,
-    worktree: bool,
+    /// Where the linked worktree is, from the main one, if there is one.
+    worktree: Option<&'static str>,
     /// The watcher's quiet delay in milliseconds. Its longest delay is five
     /// times that, as in the app.
     quiet: u64,
@@ -251,7 +252,7 @@ fn case() -> impl Strategy<Value = Case> {
         prop::collection::vec(op(), 0..8),
         prop::collection::vec(prop::collection::vec(op(), 1..6), 1..6),
         any::<bool>(),
-        prop::bool::weighted(0.3),
+        prop_oneof![4 => Just(None), 1 => Just(Some("../wt")), 1 => Just(Some(".git/wt"))],
         // Mostly shorter than the app's 120 ms, which makes the test faster
         // and splits bursts into more batches.
         prop_oneof![3 => Just(10u64), 3 => Just(30), 1 => Just(120)],
@@ -345,9 +346,9 @@ impl Repo {
             &repo.main,
             &["commit", "-q", "--allow-empty", "-m", "start"],
         );
-        if case.worktree {
-            must(&repo.main, &["worktree", "add", "-q", "../wt"]);
-            repo.root = repo.dir.path().join("wt");
+        if let Some(path) = case.worktree {
+            must(&repo.main, &["worktree", "add", "-q", path]);
+            repo.root = repo.main.join(path).canonicalize().expect("worktree");
         }
         repo
     }

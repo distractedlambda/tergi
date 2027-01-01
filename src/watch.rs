@@ -524,21 +524,27 @@ fn walk(
 }
 
 fn classify(roots: &Roots, path: &Path, ignored: &Ignored) -> u8 {
+    let in_tree = path.strip_prefix(&roots.workdir);
     for dir in [&roots.git_dir, &roots.common_dir] {
+        // The git directory is usually inside the working tree. But a linked
+        // worktree can also be inside the common directory, often because
+        // that is a bare repository that holds all of its worktrees. The
+        // files in such a worktree aren't git's.
+        let holds_tree = roots.workdir != *dir && roots.workdir.starts_with(dir);
+        if in_tree.is_ok() && holds_tree {
+            continue;
+        }
         if let Ok(rel) = path.strip_prefix(dir) {
             return classify_git(rel);
         }
     }
-    if path.strip_prefix(&roots.workdir).is_ok() {
-        if path.components().any(|c| c.as_os_str() == ".git") {
-            return 0;
-        }
-        if ignored.covers(&roots.workdir, path) {
-            return 0;
-        }
-        return WORKTREE;
+    // The worktree itself may be in a `.git` folder, so only the part of the
+    // path below it counts.
+    let Ok(rel) = in_tree else { return 0 };
+    if rel.components().any(|c| c.as_os_str() == ".git") || ignored.covers(&roots.workdir, path) {
+        return 0;
     }
-    0
+    WORKTREE
 }
 
 fn classify_git(rel: &Path) -> u8 {
@@ -607,9 +613,20 @@ mod tests {
     /// Watch an existing scratch repository, and tell the watcher what git
     /// ignores, as the app does at startup.
     fn watch_repo(dir: tempfile::TempDir) -> Watched {
-        let (tx, rx) = channel();
         let git_dir = dir.path().join(".git");
-        let (handle, run) = start_with(dir.path(), &git_dir, &git_dir, DELAYS, move |e| {
+        let (handle, rx, rt) = watch_dirs(dir.path(), &git_dir, &git_dir);
+        (dir, handle, rx, rt)
+    }
+
+    /// Watch a worktree whose git directory and common directory can be
+    /// anywhere, and tell the watcher what git ignores.
+    fn watch_dirs(
+        workdir: &Path,
+        git_dir: &Path,
+        common_dir: &Path,
+    ) -> (Handle, Receiver<u8>, tokio::runtime::Runtime) {
+        let (tx, rx) = channel();
+        let (handle, run) = start_with(workdir, git_dir, common_dir, DELAYS, move |e| {
             if let Event::Changed(flags) = e {
                 let _ = tx.send(flags);
             }
@@ -617,8 +634,8 @@ mod tests {
         .unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.spawn(run);
-        tell(dir.path(), &handle);
-        (dir, handle, rx, rt)
+        tell(workdir, &handle);
+        (handle, rx, rt)
     }
 
     /// Load the status and send it to the watcher, as the app does after
@@ -945,5 +962,94 @@ mod tests {
             INDEX
         );
         assert_eq!(classify(&roots, Path::new("/elsewhere"), &ignored), 0);
+    }
+
+    /// The folders of a worktree at `workdir` that is linked to the
+    /// repository in `common_dir`, under the name `name`.
+    fn linked(workdir: &str, common_dir: &str, name: &str) -> Roots {
+        Roots {
+            workdir: PathBuf::from(workdir),
+            git_dir: Path::new(common_dir).join("worktrees").join(name),
+            common_dir: PathBuf::from(common_dir),
+        }
+    }
+
+    #[test]
+    fn paths_of_a_worktree_inside_the_common_directory() {
+        let none = Ignored::default();
+        // The folder can have a name that means something in a git
+        // directory, or be in a folder that does. Or it's in the `.git`
+        // folder of the main worktree.
+        for (workdir, common, name) in [
+            ("/r.git/main", "/r.git", "main"),
+            ("/r.git/index", "/r.git", "index"),
+            ("/r.git/refs/x", "/r.git", "x"),
+            ("/r.git/hooks/x", "/r.git", "x"),
+            // Git picks another name for the worktree's git directory when
+            // the worktree itself has taken the first one.
+            ("/r.git/worktrees/x", "/r.git", "x1"),
+            ("/r/.git/wt", "/r/.git", "wt"),
+        ] {
+            let roots = linked(workdir, common, name);
+            let at = |root: &Path, rel: &str| classify(&roots, &root.join(rel), &none);
+            for rel in ["a", "index", "src/HEAD", "refs/heads/main", "Cargo.lock"] {
+                assert_eq!(at(&roots.workdir, rel), WORKTREE, "{workdir}/{rel}");
+            }
+            assert_eq!(at(&roots.workdir, ".git"), 0, "{workdir}");
+            assert_eq!(at(&roots.workdir, "sub/.git/index"), 0, "{workdir}");
+            let ignored = Ignored {
+                dirs: HashSet::from([roots.workdir.join("target")]),
+                ..Ignored::default()
+            };
+            let built = roots.workdir.join("target/a");
+            assert_eq!(classify(&roots, &built, &ignored), 0, "{workdir}");
+
+            assert_eq!(at(&roots.git_dir, "index"), INDEX, "{workdir}");
+            assert_eq!(at(&roots.git_dir, "index.lock"), 0, "{workdir}");
+            assert_eq!(at(&roots.git_dir, "HEAD"), REFS | INDEX, "{workdir}");
+            assert_eq!(
+                at(&roots.git_dir, "rebase-merge/done"),
+                STATE | REFS | INDEX,
+                "{workdir}"
+            );
+            assert_eq!(at(&roots.common_dir, "refs/heads/main"), REFS | INDEX);
+            assert_eq!(at(&roots.common_dir, "packed-refs"), REFS | INDEX);
+            assert_eq!(at(&roots.common_dir, "config"), REFS | WORKTREE);
+            assert_eq!(at(&roots.common_dir, "info/exclude"), WORKTREE);
+            assert_eq!(at(&roots.common_dir, "objects/ab/cdef"), 0);
+            // Another worktree in there, and its git directory.
+            assert_eq!(at(&roots.common_dir, "other/index"), 0);
+            assert_eq!(at(&roots.common_dir, "worktrees/other/index"), 0);
+        }
+    }
+
+    #[test]
+    fn notices_changes_in_a_worktree_inside_the_common_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |dir: &Path, args: &[&str]| assert!(git(dir, args), "git {args:?} failed");
+        run(dir.path(), &["init", "-q", "repo"]);
+        let repo = dir.path().join("repo");
+        run(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        run(dir.path(), &["clone", "-q", "--bare", "repo", "repo.git"]);
+        for name in ["repo.git", "repo/.git"] {
+            let common = dir.path().join(name);
+            run(&common, &["worktree", "add", "-q", "--detach", "main"]);
+            run(&common, &["worktree", "add", "-q", "--detach", "other"]);
+            let wt = common.join("main");
+            std::fs::create_dir(wt.join("sub")).unwrap();
+            let (_handle, rx, _rt) = watch_dirs(&wt, &common.join("worktrees/main"), &common);
+            for file in ["a", "sub/a"] {
+                assert_eq!(write(&rx, &wt.join(file)), Some(WORKTREE), "{name}");
+            }
+            assert_eq!(write(&rx, &common.join("other/a")), None, "{name}");
+            settle(&rx);
+            run(&wt, &["add", "a"]);
+            let staged = rx.recv_timeout(Duration::from_secs(5));
+            assert_eq!(staged, Ok(INDEX), "{name}");
+            settle(&rx);
+            run(&common.join("other"), &["add", "a"]);
+            let staged = rx.recv_timeout(Duration::from_millis(500)).ok();
+            assert_eq!(staged, None, "{name}");
+        }
     }
 }

@@ -76,6 +76,14 @@ a new object on its own changes nothing we show. The config holds remotes
 and upstreams, and it can set `core.excludesFile`, so a change there
 reloads both refs and the working directory.
 
+The working tree can also be inside the common directory. Some people
+keep the worktrees of a bare repository in its own folder, such as
+`repo.git/main`, and a worktree can be in the `.git` folder of the main
+one. `classify` counts the files of such a worktree as the worktree's,
+even if its folder has a name from the table, and everything else in the
+common directory as git's. We don't watch the folders of other worktrees
+in there.
+
 ## The working tree
 
 We don't read ignore rules ourselves. We ask git, through the status the
