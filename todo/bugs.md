@@ -230,3 +230,11 @@ To see it, commit a file made with `printf 'a\nb'`, change it with
 
 `LineCx::half` in `src/ui/draw.rs` never looks at `no_eol`, as
 `LineCx::unified` and `LineCx::inline` do.
+
+## "New branch" shows the full commit id in a SHA-256 repository
+
+In a repository made with `git init --object-format=sha256`, "New
+branch here…" on a commit says "Created at" and then all 64 digits of
+the id. In other repositories, it shows the short id.
+
+`short_name` in `src/app/cmd.rs` only shortens names of 40 hex digits.
