@@ -562,7 +562,7 @@ async fn a_replaced_walk_stops_while_git_is_silent() {
     let mut batches = 0;
     let tips = [id];
     let walk = log::walk(&s.git, Some(id), &tips, &[], generation, &walks, |_| {
-        batches += 1
+        batches += 1;
     });
     let replace = async {
         // If git didn't get stuck, the walk finishes in this time and
