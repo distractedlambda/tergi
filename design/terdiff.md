@@ -60,6 +60,10 @@ would have to keep the two in step.
   file, so the file shows up as added or deleted until it's back. That
   also covers a moment in the middle of an editor's save.
 - A **folder** is compared with the other side's folder, file by file.
+  A file or folder inside it that can't be read is in the list with the
+  reason in place of a diff (`FileDiff::error`), and the rest is still
+  compared. What the other side has in such a folder isn't listed,
+  because it would look as if only that side had it.
 - **Nothing**, from `/dev/null`, is a side without a file. `git
   difftool` gives `/dev/null` for the old side of an added file and
   the new side of a deleted one.
@@ -222,7 +226,8 @@ through (see "Folders").
 - Those in `src/terdiff/load.rs` compare two files, a file with
   nothing and with a file that went away, two folders with files
   added, removed, changed and the same, modes, links, binary files,
-  large diffs, and what was read once.
+  large diffs, what was read once, and files and folders that can't be
+  read.
 - Those in `src/terdiff/watch.rs` check that changes deep in a folder
   count, that changes in `.git` and next to the folders don't, that a
   file counts by its name, also when an editor saves by renaming, and

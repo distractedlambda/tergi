@@ -27,7 +27,8 @@ use crate::git::diff::{FileDiff, FileStatus, FileTexts};
 /// empty. Only the files that differ are in it, sorted by path, as in a
 /// commit. Two files are one file in it, with the names of the sides as
 /// its paths. Two folders give the files in either of them, by their
-/// paths inside the folders.
+/// paths inside the folders. A file or folder in them that can't be read
+/// is in it too, with the reason as its `FileDiff::error`.
 pub fn load(paths: &Paths, context: u32, line_limit: usize) -> Result<CommitDetail> {
     let mut files = Vec::new();
     let mut texts = Vec::new();
@@ -39,24 +40,35 @@ pub fn load(paths: &Paths, context: u32, line_limit: usize) -> Result<CommitDeta
     };
     match (&paths.old, &paths.new) {
         (Side::Folder(old), Side::Folder(new)) => {
-            let (old_files, new_files) = (list(old)?, list(new)?);
-            let all: BTreeSet<&BString> = old_files.keys().chain(new_files.keys()).collect();
+            let (old_list, new_list) = (list(old)?, list(new)?);
+            let sides = [&old_list, &new_list];
+            let all: BTreeSet<&BString> = sides
+                .iter()
+                .flat_map(|l| l.files.keys().chain(l.unreadable.keys()))
+                .collect();
             for path in all {
-                let read = |root: &Path, files: &BTreeMap<BString, Entry>| {
-                    files
-                        .get(path)
-                        .map(|e| e.read(&root.join(crate::util::fs_path(path))))
-                        .transpose()
+                if let Some(why) = sides.iter().find_map(|l| l.unreadable.get(path)) {
+                    add(Some(unreadable(path, [true; 2], why)));
+                    continue;
+                }
+                // The files that only one side could list would look as
+                // if the other side didn't have them.
+                if sides.iter().any(|l| l.hides(path)) {
+                    continue;
+                }
+                let read = |root: &Path, list: &Listing| match list.files.get(path) {
+                    Some(e) => e.read_if_there(&root.join(crate::util::fs_path(path))),
+                    None => Ok(None),
                 };
-                let (o, n) = (read(old, &old_files)?, read(new, &new_files)?);
-                add(compare(
-                    o.as_ref(),
-                    n.as_ref(),
-                    path,
-                    path,
-                    context,
-                    line_limit,
-                ));
+                add(match (read(old, &old_list), read(new, &new_list)) {
+                    (Ok(o), Ok(n)) => {
+                        compare(o.as_ref(), n.as_ref(), path, path, context, line_limit)
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        let there = sides.map(|l| l.files.contains_key(path));
+                        Some(unreadable(path, there, &format!("{e:#}")))
+                    }
+                });
             }
         }
         (old, new) => {
@@ -87,6 +99,21 @@ pub fn load(paths: &Paths, context: u32, line_limit: usize) -> Result<CommitDeta
         texts,
         base: None,
     })
+}
+
+/// A file or folder that couldn't be read, with the reason. `there` says
+/// which sides have it.
+fn unreadable(path: &BString, there: [bool; 2], why: &str) -> (FileDiff, FileTexts) {
+    let status = match there {
+        [false, _] => FileStatus::Added,
+        [_, false] => FileStatus::Deleted,
+        _ => FileStatus::Modified,
+    };
+    let [old, new] = there.map(|there| there.then(|| path.clone()));
+    let mut f = FileDiff::new(status, old, new);
+    let why = crate::util::one_line(why, 1000);
+    f.error = Some(format!("Not compared: {why}"));
+    (f, FileTexts::default())
 }
 
 /// What one side of a file holds.
@@ -124,12 +151,9 @@ fn contents(side: &Side) -> Result<Option<Contents>> {
             bytes: bytes.clone(),
             mode: "100644",
         })),
-        Side::File(path) => match Entry::File.read(path) {
-            // The file was deleted after terdiff started. It shows up as
-            // a deleted or an added file until it's back.
-            Err(e) if not_found(&e) => Ok(None),
-            r => r.map(Some),
-        },
+        // If the file was deleted after terdiff started, it shows up as a
+        // deleted or an added file until it's back.
+        Side::File(path) => Entry::File.read_if_there(path),
     }
 }
 
@@ -149,6 +173,14 @@ enum Entry {
 }
 
 impl Entry {
+    /// What the file holds, or `None` if it has been deleted.
+    fn read_if_there(self, path: &Path) -> Result<Option<Contents>> {
+        match self.read(path) {
+            Err(e) if not_found(&e) => Ok(None),
+            r => r.map(Some),
+        }
+    }
+
     fn read(self, path: &Path) -> Result<Contents> {
         let context = || format!("could not read {}", path.display());
         Ok(match self {
@@ -171,6 +203,34 @@ impl Entry {
     }
 }
 
+/// What `list` found in a folder.
+#[derive(Default)]
+struct Listing {
+    files: BTreeMap<BString, Entry>,
+    /// The files and folders inside it that can't be read, with the
+    /// reasons.
+    unreadable: BTreeMap<BString, String>,
+}
+
+impl Listing {
+    /// Whether `path` is in a folder that couldn't be read.
+    fn hides(&self, path: &BString) -> bool {
+        self.unreadable.keys().any(|folder| {
+            path.strip_prefix(folder.as_slice())
+                .is_some_and(|rest| rest.starts_with(b"/"))
+        })
+    }
+
+    /// Note that the file or folder at `path` couldn't be read, unless
+    /// that's because it has been deleted.
+    fn failed(&mut self, path: BString, full: &Path, e: &std::io::Error) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            let why = format!("could not read {}: {e}", full.display());
+            self.unreadable.insert(path, why);
+        }
+    }
+}
+
 /// The files in the folder `root` and the folders inside it, by their
 /// paths from `root`, with `/` between their parts.
 ///
@@ -179,16 +239,34 @@ impl Entry {
 /// Links to folders aren't followed, so that a link can't lead around in
 /// a circle. Folders named `.git` are left out, since they hold a
 /// repository rather than its files, and so are pipes, sockets and
-/// devices, which can't be compared.
-fn list(root: &Path) -> Result<BTreeMap<BString, Entry>> {
-    let mut found = BTreeMap::new();
+/// devices, which can't be compared. This fails only if `root` itself
+/// can't be read.
+fn list(root: &Path) -> Result<Listing> {
+    let mut found = Listing::default();
     let mut todo: Vec<(std::path::PathBuf, BString)> =
         vec![(root.to_path_buf(), BString::default())];
     while let Some((dir, prefix)) = todo.pop() {
-        let entries =
-            std::fs::read_dir(&dir).with_context(|| format!("could not read {}", dir.display()))?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if prefix.is_empty() => {
+                return Err(e).with_context(|| format!("could not read {}", dir.display()));
+            }
+            Err(e) => {
+                found.failed(prefix, &dir, &e);
+                continue;
+            }
+        };
         for entry in entries {
-            let entry = entry.with_context(|| format!("could not read {}", dir.display()))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) if prefix.is_empty() => {
+                    return Err(e).with_context(|| format!("could not read {}", dir.display()));
+                }
+                Err(e) => {
+                    found.failed(prefix, &dir, &e);
+                    break;
+                }
+            };
             let name = entry.file_name();
             if name == ".git" {
                 continue;
@@ -199,16 +277,22 @@ fn list(root: &Path) -> Result<BTreeMap<BString, Entry>> {
             }
             rel.extend_from_slice(name.as_bytes());
             let path = entry.path();
-            let kind = entry
-                .file_type()
-                .with_context(|| format!("could not read {}", path.display()))?;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) => {
+                    found.failed(rel, &path, &e);
+                    continue;
+                }
+            };
             if kind.is_dir() {
                 todo.push((path, rel));
             } else if kind.is_file() {
-                found.insert(rel, Entry::File);
+                found.files.insert(rel, Entry::File);
             } else if kind.is_symlink() {
                 let to_file = std::fs::metadata(&path).is_ok_and(|m| m.is_file());
-                found.insert(rel, if to_file { Entry::File } else { Entry::Link });
+                found
+                    .files
+                    .insert(rel, if to_file { Entry::File } else { Entry::Link });
             }
         }
     }
@@ -344,6 +428,70 @@ mod tests {
             ["A deep/er/added.txt", "D gone.txt", "M src/changed.rs"]
         );
         assert_eq!(c.texts[2].new.as_deref(), Some("fn b() {}\n"));
+    }
+
+    /// Files and folders that can't be read are listed with the reason,
+    /// and the others are compared.
+    #[test]
+    fn unreadable_files_and_folders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        for (side, text) in [(&old, "old\n"), (&new, "new\n")] {
+            for f in ["a", "b", "locked/x", "locked/deep/y", "locked.txt"] {
+                write(&side.join(f), text);
+            }
+        }
+        write(&old.join("only"), "old\n");
+        let set = |path: &Path, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(path, mode).expect("chmod");
+        };
+        let locked = [new.join("b"), old.join("only"), new.join("locked")];
+        for path in &locked {
+            set(path, 0);
+        }
+        if std::fs::read(new.join("b")).is_ok() {
+            eprintln!("skipped: root can read every file");
+            return;
+        }
+        let c = load_all(&paths(&old, &new));
+        set(&locked[2], 0o755);
+        assert_eq!(
+            summary(&c),
+            ["M a", "M b", "M locked", "M locked.txt", "D only"]
+        );
+        let errors: Vec<Option<&str>> = c.files.iter().map(|f| f.error.as_deref()).collect();
+        let why = |path: &Path| {
+            format!(
+                "Not compared: could not read {}: Permission denied (os error 13)",
+                path.display()
+            )
+        };
+        let [b, only, folder] = locked.map(|path| why(&path));
+        assert_eq!(
+            errors,
+            [None, Some(&*b), Some(&*folder), None, Some(&*only)]
+        );
+
+        // The folders themselves have to be readable.
+        set(&new, 0);
+        let result = load(&paths(&old, &new), 3, DEFAULT_LINE_LIMIT);
+        set(&new, 0o755);
+        assert!(result.is_err());
+    }
+
+    /// A file that is deleted before it's read counts as not there.
+    #[test]
+    fn a_file_deleted_while_comparing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gone = dir.path().join("gone");
+        for entry in [Entry::File, Entry::Link] {
+            assert!(entry.read_if_there(&gone).expect("read").is_none());
+        }
+        let mut list = Listing::default();
+        let e = std::fs::read_dir(&gone).expect_err("no folder");
+        list.failed("gone".into(), &gone, &e);
+        assert!(list.unreadable.is_empty());
     }
 
     #[test]

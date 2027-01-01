@@ -198,23 +198,6 @@ the id. In other repositories, it shows the short id.
 
 `short_name` in `src/app/cmd.rs` only shortens names of 40 hex digits.
 
-## One unreadable file stops terdiff from comparing two folders
-
-When terdiff compares two folders and can't read one of the files in
-them, it shows no differences at all, only the error "Comparing failed:
-could not read …" in the status bar. A folder inside them that it can't
-read does the same. `diff -r` reports the file and goes on with the
-rest.
-
-To see it, make two folders with a few different files, run `chmod 000`
-on one file, and compare the folders with terdiff as a user other than
-root.
-
-The cause is in `src/terdiff/load.rs`, where `load` and `list` return
-the first error. So a file that is deleted after `list` found it and
-before `load` reads it should stop the comparison too, but nobody has
-tried that.
-
 ## Rewording a message with CRLF line ends shows `�`
 
 When a commit's message has CRLF line ends, the editor for "Reword"
