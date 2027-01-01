@@ -202,15 +202,29 @@ impl Viewer {
 
     /// Add the next piece of the text, from a pipe.
     pub fn push(&mut self, bytes: &[u8]) {
+        let old = self.text.as_str().len();
         self.text.push(bytes);
-        self.clamp();
+        self.grew(old);
     }
 
     /// The pipe has closed, and no more text comes.
     pub fn end(&mut self) {
+        let old = self.text.as_str().len();
         self.text.finish();
         self.loading = false;
+        self.grew(old);
+    }
+
+    /// The text from byte `old` on is new. If it has the first match of
+    /// the search being typed, go there, as if the query had been typed
+    /// now.
+    fn grew(&mut self, old: usize) {
         self.clamp();
+        let missing = self.prompt.as_ref().is_some_and(Prompt::missing);
+        let arrived = |s: &Search| s.arrived(self.text.as_str(), old);
+        if missing && self.search.as_ref().is_some_and(arrived) {
+            self.find_typed();
+        }
     }
 
     /// Show new text, such as the file after it changed, from the same
@@ -219,9 +233,10 @@ impl Viewer {
     pub fn set_text(&mut self, bytes: &[u8]) {
         // A log only grows, and what was there stays as it was.
         if let Some(more) = bytes.strip_prefix(self.text.as_str().as_bytes()) {
+            let old = self.text.as_str().len();
             self.text.push(more);
             self.text.finish();
-            self.clamp();
+            self.grew(old);
             return;
         }
         self.text = Text::whole(bytes, self.cfg.tab_width);
@@ -236,6 +251,8 @@ impl Viewer {
         self.selection = None;
         self.press = None;
         self.clamp();
+        // The search being typed may have its first match now, or none.
+        self.find_typed();
     }
 
     pub fn set_config(&mut self, cfg: Config) {
@@ -705,6 +722,15 @@ impl Viewer {
         let back = p.back;
         (self.scroll, self.hscroll, self.follow) = p.view;
         self.search = (!query.is_empty()).then(|| Search::new(query, back));
+        self.find_typed();
+    }
+
+    /// Go to the first match of the search being typed, if there is one,
+    /// and note what to say about it.
+    fn find_typed(&mut self) {
+        let Some(back) = self.prompt.as_ref().map(|p| p.back) else {
+            return;
+        };
         let note = self.find(back);
         if let Some(p) = &mut self.prompt {
             p.note = note;
@@ -1053,6 +1079,49 @@ mod tests {
         // It goes on from the view, not from where the match was.
         keys(&mut v, "n");
         assert_eq!(line(&v), Some(1));
+    }
+
+    #[test]
+    fn a_search_being_typed_finds_a_match_that_comes_later() {
+        let missing = |v: &Viewer| v.prompt.as_ref().unwrap().missing();
+        let line = |v: &Viewer| v.search.as_ref()?.current.as_ref().map(|h| h.line);
+        for follow in [false, true] {
+            let mut v = Viewer::new("standard input".into(), Config::default());
+            v.loading = true;
+            v.layout(80, 10);
+            v.push(numbered(40).as_bytes());
+            keys(&mut v, if follow { "G/needle" } else { "/needle" });
+            assert!(missing(&v));
+            // The match comes in two pieces.
+            v.push(b"a nee");
+            assert!(missing(&v));
+            assert_eq!(v.scroll, if follow { 31 } else { 0 });
+            v.push(b"dle\n");
+            assert!(!missing(&v));
+            assert_eq!(line(&v), Some(40));
+            assert_eq!(v.scroll, 31);
+            // Later ones don't move the view from the first.
+            v.push(format!("{}needle\n", numbered(40)).as_bytes());
+            assert_eq!((line(&v), v.scroll), (Some(40), 31));
+            press(&mut v, KeyCode::Enter);
+            assert_eq!(v.message, None);
+        }
+
+        // Esc still goes back to where the view was.
+        let mut v = viewer(&numbered(40));
+        v.layout(80, 10);
+        keys(&mut v, "5g/needle");
+        v.set_text(format!("{}needle\n", numbered(40)).as_bytes());
+        assert_eq!((line(&v), missing(&v)), (Some(40), false));
+        press(&mut v, KeyCode::Esc);
+        assert_eq!(v.scroll, 4);
+
+        // A file that's replaced can lose the match, or bring one.
+        keys(&mut v, "/needle");
+        v.set_text(b"nothing\n");
+        assert_eq!((line(&v), missing(&v)), (None, true));
+        v.set_text(b"a\nneedle\n");
+        assert_eq!((line(&v), missing(&v)), (Some(1), false));
     }
 
     #[test]

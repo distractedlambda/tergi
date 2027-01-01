@@ -63,6 +63,23 @@ impl Search {
         out
     }
 
+    /// Whether `text`, which had no match in its first `old` bytes, has one
+    /// now that more has come. It only looks at what's new, and at the end
+    /// of the old text, where a match may start.
+    pub fn arrived(&self, text: &str, old: usize) -> bool {
+        // As in `in_line`, a match takes up to four times its bytes in
+        // lowercase.
+        let from = old.saturating_sub(4 * self.needle.len());
+        let mut folded = Folded::default();
+        let mut found = Vec::new();
+        text[text.floor_char_boundary(from)..]
+            .split('\n')
+            .any(|line| {
+                self.find(line, &mut folded, &mut found);
+                !found.is_empty()
+            })
+    }
+
     fn find(&self, line: &str, folded: &mut Folded, out: &mut Vec<Range<usize>>) {
         out.clear();
         if self.needle.is_empty() {
@@ -195,6 +212,34 @@ mod tests {
         // Matches don't overlap.
         assert_eq!(found("aa", "aaaaa"), [(0, 2), (2, 4)]);
         assert!(found("", "a").is_empty());
+    }
+
+    #[test]
+    fn finds_a_match_that_arrives_in_pieces() {
+        for (query, text) in [
+            ("needle", "a\nsome Needle\nb"),
+            ("日本", "日 日本 本"),
+            // Its lowercase is longer.
+            ("i\u{307}s", "an İs"),
+            ("x", "-\nx"),
+        ] {
+            let s = Search::new(query.into(), false);
+            let whole = |end: usize| {
+                text[..end]
+                    .lines()
+                    .any(|l| !s.in_line(l, l.len()).is_empty())
+            };
+            let ends = (0..=text.len()).filter(|&i| text.is_char_boundary(i));
+            for old in ends.clone().filter(|&i| !whole(i)) {
+                for end in ends.clone().filter(|&i| i >= old) {
+                    assert_eq!(
+                        s.arrived(&text[..end], old),
+                        whole(end),
+                        "{query} {old} {end}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

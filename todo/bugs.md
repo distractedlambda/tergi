@@ -80,15 +80,6 @@ looks like a race. One guess is a working directory load that started
 before the unstage finished, which dropped the fold that `MoveFolds`
 moved (see "Folding" in `design/diffs.md`). The cause is unknown.
 
-## "No matches" in tess stays after a pipe brings one
-
-Type a search in tess that finds nothing yet, while a pipe is still
-bringing text. When the text comes that has a match, the match is marked,
-but the bar still says "No matches", and Enter says "Not found". The next
-key in the prompt, or `n`, finds it. `Prompt::note` in `src/tess/mod.rs`
-is what the search found when the last key was typed, and new text
-doesn't change it.
-
 ## A small file can show without colors in tess for a moment
 
 tess lexes a text of up to 1 MiB before it draws it, so that it never

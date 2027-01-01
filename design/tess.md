@@ -149,6 +149,13 @@ lowercase is as long as the line, so its matches are where they are in
 the lowercase. Any other line keeps where each character's lowercase
 starts, since some get longer.
 
+While the query being typed has no match, each new piece of the text is
+searched as it comes (`Search::arrived`), and only the piece, so that a
+pipe with much to bring isn't searched from its start each time. The
+first match to come is gone to, as if the query had been typed then. A
+file that changes other than by growing is searched again from the
+screen.
+
 Every match gets the theme's `find` background, and the one the search
 is at is drawn in reverse, as in terdown.
 
