@@ -330,3 +330,14 @@ To see it, run `git am` on a patch that conflicts and start tergi.
 Both commands keep their state in `.git/rebase-apply`. `state_in` in
 `src/git/rebase.rs` doesn't check for the file `applying` in it, which
 only `git am` makes.
+
+## The command palette draws over its frame in a short window
+
+In a window with fewer than about 22 rows, the palette's list goes on
+over its bottom border and the hint bar below. The rows after that are
+off the screen, and the selection can move to them.
+
+To see it, press Ctrl+P in a window with 18 rows.
+
+The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
+height of its frame is limited to the window's, but `list_h` isn't.
