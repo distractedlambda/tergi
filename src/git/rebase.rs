@@ -327,7 +327,7 @@ async fn remove_scratch_dir(git: &Git) {
     let Ok(git_dir) = git_dir(git).await else {
         return;
     };
-    if matches!(state_in(&git_dir), RepoState::Rebase { .. }) {
+    if matches!(state_in(&git_dir, None), RepoState::Rebase { .. }) {
         return;
     }
     // Leftover files do no harm, so a failure here isn't worth reporting.
@@ -1009,7 +1009,7 @@ pub async fn edit_contents(git: &Git, exe: &Path, id: ObjectId) -> Result<(Editi
     let git_dir = git_dir(git).await?;
     let on_branch = git.read(&["symbolic-ref", "-q", "HEAD"]).await.is_ok();
     let rebase = if head(git).await? == Some(id) {
-        match state_in(&git_dir) {
+        match state(git).await {
             RepoState::Clean => false,
             RepoState::Rebase { .. } if stopped_for_edit(&git_dir, id) => true,
             _ => bail!("Something is in progress. Continue or abort it first."),
@@ -1255,14 +1255,53 @@ impl RepoState {
     }
 }
 
+/// A cherry-pick or revert that is stopped at a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picking {
+    CherryPick,
+    Revert,
+}
+
+/// Ask git for the cherry-pick or revert that is stopped at a commit, in a
+/// repository with the reftable format. Git keeps `CHERRY_PICK_HEAD` and
+/// `REVERT_HEAD` in the tables there, where `state_in` can't see them.
+/// With any other format, this is `None`.
+pub async fn picking_in_tables(git: &Git) -> Option<Picking> {
+    if !uses_tables(&git_dir(git).await.ok()?) {
+        return None;
+    }
+    let out = git
+        .read_text(&[
+            "for-each-ref",
+            "--include-root-refs",
+            "--format=%(refname)",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+        ])
+        .await
+        .ok()?;
+    match out.lines().next()? {
+        "CHERRY_PICK_HEAD" => Some(Picking::CherryPick),
+        "REVERT_HEAD" => Some(Picking::Revert),
+        _ => None,
+    }
+}
+
+fn uses_tables(git_dir: &Path) -> bool {
+    git_dir.join("reftable").is_dir()
+}
+
 pub async fn state(git: &Git) -> RepoState {
     let Ok(dir) = git_dir(git).await else {
         return RepoState::Clean;
     };
-    state_in(&dir)
+    state_in(&dir, picking_in_tables(git).await)
 }
 
-pub fn state_in(git_dir: &Path) -> RepoState {
+/// What is in progress in the repository. This only looks at files, so
+/// that the app can call it while it handles an event. What
+/// `picking_in_tables` found comes along, since no file says it.
+pub fn state_in(git_dir: &Path, in_tables: Option<Picking>) -> RepoState {
     let read = |p: &Path| {
         std::fs::read_to_string(p)
             .ok()
@@ -1297,13 +1336,21 @@ pub fn state_in(git_dir: &Path) -> RepoState {
         }
     }
     if git_dir.join("MERGE_HEAD").exists() {
-        RepoState::Merge
+        return RepoState::Merge;
+    }
+    let picking = if uses_tables(git_dir) {
+        in_tables
     } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
-        RepoState::CherryPick(Sequence::Stopped)
+        Some(Picking::CherryPick)
     } else if git_dir.join("REVERT_HEAD").exists() {
-        RepoState::Revert(Sequence::Stopped)
+        Some(Picking::Revert)
     } else {
-        sequence_in(git_dir).unwrap_or(RepoState::Clean)
+        None
+    };
+    match picking {
+        Some(Picking::CherryPick) => RepoState::CherryPick(Sequence::Stopped),
+        Some(Picking::Revert) => RepoState::Revert(Sequence::Stopped),
+        None => sequence_in(git_dir).unwrap_or(RepoState::Clean),
     }
 }
 
@@ -1322,15 +1369,8 @@ fn sequence_in(git_dir: &Path) -> Option<RepoState> {
         .map(<[u8]>::trim_ascii)
         .filter(|l| !l.is_empty());
     let verb = lines.next()?.split(u8::is_ascii_whitespace).next()?;
-    // With the reftable format, git keeps the two refs in the tables, so
-    // we can't tell whether they are gone. Skipping has to be possible if
-    // they aren't.
-    let sequence = if git_dir.join("reftable").is_dir() {
-        Sequence::Stopped
-    } else {
-        Sequence::Between {
-            left: lines.count(),
-        }
+    let sequence = Sequence::Between {
+        left: lines.count(),
     };
     match verb {
         b"pick" | b"p" => Some(RepoState::CherryPick(sequence)),

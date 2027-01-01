@@ -891,7 +891,7 @@ fn rebase_of_a_branch_whose_name_is_not_utf8() {
     let d = dir.path().join("rebase-merge");
     std::fs::create_dir(&d).expect("mkdir");
     std::fs::write(d.join("head-name"), b"refs/heads/caf\xe9\n").expect("write");
-    match rebase::state_in(dir.path()) {
+    match rebase::state_in(dir.path(), None) {
         RepoState::Rebase { head_name, .. } => {
             assert_eq!(head_name, Some(BString::from(&b"caf\xe9"[..])));
         }

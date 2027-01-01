@@ -10,6 +10,7 @@ use bstr::{BStr, BString, ByteSlice as _};
 
 use super::cli::Git;
 use crate::git::ObjectId;
+use crate::git::rebase::{self, Picking};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
@@ -159,6 +160,9 @@ pub struct Refs {
     pub remote_branches: Vec<RemoteBranch>,
     pub tags: Vec<Tag>,
     pub stashes: Vec<Stash>,
+    /// A cherry-pick or revert that is stopped at a commit, if the refs
+    /// are in reftables, which are the only place that says so.
+    pub picking: Option<Picking>,
 }
 
 impl Refs {
@@ -238,6 +242,7 @@ impl Refs {
             .ok()
             .and_then(|o| ObjectId::from_hex(o.text().trim().as_bytes()).ok());
         refs.stashes = load_stashes(git).await.unwrap_or_default();
+        refs.picking = rebase::picking_in_tables(git).await;
         Ok(refs)
     }
 
@@ -453,6 +458,7 @@ mod tests {
                     message: String::new(),
                 })
                 .collect(),
+            picking: None,
         };
         let hidden = Hidden {
             refs: [

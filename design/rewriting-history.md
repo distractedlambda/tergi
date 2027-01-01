@@ -228,8 +228,11 @@ either ref, `sequence_in` reads that list. Its first line starts with
 `pick` or `revert`, and names the commit that is already done. The state
 is then `Sequence::Between`, with the number of commits after it, which
 the banner shows. When the last commit is committed by hand, git deletes
-the `sequencer` folder as well. With the reftable format the two refs
-aren't files, so the state is always `Sequence::Stopped` there.
+the `sequencer` folder as well.
+
+With the reftable format, git keeps the two refs in the tables rather
+than in files. Only git can read those, so `picking_in_tables` asks it
+when the refs load, and `Refs::picking` has the answer for `state_in`.
 
 When the state isn't `Clean`, the banner shows it, with Continue, Skip
 and Abort buttons. The git menu that `,` opens has the same three. Skip

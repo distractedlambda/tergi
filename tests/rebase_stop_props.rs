@@ -784,7 +784,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
         } else {
             ids[k].clone()
         };
-        let state = rebase::state_in(&git_dir);
+        let state = rebase::state_in(&git_dir, None);
         prop_assert_eq!(
             &state,
             &RepoState::Rebase {
@@ -806,7 +806,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
         if abort {
             rt.block_on(rebase::abort_op(&s.git, &state))
                 .map_err(|e| fail("aborting", &e))?;
-            prop_assert_eq!(rebase::state_in(&git_dir), RepoState::Clean);
+            prop_assert_eq!(rebase::state_in(&git_dir, None), RepoState::Clean);
             prop_assert!(!s.file(".git/tergi").exists(), ".git/tergi is still there");
             prop_assert_eq!(snapshot(&s), before);
             return Ok(());
@@ -863,7 +863,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
         stop = sim.run();
     }
 
-    prop_assert_eq!(rebase::state_in(&git_dir), RepoState::Clean);
+    prop_assert_eq!(rebase::state_in(&git_dir, None), RepoState::Clean);
     prop_assert!(!s.file(".git/tergi").exists(), ".git/tergi is still there");
     prop_assert_eq!(s.sh(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
     let got: Vec<(Tree, String)> = s

@@ -82,6 +82,16 @@ impl Scratch {
         if non_utf8_file_names() {
             return true;
         }
+        let moved = self.move_to_reftable();
+        if !moved {
+            eprintln!("this file system rejects names that aren't UTF-8");
+        }
+        moved
+    }
+
+    /// Move the repository to the reftable format. Returns false if this
+    /// git is too old to do that.
+    pub fn move_to_reftable(&self) -> bool {
         let out = Command::new("git")
             .current_dir(&self.root)
             .args(["refs", "migrate", "--ref-format=reftable"])
@@ -89,8 +99,7 @@ impl Scratch {
             .expect("run git");
         if !out.status.success() {
             eprintln!(
-                "skipped: this file system rejects names that aren't UTF-8, \
-                 and this git can't move the repository to reftable: {}",
+                "skipped: this git can't move the repository to reftable: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }

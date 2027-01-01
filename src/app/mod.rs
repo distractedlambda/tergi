@@ -1508,6 +1508,8 @@ impl App {
 
     fn on_refs(&mut self, refs: Refs) {
         self.rebuild_sidebar(Some(refs));
+        // The refs can say that something is in progress.
+        self.read_repo_state();
         self.update_tips();
     }
 
@@ -2115,7 +2117,7 @@ impl App {
         if self.terdiff.is_some() {
             return;
         }
-        self.repo_state = rebase::state_in(&self.repo.git_dir);
+        self.repo_state = rebase::state_in(&self.repo.git_dir, self.refs.picking);
         if self.editing.as_ref().is_some_and(|e| e.rebase)
             && !matches!(self.repo_state, RepoState::Rebase { .. })
         {

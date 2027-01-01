@@ -304,23 +304,82 @@ fn aborting_says_what_happens_to_the_commits() {
     assert_eq!(s.log(), ["main", "base"]);
 }
 
-/// With the reftable format, `CHERRY_PICK_HEAD` isn't a file, so it can't
-/// tell a pick that stopped from one that the user committed.
+/// The subjects in the list needn't be UTF-8.
 #[test]
-fn a_sequence_in_a_reftable_repository_can_be_skipped() {
+fn a_sequence_with_a_subject_that_is_not_utf8() {
     let dir = tempfile::tempdir().expect("tempdir");
-    for d in ["reftable", "sequencer"] {
-        std::fs::create_dir(dir.path().join(d)).expect("mkdir");
-    }
+    std::fs::create_dir(dir.path().join("sequencer")).expect("mkdir");
     std::fs::write(
         dir.path().join("sequencer/todo"),
         b"pick 1a2b3c4 caf\xe9\npick 2b3c4d5 two\n",
     )
     .expect("write");
     assert_eq!(
-        rebase::state_in(dir.path()),
-        RepoState::CherryPick(Sequence::Stopped)
+        rebase::state_in(dir.path(), None),
+        RepoState::CherryPick(Sequence::Between { left: 1 })
     );
+}
+
+/// With the reftable format, `CHERRY_PICK_HEAD` and `REVERT_HEAD` aren't
+/// files.
+#[tokio::test]
+async fn stops_in_a_reftable_repository() {
+    for revert in [false, true] {
+        let (s, ids, _) = conflicting(revert);
+        if !s.move_to_reftable() {
+            return;
+        }
+        assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+        // A single commit, which has no `sequencer` folder.
+        let two = [ids[1].clone()];
+        let before = s.log();
+        for abort in [true, false] {
+            let r = if revert {
+                ops::revert(&s.git, &two).await
+            } else {
+                ops::cherry_pick(&s.git, &two).await
+            };
+            r.expect_err("no conflict");
+            let st = rebase::state(&s.git).await;
+            assert_eq!(st, state_of(revert, Sequence::Stopped));
+            if abort {
+                rebase::abort_op(&s.git, &st).await.expect("abort");
+            } else {
+                resolve(&s);
+                rebase::continue_op(&s.git, &st).await.expect("continue");
+            }
+            assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+            assert_eq!(s.log().len(), before.len() + usize::from(!abort));
+        }
+        s.sh(&["reset", "-q", "--hard", "HEAD~"]);
+        // Several commits, which git can tell apart once the user has
+        // committed the one it stopped at.
+        commit_by_hand(&s.git, &s, &ids, revert).await;
+        let st = rebase::state(&s.git).await;
+        assert_eq!(st, state_of(revert, BETWEEN));
+    }
+}
+
+#[test]
+fn the_banner_shows_a_pick_in_a_reftable_repository() {
+    let (s, ids) = picks();
+    if !s.move_to_reftable() {
+        return;
+    }
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(5);
+    let two = ObjectId::from_hex(ids[1].as_bytes()).expect("id");
+    ui.run_cmd(Cmd::CherryPick(two));
+    ui.settle();
+    ui.key(KeyCode::Enter);
+    let screen = ui.screen();
+    assert!(screen.contains("Cherry-pick in progress"), "{screen}");
+    ui.run_cmd(Cmd::AbortOp);
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    let screen = ui.screen();
+    assert!(!screen.contains("in progress"), "{screen}");
+    assert_eq!(s.log(), ["main", "base"]);
 }
 
 /// Once the user has continued, git treats the commit made by hand as one
