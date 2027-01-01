@@ -137,3 +137,17 @@ tergi as a user other than root.
 The cause is `Workdir::load` in `src/git/workdir.rs`, which gets the
 diffs of all the files from one `git diff-files -p`. That stops at the
 file it can't read.
+
+## Rewriting fails with `rebase.autoSquash` and an `amend!` commit
+
+With `rebase.autoSquash` set to `true` and an `amend!` commit among the
+commits to replay, every rewrite fails, such as rewording a commit. The
+error is "The commits to rebase changed since tergi planned this
+rebase", though nothing changed.
+
+To see it, set `rebase.autoSquash`, make a few commits, make one more
+with `git commit --fixup=amend:<commit>`, and reword one before it.
+
+Git's todo list then has a line `fixup -C <id>`. `commit_of` in
+`src/git/rebase.rs` takes the word after the command as the commit id,
+so it gets `-C`, and the list doesn't match the plan.
