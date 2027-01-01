@@ -317,3 +317,16 @@ tergi, put the object back and refresh.
 `update_tips` in `src/app/mod.rs` only starts a walk when the tips or
 HEAD differ from those of the last walk, whether or not it
 succeeded.
+
+## A `git am` in progress is shown as a rebase
+
+When `git am` stops at a patch that doesn't apply, tergi says that a
+rebase is in progress. Aborting it fails with "It looks like 'git am' is
+in progress. Cannot rebase.", and continuing reports that the rebase
+stopped again, though nothing ran.
+
+To see it, run `git am` on a patch that conflicts and start tergi.
+
+Both commands keep their state in `.git/rebase-apply`. `state_in` in
+`src/git/rebase.rs` doesn't check for the file `applying` in it, which
+only `git am` makes.
