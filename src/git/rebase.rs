@@ -338,6 +338,10 @@ async fn finish(git: &Git, result: Result<()>) -> Result<Outcome> {
     let stopped = matches!(state(git).await, RepoState::Rebase { .. });
     if !stopped {
         remove_scratch_dir(git).await;
+    } else if let Ok(dir) = git_dir(git).await {
+        // If this fails, the messages only keep comments that the user can
+        // delete. That's not worth failing a rebase that has started.
+        let _ = release_messages(git, &dir).await;
     }
     match result {
         Ok(()) if stopped => Ok(Outcome::Stopped),
@@ -434,7 +438,9 @@ fn keep_ref_updates(ours: &[u8], theirs: &[u8]) -> Vec<u8> {
 
 pub async fn continue_rebase(git: &Git) -> Result<Outcome> {
     if let Ok(dir) = git_dir(git).await {
-        adopt_messages(git, &dir.join("rebase-merge")).await?;
+        let dir = dir.join("rebase-merge");
+        take_back_messages(&dir)?;
+        adopt_messages(git, &dir).await?;
     }
     let r = git.run(&[&REBASE[..], &["--continue"]].concat()).await;
     let r = r.map(|_| ());
@@ -444,6 +450,7 @@ pub async fn continue_rebase(git: &Git) -> Result<Outcome> {
 pub async fn skip_rebase(git: &Git) -> Result<Outcome> {
     if let Ok(dir) = git_dir(git).await {
         let dir = dir.join("rebase-merge");
+        take_back_messages(&dir)?;
         drop_amend_line(&dir)?;
         strip_head(git, &dir).await?;
         restart_fixup_chain(&dir)?;
@@ -456,6 +463,98 @@ pub async fn skip_rebase(git: &Git) -> Result<Outcome> {
 /// The comment character of `REBASE`.
 const COMMENT: &[u8] = b"\x01";
 
+/// The messages in `.git/rebase-merge/` that git goes on with after a
+/// stop. The second is the one that a chain of fixups builds up.
+const MESSAGES: [&str; 2] = ["message", "message-squash"];
+
+fn write_message(path: &Path, text: &[u8]) -> Result<()> {
+    std::fs::write(path, text).context("could not write the message")
+}
+
+/// Where `release_messages` keeps one of the `MESSAGES` as git left it.
+fn kept(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("tergi-{name}"))
+}
+
+/// Make the messages that a rebase of ours left for the next commit fit
+/// the user's settings, when it stops.
+///
+/// The user may go on in a terminal, with `git rebase --continue` or
+/// `git commit`. Git then takes comments that start with `COMMENT` for
+/// text. So we take out the list of conflicts, and the comments in the
+/// messages of a fixup chain get the user's own comment character.
+async fn release_messages(git: &Git, git_dir: &Path) -> Result<()> {
+    let dir = git_dir.join("rebase-merge");
+    // `git commit` reads this one.
+    let merge_msg = git_dir.join("MERGE_MSG");
+    if let Some(texts) = chain_messages(&dir) {
+        let comment = user_comment(git).await;
+        for (name, text) in MESSAGES.iter().zip(texts) {
+            std::fs::write(kept(&dir, name), &text).context("could not keep the message")?;
+            write_message(&dir.join(name), &replace_comments(&text, COMMENT, &comment))?;
+        }
+        if let Ok(text) = std::fs::read(&merge_msg) {
+            write_message(&merge_msg, &replace_comments(&text, COMMENT, &comment))?;
+        }
+        return Ok(());
+    }
+    for path in [dir.join("message"), merge_msg] {
+        if let Ok(text) = std::fs::read(&path)
+            && let Some(end) = conflicts_start(&text)
+            && text[end..].starts_with(COMMENT)
+        {
+            write_message(&path, &text[..end])?;
+        }
+    }
+    Ok(())
+}
+
+/// The `MESSAGES`, if the rebase stopped in a chain of fixups.
+///
+/// The second can be left over from an earlier chain. Only when a commit
+/// of the chain conflicts do both start with the same line, git's comment
+/// that says how many messages there are.
+fn chain_messages(dir: &Path) -> Option<[Vec<u8>; 2]> {
+    let [message, squash] = MESSAGES.map(|f| std::fs::read(dir.join(f)).unwrap_or_default());
+    let first = |text: &[u8]| text.split(|&b| b == b'\n').next().map(<[u8]>::to_vec);
+    (!squash.is_empty() && first(&message) == first(&squash)).then_some([message, squash])
+}
+
+/// Undo what `release_messages` did to the messages of a fixup chain, if
+/// they are still as it left them. The comments in them can be told from
+/// the user's own lines again then, such as `# Heading`.
+fn take_back_messages(dir: &Path) -> Result<()> {
+    let Some(now) = chain_messages(dir) else {
+        return Ok(());
+    };
+    let before = MESSAGES.map(|f| std::fs::read(kept(dir, f)).unwrap_or_default());
+    let same = before.iter().zip(&now).all(|(before, now)| {
+        first_comment(now).is_some_and(|c| replace_comments(before, COMMENT, c) == *now)
+    });
+    if same {
+        for (name, text) in MESSAGES.iter().zip(before) {
+            write_message(&dir.join(name), &text)?;
+        }
+    }
+    Ok(())
+}
+
+/// What git starts comments with in the user's own commands.
+async fn user_comment(git: &Git) -> Vec<u8> {
+    let names = r"^core\.comment(char|string)$";
+    let out = git.read(&["config", "-z", "--get-regexp", names]).await;
+    let set = out.ok().and_then(|out| {
+        // The one that git reads last wins.
+        let last = out.stdout.strip_suffix(b"\0")?.rsplit(|&b| b == 0).next()?;
+        let at = last.iter().position(|&b| b == b'\n')?;
+        Some(last[at + 1..].to_vec())
+    });
+    // With `auto`, git picks a character only once it has the message. In
+    // a rebase it uses `#`.
+    set.filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case(b"auto"))
+        .unwrap_or_else(|| b"#".to_vec())
+}
+
 /// Make the messages that a stopped rebase left for the next commit fit
 /// the settings in `REBASE`.
 ///
@@ -463,21 +562,18 @@ const COMMENT: &[u8] = b"\x01";
 /// its comments with the user's comment character. With `REBASE`, git
 /// would take them for text and commit them.
 async fn adopt_messages(git: &Git, dir: &Path) -> Result<()> {
-    let [message, squash] = ["message", "message-squash"].map(|f| dir.join(f));
-    let write =
-        |path: &Path, text| std::fs::write(path, text).context("could not write the message");
     // A fixup or squash conflicted. Its message and the one that the next
     // in the chain adds to both start with a comment.
-    if let Ok(text) = std::fs::read(&squash) {
-        if let Some(comment) = first_comment(&text).filter(|c| *c != COMMENT) {
-            write(&squash, replace_comments(&text, comment))?;
-            if let Ok(text) = std::fs::read(&message) {
-                write(&message, replace_comments(&text, comment))?;
+    if let Some(texts) = chain_messages(dir) {
+        for (name, text) in MESSAGES.iter().zip(texts) {
+            if let Some(comment) = first_comment(&text).filter(|c| *c != COMMENT) {
+                write_message(&dir.join(name), &replace_comments(&text, comment, COMMENT))?;
             }
         }
         return Ok(());
     }
     // Otherwise the only comments are the list of conflicts at the end.
+    let message = dir.join("message");
     let Ok(text) = std::fs::read(&message) else {
         return Ok(());
     };
@@ -492,7 +588,7 @@ async fn adopt_messages(git: &Git, dir: &Path) -> Result<()> {
     {
         return Ok(());
     }
-    write(&message, text[..end].to_vec())
+    write_message(&message, &text[..end])
 }
 
 /// What the comments start with in the message of a fixup chain. Git always
@@ -502,17 +598,18 @@ fn first_comment(text: &[u8]) -> Option<&[u8]> {
     text.split(|&b| b == b' ').next().filter(|c| !c.is_empty())
 }
 
-/// Make the comments in the message of a fixup chain start with `COMMENT`.
+/// Make the comments in the message of a fixup chain that start with
+/// `comment` start with `with` instead.
 /// Git puts a space or a tab after the comment character unless the line
 /// is empty, so a line such as `#42 Fix the crash` isn't a comment. We
 /// can't tell a line such as `# Heading` from one, so it goes, as it
 /// would with git alone.
-fn replace_comments(text: &[u8], comment: &[u8]) -> Vec<u8> {
+fn replace_comments(text: &[u8], comment: &[u8], with: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for line in text.split_inclusive(|&b| b == b'\n') {
         match line.strip_prefix(comment) {
             Some(rest) if matches!(rest.first(), None | Some(b' ' | b'\t' | b'\n')) => {
-                out.extend(COMMENT);
+                out.extend(with);
                 out.extend(rest);
             }
             _ => out.extend(line),
@@ -582,7 +679,7 @@ async fn strip_head(git: &Git, dir: &Path) -> Result<()> {
         return Ok(());
     };
     let (headers, message) = raw.split_at(end + 2);
-    let message = replace_comments(message, comment);
+    let message = replace_comments(message, comment, COMMENT);
     if !message.starts_with(COMMENT) {
         return Ok(());
     }

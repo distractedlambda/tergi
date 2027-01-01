@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use common::Scratch;
 use tergi::git::ObjectId;
-use tergi::git::rebase::{self, Action, Outcome, RepoState};
+use tergi::git::rebase::{self, Action, Outcome, Plan, RepoState};
 use tergi::util::fs_path;
 
 fn exe() -> PathBuf {
@@ -752,6 +752,140 @@ async fn goes_on_with_a_chain_of_fixups_from_a_terminal() {
                 assert_eq!(parts.count(), 2, "{case}");
             }
         }
+    }
+}
+
+/// Go on with a stopped rebase as from a terminal, without tergi's
+/// settings, and check that it finishes.
+fn finish_in_terminal(s: &Scratch, how: &[&str]) {
+    for args in how.split(|a| *a == "&&") {
+        let out = std::process::Command::new("git")
+            .current_dir(s.path())
+            .env("GIT_EDITOR", "true")
+            .args(args)
+            .output()
+            .expect("run git");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {err}");
+    }
+    assert!(!s.file(".git/rebase-merge").exists(), "{how:?}");
+}
+
+/// tergi's rebases have a comment character of their own. When one stops,
+/// the user may go on in a terminal, where git knows nothing of it.
+#[tokio::test]
+async fn a_terminal_can_continue_a_rebase_that_tergi_started() {
+    for settings in [
+        &[][..],
+        &[("core.commentChar", ";")],
+        &[("core.commentChar", "auto")],
+    ] {
+        for how in [
+            &["rebase", "--continue"][..],
+            &["commit", "-q", "&&", "rebase", "--continue"],
+        ] {
+            let s = Scratch::new();
+            s.write("f.txt", "a\n");
+            s.commit_all("a");
+            s.sh(&["checkout", "-q", "-b", "side"]);
+            s.write("f.txt", "side\n");
+            s.commit_all("Change f\n\n#42 is fixed");
+            s.sh(&["checkout", "-q", "main"]);
+            s.write("f.txt", "main\n");
+            s.commit_all("b");
+            s.sh(&["checkout", "-q", "side"]);
+            for (key, value) in settings {
+                s.sh(&["config", key, value]);
+            }
+            let r = rebase::rebase_onto(&s.git, "refs/heads/main").await;
+            assert_eq!(r.expect("rebase"), Outcome::Stopped);
+            s.write("f.txt", "both\n");
+            s.sh(&["add", "f.txt"]);
+            finish_in_terminal(&s, how);
+            let text = message(&s, "HEAD");
+            // Git itself may strip the second line, which looks like a
+            // comment.
+            assert!(
+                ["Change f", "Change f\n\n#42 is fixed"].contains(&text.as_str()),
+                "{settings:?} {how:?}: {text:?}"
+            );
+        }
+    }
+}
+
+/// The plan that melds all but the last commit of `chain` into its target.
+async fn fixup_chain(s: &Scratch) -> Plan {
+    let target = s.sh(&["rev-parse", "HEAD~4"]);
+    let mut plan = rebase::plan_from(&s.git, id(target.trim()))
+        .await
+        .expect("plan");
+    let other = plan.steps.remove(1);
+    plan.steps.push(other);
+    for step in &mut plan.steps[1..4] {
+        step.action = Action::Fixup;
+    }
+    plan
+}
+
+/// Like `chain`, for `fixup_chain`, but with the given messages for the
+/// target and for each fixup.
+fn chain_of(target: &str, fixup: &str, conflict: usize) -> Scratch {
+    let s = Scratch::new();
+    s.write("f.txt", "a\n");
+    s.commit_all("a");
+    s.write("t.txt", "t\n");
+    commit_as_is(&s, target);
+    s.write("f.txt", "b\n");
+    s.commit_all("other");
+    for i in 0..3 {
+        if i == conflict {
+            s.write("f.txt", "c\n");
+        } else {
+            s.write(&format!("{i}.txt"), "x\n");
+        }
+        commit_as_is(&s, fixup);
+    }
+    s
+}
+
+fn resolve_chain(s: &Scratch) {
+    s.write("f.txt", "a\n");
+    s.write("t.txt", "resolved\n");
+    s.sh(&["add", "-A"]);
+}
+
+#[tokio::test]
+async fn a_terminal_can_continue_a_chain_of_fixups_that_tergi_started() {
+    for comment in ["#", ";"] {
+        for conflict in 0..3 {
+            let s = chain_of("Target\n\nbody", "More\n\nof it", conflict);
+            s.sh(&["config", "core.commentChar", comment]);
+            let plan = fixup_chain(&s).await;
+            let r = rebase::run(&s.git, &plan, &exe()).await.expect("run");
+            assert_eq!(r, Outcome::Stopped);
+            resolve_chain(&s);
+            finish_in_terminal(&s, &["rebase", "--continue"]);
+            let case = format!("{comment}, conflict {conflict}");
+            assert_eq!(message(&s, "HEAD~"), "Target\n\nbody", "{case}");
+            assert_eq!(message(&s, "HEAD"), "other", "{case}");
+        }
+    }
+}
+
+/// When tergi itself goes on, the messages are as they were, so that the
+/// user's own lines can be told from git's comments.
+#[tokio::test]
+async fn continuing_a_chain_of_fixups_keeps_lines_that_look_like_comments() {
+    for conflict in 0..3 {
+        let s = chain_of(HASH_MESSAGE, "# More\n\n# of it", conflict);
+        let plan = fixup_chain(&s).await;
+        let r = rebase::run(&s.git, &plan, &exe()).await.expect("run");
+        assert_eq!(r, Outcome::Stopped);
+        resolve_chain(&s);
+        let st = rebase::state(&s.git).await;
+        let r = rebase::continue_op(&s.git, &st).await.expect("continue");
+        assert_eq!(r, Outcome::Done);
+        assert_eq!(message(&s, "HEAD~"), HASH_MESSAGE, "conflict {conflict}");
     }
 }
 

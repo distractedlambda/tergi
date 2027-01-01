@@ -181,28 +181,3 @@ To see it, press `i` on a commit in a window with 9 rows.
 
 `layout` in `src/ui/draw.rs` always keeps 5 lines of the pane for the
 text around the rows (`Areas::planner_rows`).
-
-## Comments stay in the message when a terminal continues tergi's rebase
-
-tergi runs its rebases with `\x01` as the comment character, so when one
-of them stops at a conflict, the list of conflicting files in
-`.git/rebase-merge/message` starts with that. If the user then continues
-in a terminal with `git rebase --continue`, git uses the user's own
-comment character, and the list stays in the message, unless the user
-deletes it in the editor:
-
-```
-Change a
-
-^A Conflicts:
-^A	a.txt
-```
-
-To see it, rebase onto another commit in tergi so that it stops at a
-conflict, resolve and stage the file, and run
-`GIT_EDITOR=true git rebase --continue` in a terminal.
-
-The cause is `REBASE` in `src/git/rebase.rs`. When a rebase stops,
-`finish` could take the list out of the message, as `adopt_messages`
-does before tergi continues. The messages of a chain of fixups have such
-comments too.

@@ -106,6 +106,21 @@ have to change before git goes on with our settings:
   It makes the same commit again with the clean message, and puts its id
   in `rebase-merge/amend`, where git looks for the commit to amend.
 
+The other way round, the user can go on in a terminal with a rebase that
+tergi started. Git would then take our comments for text. So when a
+rebase stops, `finish` calls `release_messages`. It takes the list of
+conflicts out of `message`, and out of `MERGE_MSG`, which `git commit`
+reads. In a chain of fixups the comments have to stay, because git counts
+on them, so they get the user's comment character. That loses the
+difference between them and lines such as `# Heading`, so the files as
+they were are kept beside them, as `tergi-message` and
+`tergi-message-squash`. When tergi continues or skips and nothing has
+changed the messages since, `take_back_messages` puts those back.
+
+`message-squash` can be left over from an earlier chain. The rebase only
+stopped in a chain if `message` starts with the same line
+(`chain_messages`).
+
 Rebases that use git's apply backend need none of this, because `git am`
 adds no comments to messages.
 
