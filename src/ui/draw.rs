@@ -1822,11 +1822,8 @@ impl LineCx<'_> {
             app.cfg.tab_width,
         );
         if l.no_eol {
-            let w = width(&l.text, app.cfg.tab_width) as u16;
-            let x = tx + 2 + w.saturating_sub(det.hscroll(i, a.width) as u16);
-            if x < a.right() {
-                put(buf, x, y, "⏎̸", 2, Style::default().bg(bg).fg(t.faint));
-            }
+            let code = Rect::new(tx + 1, y, a.right().saturating_sub(tx + 1), 1);
+            self.no_eol(buf, code, i, &l.text, bg);
         }
     }
 
@@ -1908,11 +1905,24 @@ impl LineCx<'_> {
             },
         );
         if old.no_eol {
-            let w = width(shown, app.cfg.tab_width) as u16;
-            let x = tx + 2 + w.saturating_sub(hscroll as u16);
-            if x < a.right() {
-                put(buf, x, y, "⏎̸", 2, Style::default().bg(bg).fg(t.faint));
-            }
+            self.no_eol(buf, Rect::new(tx + 1, y, w, 1), i, shown, bg);
+        }
+    }
+
+    /// Mark `text`, which is drawn in `r` on row `i`, as a last line
+    /// without a newline. The mark goes one column past the text, and
+    /// scrolls with it.
+    fn no_eol(&self, buf: &mut Buffer, r: Rect, i: usize, text: &str, bg: Color) {
+        let tab = self.app.cfg.tab_width;
+        let at = width(text.strip_suffix('\r').unwrap_or(text), tab) + 1;
+        let hscroll = self.app.detail.hscroll(i, self.a.width);
+        let (x, skip) = (at.saturating_sub(hscroll), hscroll.saturating_sub(at));
+        let w = usize::from(r.width);
+        if x < w {
+            let style = Style::default().bg(bg).fg(self.app.theme.faint);
+            // `x` is less than the width, so it fits.
+            let (x, max) = (r.x + x as u16, (w - x).min(2));
+            text::draw(buf, x, r.y, "⏎̸", skip, max, tab, |_| style);
         }
     }
 
@@ -2000,6 +2010,10 @@ impl LineCx<'_> {
             emph,
             app.cfg.tab_width,
         );
+        if l.no_eol {
+            let code = Rect::new(x0 + g + 2, y, w.saturating_sub(g + 3), 1);
+            self.no_eol(buf, code, i, &l.text, bg);
+        }
     }
 
     /// The line between the two sides of the side-by-side view.

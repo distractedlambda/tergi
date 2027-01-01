@@ -3243,6 +3243,8 @@ an identifier depends on its text, so `draw_code` finds it once for each
 token rather than for each cell. A trailing
 carriage return is left out, so CRLF files don't show a stray symbol.
 Selected lines get the selection background instead.
+`LineCx::no_eol` puts `⏎̸` after a last line without a newline, in both
+views.
 
 In the unified view, an added or removed line without a partner has
 its whole text on the stronger background, as if it were one mark.

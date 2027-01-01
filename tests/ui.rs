@@ -7110,3 +7110,66 @@ fn errors_in_the_status_bar_are_on_one_line() {
     );
     assert_eq!(status_text(&ui), Some("It failed: error: a fatal: b"));
 }
+
+/// The mark of a last line without a newline, in the rows of the screen.
+fn no_eol_marks(ui: &Ui) -> Vec<String> {
+    let screen = ui.screen();
+    let marked = screen.lines().filter(|l| l.contains('⏎'));
+    marked.map(str::to_owned).collect()
+}
+
+/// The mark after a last line without a newline goes at the end of the
+/// line, however long that is, and scrolls with it.
+#[test]
+fn a_very_long_last_line_without_a_newline() {
+    for len in [65_530, 65_540, 70_000] {
+        let s = Scratch::new();
+        s.commit_all("init");
+        s.write("big.txt", &"y".repeat(len));
+        let mut ui = Ui::open(&s);
+        ui.wait_loaded(1);
+        ui.wait("the line", |u| u.screen().contains("yyyyyyyy"));
+        assert_eq!(no_eol_marks(&ui), [""; 0], "{len}");
+        let row = ui.app.detail.rows.iter();
+        let row = row
+            .clone()
+            .position(|r| matches!(r, Row::Line { .. }))
+            .expect("line");
+        let pane = ui.app.areas.detail.width;
+        ui.app.detail.hscroll_by(row, 1_000_000, pane);
+        ui.draw();
+        let marks = no_eol_marks(&ui);
+        assert!(
+            marks.len() == 1 && marks[0].contains("yyy ⏎"),
+            "{len}: {marks:?}"
+        );
+    }
+}
+
+/// Side by side, only the side without a newline at the end has the mark.
+#[test]
+fn a_missing_newline_shows_side_by_side() {
+    let s = Scratch::new();
+    s.write("f.txt", "first\nlast");
+    s.commit_all("init");
+    s.write("f.txt", "first\nlast\n");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    ui.key(KeyCode::Char('3'));
+    ui.key(KeyCode::Char('t'));
+    ui.wait("the rows", |u| {
+        u.app
+            .detail
+            .rows
+            .iter()
+            .any(|r| matches!(r, Row::Split { .. }))
+    });
+    let marks = no_eol_marks(&ui);
+    assert_eq!(marks.len(), 1, "{}", ui.screen());
+    let (left, right) = marks[0].split_once("last ⏎").expect("left side");
+    assert!(
+        !left.contains("last") && right.contains("last"),
+        "{marks:?}"
+    );
+    assert!(!right.contains('⏎'));
+}
