@@ -151,3 +151,17 @@ with `git commit --fixup=amend:<commit>`, and reword one before it.
 Git's todo list then has a line `fixup -C <id>`. `commit_of` in
 `src/git/rebase.rs` takes the word after the command as the commit id,
 so it gets `-C`, and the list doesn't match the plan.
+
+## A process that a hook leaves running blocks tergi
+
+When a hook starts a process in the background that keeps the hook's
+output open, the operation seems to go on until that process ends.
+tergi shows the spinner all that time and refuses other operations,
+although git itself finished long ago. In a shell, git returns at once.
+
+To see it, put `sleep 30 &` in `.git/hooks/post-commit` and commit.
+
+The cause is in `src/git/cli.rs`. `Git::exec` uses `wait_with_output`,
+and `Git::run_streaming` reads to the end of the output too. Both wait
+until every process that holds the pipes has closed them, not until git
+exits.
