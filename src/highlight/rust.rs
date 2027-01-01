@@ -430,8 +430,9 @@ fn is_doc_comment(comment: &str) -> bool {
 }
 
 /// Where we are in the start of an attribute, which we color up to the
-/// end of its path, as in `#![rustfmt::skip`. Finding where the attribute
-/// ends would take a parser, since it can hold anything.
+/// end of its path, as in `#![rustfmt::skip`. What follows the path is
+/// colored like any other code, up to the `]` that ends the attribute,
+/// which `lex` finds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attr {
     /// After the `#`, before `!` or `[`. We only get here when
@@ -539,6 +540,10 @@ pub fn lex(text: &str, out: &mut Tokens) {
     lex.bump(shebang);
     // Where we are in the start of an attribute, if we're in one.
     let mut attr = None;
+    // Whether each `[` that's still open starts an attribute, so that its
+    // `]` gets the same color. Brackets always pair up in Rust, even in
+    // what a macro or an attribute takes.
+    let mut brackets = Vec::new();
     while let Some(token) = lex.next() {
         let span = lex.span();
         let slice = lex.slice();
@@ -550,6 +555,9 @@ pub fn lex(text: &str, out: &mut Tokens) {
         if let (Some(at), Ok(token)) = (attr.take(), token)
             && let Some((kind, next)) = attribute(at, token, slice)
         {
+            if next == Attr::Bracket {
+                brackets.push(true);
+            }
             attr = Some(next);
             out.push(span, kind);
             continue;
@@ -557,6 +565,13 @@ pub fn lex(text: &str, out: &mut Tokens) {
         let kind = match token {
             Ok(Token::Punctuation) if slice == "#" && starts_attribute(&lex) => {
                 attr = Some(Attr::Pound);
+                Kind::Attribute
+            }
+            Ok(Token::Punctuation) if slice == "[" => {
+                brackets.push(false);
+                Kind::Punctuation
+            }
+            Ok(Token::Punctuation) if slice == "]" && brackets.pop() == Some(true) => {
                 Kind::Attribute
             }
             Ok(Token::Ident) => Kind::Identifier,
@@ -881,14 +896,17 @@ mod tests {
             ),
             [
                 "#[derive",
+                "]",
                 "#![allow",
-                "#[rustfmt::skip",
+                "]",
+                "#[rustfmt::skip]",
                 "#[",
                 "cfg",
-                "#[a::"
+                "]",
+                "#[a::]"
             ]
         );
-        assert_eq!(kinds_of("#[x] y::z", Kind::Attribute), ["#[x"]);
+        assert_eq!(kinds_of("#[x] y::z", Kind::Attribute), ["#[x]"]);
         // rustc allows whitespace and comments between `#`, `!` and `[`,
         // but a doc comment is an attribute of its own.
         assert_eq!(
@@ -897,11 +915,9 @@ mod tests {
                 ("#", Kind::Attribute),
                 ("!", Kind::Attribute),
                 ("/* a */", Kind::Comment),
-                ("[x", Kind::Attribute),
-                ("]", Kind::Punctuation),
+                ("[x]", Kind::Attribute),
                 ("#", Kind::Attribute),
-                ("[y", Kind::Attribute),
-                ("]", Kind::Punctuation),
+                ("[y]", Kind::Attribute),
                 ("#", Kind::Punctuation),
                 ("/// b", Kind::Comment),
                 ("[", Kind::Punctuation),
@@ -922,6 +938,37 @@ mod tests {
         );
     }
 
+    /// The `]` that ends an attribute has the color of its `[`, and other
+    /// brackets don't.
+    #[test]
+    fn ends_of_attributes() {
+        assert_eq!(
+            tokens("#[a([1], \"]\")] [2]"),
+            [
+                ("#[a", Kind::Attribute),
+                ("([", Kind::Punctuation),
+                ("1", Kind::Number),
+                ("],", Kind::Punctuation),
+                ("\"]\"", Kind::String),
+                (")", Kind::Punctuation),
+                ("]", Kind::Attribute),
+                ("[", Kind::Punctuation),
+                ("2", Kind::Number),
+                ("]", Kind::Punctuation),
+            ]
+        );
+        // One attribute can hold another, as in a macro's input.
+        assert_eq!(
+            kinds_of("#[a(#[b] [c])] [#[d] e]", Kind::Attribute),
+            ["#[a", "#[b]", "]", "#[d]"]
+        );
+        // Brackets that don't pair up, as in code that's being written.
+        assert_eq!(
+            kinds_of("] #[a(x) fn f(y: [u8; 2]) {} [ #[b]", Kind::Attribute),
+            ["#[a", "#[b]"]
+        );
+    }
+
     #[test]
     fn unsafe_attributes() {
         assert_eq!(
@@ -931,23 +978,25 @@ mod tests {
                 ("unsafe", Kind::Keyword),
                 ("(", Kind::Punctuation),
                 ("no_mangle", Kind::Attribute),
-                (")]", Kind::Punctuation),
+                (")", Kind::Punctuation),
+                ("]", Kind::Attribute),
                 ("#![", Kind::Attribute),
                 ("unsafe", Kind::Keyword),
                 ("(", Kind::Punctuation),
                 ("export_name", Kind::Attribute),
                 ("=", Kind::Operator),
                 ("\"f\"", Kind::String),
-                (")]", Kind::Punctuation),
+                (")", Kind::Punctuation),
+                ("]", Kind::Attribute),
                 ("#[", Kind::Attribute),
                 ("unsafe", Kind::Keyword),
-                ("]", Kind::Punctuation),
+                ("]", Kind::Attribute),
             ]
         );
         // Only the attribute itself can be wrapped in `unsafe(`.
         assert_eq!(
             kinds_of("#[a(unsafe(b))] #[a::unsafe(b)]", Kind::Attribute),
-            ["#[a", "#[a::"]
+            ["#[a", "]", "#[a::", "]"]
         );
     }
 
@@ -959,13 +1008,14 @@ mod tests {
                 Kind::Attribute
             ),
             [
-                "#[crate::a",
-                "#[self::b",
-                "#[super::c",
-                "#[::d::e",
-                "#[$crate::f",
-                "#[$m",
-                "#[a::"
+                "#[crate::a]",
+                "#[self::b]",
+                "#[super::c]",
+                "#[::d::e]",
+                "#[$crate::f]",
+                "#[$m]",
+                "#[a::",
+                "]"
             ]
         );
         // Other keywords end the path.
@@ -974,10 +1024,10 @@ mod tests {
             [
                 ("#[", Kind::Attribute),
                 ("fn", Kind::Keyword),
-                ("]", Kind::Punctuation),
+                ("]", Kind::Attribute),
                 ("#[a::", Kind::Attribute),
                 ("Self", Kind::Keyword),
-                ("]", Kind::Punctuation),
+                ("]", Kind::Attribute),
             ]
         );
     }

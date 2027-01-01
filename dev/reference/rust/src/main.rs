@@ -195,7 +195,7 @@ fn starts_attribute(toks: &[(TokenKind, Range<usize>)], i: usize) -> bool {
 /// Where we are in the start of an attribute, which tergi colors up to
 /// the end of its path, as in `#![rustfmt::skip`. The path can be wrapped
 /// in `unsafe(`, start with `::`, and have `$crate` or a macro's `$name`
-/// as a segment.
+/// as a segment. tergi also colors the `]` that ends the attribute.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attr {
     /// After the `#`, before `!` or `[`.
@@ -222,6 +222,8 @@ fn expected(text: &str) -> Expected {
     let mut want = vec![Want::Is(None); text.len()];
     let mut identifiers = Vec::new();
     let mut attr = None;
+    // Whether each open `[` starts an attribute.
+    let mut brackets = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         let (kind, r) = toks[i].clone();
@@ -240,6 +242,14 @@ fn expected(text: &str) -> Expected {
         let at = attr.take();
         let is = |states: &[Attr]| at.is_some_and(|a| states.contains(&a));
         use Attr::*;
+        let ends_attribute = match kind {
+            TokenKind::OpenBracket => {
+                brackets.push(at == Some(Pound));
+                false
+            }
+            TokenKind::CloseBracket => brackets.pop() == Some(true),
+            _ => false,
+        };
         // How many tokens this one takes up, and their color.
         let (n, color) = match kind {
             TokenKind::Bang | TokenKind::OpenBracket if at == Some(Pound) => {
@@ -274,6 +284,7 @@ fn expected(text: &str) -> Expected {
                 attr = Some(Pound);
                 (1, Want::Is(Some(Kind::Attribute)))
             }
+            TokenKind::CloseBracket if ends_attribute => (1, Want::Is(Some(Kind::Attribute))),
             TokenKind::Ident | TokenKind::UnknownPrefix => {
                 let k = word(slice);
                 if k == Kind::Identifier {
