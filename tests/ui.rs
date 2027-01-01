@@ -4514,6 +4514,34 @@ fn the_detail_pane_moves_by_file_then_hunk_then_line() {
     assert_eq!(ui.app.focus, tergi::app::Focus::History);
 }
 
+/// Terminals report `G` with Shift, but only Shift with a key that isn't
+/// a letter selects lines.
+#[test]
+fn a_capital_g_moves_without_selecting_lines() {
+    let (_s, mut ui) = two_files_two_hunks();
+    while !matches!(cursor_row(&ui), Row::File { .. }) {
+        ui.key(KeyCode::Char('j'));
+    }
+    ui.key(KeyCode::Char('l'));
+    ui.key(KeyCode::Char('l'));
+    ui.key(KeyCode::Char('g'));
+    let top = ui.app.detail.cursor;
+    ui.key_with(KeyCode::Char('G'), KeyModifiers::SHIFT);
+    let bottom = ui.app.detail.cursor;
+    assert!(bottom > top);
+    assert_eq!(ui.app.detail.anchor, None);
+
+    // Shift+End selects, and `G` keeps a selection that's already there.
+    ui.key(KeyCode::Char('g'));
+    ui.key_with(KeyCode::End, KeyModifiers::SHIFT);
+    assert_eq!(ui.app.detail.anchor, Some(top));
+    assert_eq!(ui.app.detail.cursor, bottom);
+    ui.key(KeyCode::Char('g'));
+    ui.key_with(KeyCode::Char('G'), KeyModifiers::SHIFT);
+    assert_eq!(ui.app.detail.anchor, Some(top));
+    assert_eq!(ui.app.detail.cursor, bottom);
+}
+
 /// The arrows do in the detail pane what `h` and `l` do, so the left
 /// arrow leads back to the history, as the right one leads in from it.
 #[test]

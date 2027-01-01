@@ -182,6 +182,9 @@ impl App {
     /// Movement keys for the focused list. Returns true if the key was used.
     fn nav_key(&mut self, k: KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        // Shift with a letter, such as `G`, is just the letter.
+        let extend =
+            k.modifiers.contains(KeyModifiers::SHIFT) && !matches!(k.code, KeyCode::Char(_));
         let page = |h: u16| usize::from(h.max(2)) - 1;
         #[derive(Clone, Copy)]
         enum Move {
@@ -206,7 +209,6 @@ impl App {
             let p = page(self.areas.doc.height) as isize;
             let cur = self.detail.cursor as isize;
             let (lo, hi) = self.detail.level_range();
-            let extend = k.modifiers.contains(KeyModifiers::SHIFT);
             let depth = self.detail.depth();
             // A line selection stays inside its hunk. Without one, moving
             // by lines goes on into the next hunk, in any file.
@@ -261,15 +263,12 @@ impl App {
             match self.focus {
                 Focus::Sidebar => self.sidebar_select(target),
                 Focus::History => {
-                    // Shift with a letter, such as `G`, is just the letter.
-                    if k.modifiers.contains(KeyModifiers::SHIFT)
-                        && !matches!(k.code, KeyCode::Char(_))
-                    {
+                    if extend {
                         self.start_marking();
                     }
                     self.select_history(target);
                 }
-                _ => self.detail_move_to(target, k.modifiers.contains(KeyModifiers::SHIFT)),
+                _ => self.detail_move_to(target, extend),
             }
             return true;
         }
