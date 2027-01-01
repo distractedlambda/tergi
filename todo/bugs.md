@@ -255,3 +255,18 @@ To see it, open the planner with more rows than fit and turn the wheel.
 the menu, but the next frame sets it back so that the selected row
 shows. The lists in the fetch and push dialogs are scrolled by the same
 code.
+
+## Changes in a worktree inside its bare repository's folder go unnoticed
+
+Some people keep their worktrees inside the folder of a bare repository,
+such as `repo.git/main`. tergi doesn't notice any changes to the files of
+such a worktree until something else makes it refresh.
+
+To see it, run `git init --bare repo.git`, add a worktree with
+`git -C repo.git worktree add --orphan -b main main`, start tergi in
+`repo.git/main` and write a file there from another terminal.
+
+`classify` in `src/watch.rs` checks whether a path is in the git
+directory or the common directory before it checks the working tree. The
+common directory is `repo.git` here, so every file of the worktree looks
+like a file of git's that doesn't matter.
