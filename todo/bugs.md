@@ -215,19 +215,6 @@ To see it, press Ctrl+P in a window with 18 rows.
 The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
 height of its frame is limited to the window's, but `list_h` isn't.
 
-## A byte order mark hides the first heading in terdown
-
-In a document that starts with a UTF-8 byte order mark, as some Windows
-editors write, a heading on the first line is drawn as a paragraph that
-starts with `#`, without a heading's color, and the keys that go to
-headings skip it. Front matter isn't recognized either, and comes out as
-a paragraph or a heading.
-
-To see it, run `printf '\357\273\277# Title\n' | terdown`.
-
-`text` in `src/terdown/run.rs` leaves the mark in the text, and
-pulldown-cmark doesn't skip it.
-
 ## Empty list items aren't drawn
 
 In a commit message or a document, a list item with nothing in it, such

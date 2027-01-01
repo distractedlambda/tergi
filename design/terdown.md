@@ -241,6 +241,8 @@ in the order of the tree.
 is an error on the command line. With `-`, or with no path when standard
 input isn't a terminal, it reads standard input. The keys then come from
 `/dev/tty`, or on macOS from standard output (`terminal-input.md`).
+However a document comes in, its bytes go through `text`, which takes
+away a byte order mark at the start, since pulldown-cmark doesn't.
 
 `config::watch_file` watches the file. It is the watcher of the config
 file (`config-and-themes.md`), which only reads the bytes now, so it

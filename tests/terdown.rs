@@ -329,6 +329,17 @@ fn prints_plain_text_into_a_pipe() {
         .output()
         .expect("run terdown");
     assert!(out.stdout.starts_with(b"# Title\n"));
+    // A byte order mark doesn't keep the first line from being a heading.
+    std::fs::write(&doc, "\u{feff}# Title\nText.\n").expect("write");
+    for path in [doc.to_str().expect("UTF-8"), "-"] {
+        let out = Command::new(exe())
+            .args(["terdown", path])
+            .stdin(std::fs::File::open(&doc).expect("open"))
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .output()
+            .expect("run terdown");
+        assert_eq!(out.stdout.to_str_lossy(), "# Title\n\nText.\n");
+    }
 }
 
 #[test]

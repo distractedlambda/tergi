@@ -74,9 +74,16 @@ enum Next {
 }
 
 /// The file's bytes as text. Markdown is text, but a file that isn't
-/// UTF-8 should still show what it can.
+/// UTF-8 should still show what it can. A byte order mark at the start,
+/// as some Windows editors write, isn't part of the text, and would keep
+/// the first line from being a heading or the start of front matter.
 fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    text
 }
 
 async fn run(launch: &Launch, cli: Cli) -> Result<()> {
@@ -444,4 +451,18 @@ fn print_lines(lines: impl Iterator<Item = Vec<u8>>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_has_no_byte_order_mark() {
+        assert_eq!(text(b"\xef\xbb\xbf# Title\n".to_vec()), "# Title\n");
+        assert_eq!(text(b"\xef\xbb\xbf# \xff\n".to_vec()), "# \u{fffd}\n");
+        assert_eq!(text(b"\xef\xbb\xbf".to_vec()), "");
+        // Only one at the very start is a mark.
+        assert_eq!(text("a\u{feff}b".into()), "a\u{feff}b");
+    }
 }
