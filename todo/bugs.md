@@ -342,3 +342,22 @@ with the byte 1 in its name instead of `100%+1.md`.
 
 `decode_bytes` in `src/terdown/link.rs` reads the digits with
 `u8::from_str_radix`, which allows a sign.
+
+## A stopped cherry-pick isn't shown in a reftable repository
+
+In a repository with the reftable format, git keeps `CHERRY_PICK_HEAD`
+and `REVERT_HEAD` in the tables, not in files of their own. When a
+cherry-pick or revert of a single commit conflicts there, tergi doesn't
+show that it's in progress, and offers neither to continue nor to abort.
+
+With several commits, tergi finds the operation through the `sequencer`
+folder. But it can't tell whether the user has already committed the
+conflict, so it still offers to skip then, which git refuses, and the
+banner doesn't say how many commits are left.
+
+To see it, make a repository with `git init --ref-format=reftable` and
+cherry-pick a commit that conflicts.
+
+`state_in` in `src/git/rebase.rs` looks for the two refs as files in the
+git directory. It reads files only, because the app calls it while it
+handles an event.
