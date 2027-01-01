@@ -187,6 +187,25 @@ one, and merge the branch `v1` from the sidebar. Nothing is merged.
 these commands from the short names. Full names such as `refs/heads/v1`
 would be exact.
 
+## A rebase plan or a message is lost if its operation fails
+
+The planner, the message editor and the input boxes close when their
+operation starts. If it then fails without having done anything, tergi
+shows the error, but the plan or the text is gone. Only splitting a
+commit keeps its message (`Split::message`), and the message box keeps
+its text until the commit succeeds.
+
+To see it, add a `pre-rebase` hook that exits with 1, open the planner
+with `i`, change some rows and press Enter. Rewording an older commit
+loses its message in the same way, and so does the box for a new branch
+when the name is taken.
+
+`planner_start` in `src/app/planner.rs` and `submit_edit` and
+`submit_dialog` in `src/app/cmd.rs` close them, and `on_op_done` in
+`src/app/mod.rs` has nothing to open them again with. A rebase that
+stopped halfway isn't a failure in this sense: its messages are in
+files in the git directory, and it goes on with them.
+
 ## The selected row of the planner can be just below the last one shown
 
 In a plan with more rows than fit, moving down with `j` puts the
