@@ -270,3 +270,17 @@ To see it, run `git init --bare repo.git`, add a worktree with
 directory or the common directory before it checks the working tree. The
 common directory is `repo.git` here, so every file of the worktree looks
 like a file of git's that doesn't matter.
+
+## The detail pane keeps showing a picked commit that is gone
+
+When a single commit is picked with Space, the detail pane shows it
+wherever the cursor is. If that commit is then rewritten outside tergi,
+the pick goes away, but the detail pane goes on showing the old commit
+instead of the one under the cursor.
+
+To see it, pick HEAD with Space, move down twice, and run
+`git commit --amend -m new` in another terminal.
+
+`on_history` in `src/app/mod.rs` drops the pick from `History::picked`,
+but it only loads what's selected again when the pane was comparing two
+commits.
