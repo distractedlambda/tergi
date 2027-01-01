@@ -351,49 +351,85 @@ async fn finish(git: &Git, result: Result<()>) -> Result<Outcome> {
 /// with ours, after checking both mention the same commits. If they don't,
 /// the history changed under us and the rebase is aborted.
 pub fn seq_editor_main(prepared: &Path, target: &Path) -> Result<()> {
-    // Both lists can hold bytes that aren't UTF-8, in paths and in commit
-    // subjects. Only the ids matter here, and those are ASCII.
+    // Both lists can hold bytes that aren't UTF-8, in paths, in branch
+    // names and in commit subjects.
     let ours = std::fs::read(prepared).context("could not read prepared todo")?;
     let theirs = std::fs::read(target).context("could not read git's todo")?;
-    let ids = |s: &str| -> Vec<String> {
-        let mut v: Vec<String> = s
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .filter_map(|l| {
-                let mut it = l.split_whitespace();
-                let verb = it.next()?;
-                matches!(
-                    verb,
-                    "pick"
-                        | "p"
-                        | "fixup"
-                        | "f"
-                        | "drop"
-                        | "d"
-                        | "edit"
-                        | "e"
-                        | "squash"
-                        | "s"
-                        | "reword"
-                        | "r"
-                )
-                .then(|| it.next().map(str::to_string))
-                .flatten()
-            })
-            .collect();
+    let ids = |todo: &[u8]| -> Vec<Vec<u8>> {
+        let lines = todo.split(|&b| b == b'\n');
+        let mut v: Vec<_> = lines.filter_map(commit_of).map(<[u8]>::to_vec).collect();
         v.sort();
         v
     };
-    let a = ids(&String::from_utf8_lossy(&ours));
-    let b = ids(&String::from_utf8_lossy(&theirs));
+    let a = ids(&ours);
+    let b = ids(&theirs);
     let same = a.len() == b.len()
         && a.iter()
-            .all(|full| b.iter().any(|short| full.starts_with(short.as_str())));
+            .all(|full| b.iter().any(|short| full.starts_with(short)));
     if !same {
         bail!("The commits to rebase changed since tergi planned this rebase.");
     }
-    std::fs::write(target, ours).context("could not write todo")?;
+    std::fs::write(target, keep_ref_updates(&ours, &theirs)).context("could not write todo")?;
     Ok(())
+}
+
+/// The id of the commit that a line of a todo list names.
+fn commit_of(line: &[u8]) -> Option<&[u8]> {
+    let mut words = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty());
+    matches!(
+        words.next()?,
+        b"pick"
+            | b"p"
+            | b"fixup"
+            | b"f"
+            | b"drop"
+            | b"d"
+            | b"edit"
+            | b"e"
+            | b"squash"
+            | b"s"
+            | b"reword"
+            | b"r"
+    )
+    .then(|| words.next())
+    .flatten()
+}
+
+/// Our todo list with the `update-ref` lines of git's added.
+///
+/// With `rebase.updateRefs`, git's list has such a line after each commit
+/// that another branch is at, and moves the branch to where the rebase is
+/// then. In our list the line goes after the same commit, and after
+/// everything that is melded into that or amends it, so that the branch
+/// gets the finished commit.
+fn keep_ref_updates(ours: &[u8], theirs: &[u8]) -> Vec<u8> {
+    let mut updates: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut commit = None;
+    for line in theirs.split_inclusive(|&b| b == b'\n') {
+        if let Some(id) = commit_of(line) {
+            commit = Some(id);
+        } else if let Some(id) = commit
+            && (line.starts_with(b"update-ref ") || line.starts_with(b"u "))
+        {
+            updates.push((id, line));
+        }
+    }
+    let mut out = Vec::with_capacity(ours.len());
+    let mut waiting: Vec<&[u8]> = Vec::new();
+    for line in ours.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"pick ") || line.starts_with(b"edit ") {
+            out.extend(waiting.drain(..).flatten());
+        }
+        out.extend(line);
+        if let Some(full) = commit_of(line) {
+            let here = updates.iter().filter(|(id, _)| full.starts_with(id));
+            waiting.extend(here.map(|(_, update)| update));
+        }
+    }
+    out.extend(waiting.into_iter().flatten());
+    out
 }
 
 pub async fn continue_rebase(git: &Git) -> Result<Outcome> {
@@ -666,34 +702,28 @@ pub async fn rebase_onto(git: &Git, upstream: impl AsRef<[u8]>) -> Result<Outcom
     finish(git, r).await
 }
 
-/// Commit the staged changes as a fixup of `target` and squash them in.
-pub async fn fixup_staged_into(git: &Git, target: ObjectId) -> Result<Outcome> {
+/// Commit the staged changes as a fixup of `target` and meld them in.
+///
+/// The plan does that rather than `--autosquash`, which finds the target
+/// by its subject, so it can miss it, and melds every other `fixup!`
+/// commit in the range too.
+pub async fn fixup_staged_into(git: &Git, exe: &Path, target: ObjectId) -> Result<Outcome> {
     let t = target.to_string();
     if !super::ops::is_ancestor(git, &t, "HEAD").await {
         bail!("That commit isn't part of the current branch.");
     }
     ensure_idle(git).await?;
-    let plan = plan_from(git, target).await?;
+    let mut plan = plan_from(git, target).await?;
     git.run(&["commit", "--no-verify", &format!("--fixup={t}")])
         .await?;
     let fixup = git.read_text(&["rev-parse", "HEAD"]).await?;
-    let base = plan.base.map(|b| b.to_string());
-    let mut args = REBASE.to_vec();
-    args.extend(["-i", "--autosquash", "--autostash"]);
-    match &base {
-        Some(b) => args.push(b),
-        None => args.push("--root"),
-    }
-    let r = git
-        .run_opts(
-            &args,
-            &RunOpts {
-                env: vec![("GIT_SEQUENCE_EDITOR", "true".into())],
-                ..Default::default()
-            },
-        )
-        .await
-        .map(|_| ());
+    let step = Step {
+        id: ObjectId::from_hex(fixup.trim().as_bytes()).context("bad commit id")?,
+        summary: format!("fixup! {}", plan.steps[0].summary),
+        action: Action::Fixup,
+    };
+    plan.steps.insert(1, step);
+    let r = run(git, &plan, exe).await;
     if r.is_err()
         && state(git).await == RepoState::Clean
         && git
@@ -713,7 +743,7 @@ pub async fn fixup_staged_into(git: &Git, target: ObjectId) -> Result<Outcome> {
             let _ = std::fs::write(dir.join(FIXUP_FILE), fixup.trim());
         }
     }
-    finish(git, r).await
+    r
 }
 
 /// Change the message of a single commit.

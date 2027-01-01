@@ -300,12 +300,13 @@ struct Case {
 }
 
 /// The messages have lines that start with `#` and `;`, which git must
-/// keep, whatever `core.commentChar` says. Each subject names its commit,
-/// because `--autosquash` finds the commit to fix up by its subject.
+/// keep, whatever `core.commentChar` says. Some say that they fix up the
+/// commit before, which only means something to `--autosquash`.
 fn message(k: usize, v: u8) -> String {
-    match v % 3 {
+    match v % 4 {
         0 => format!("Commit {k}\n"),
         1 => format!("#{k} Fix the crash\n\n# not a comment\n"),
+        2 => format!("fixup! Commit {}\n", k.saturating_sub(1)),
         _ => format!("Commit {k}: say \"hi\"\n\n; not a comment either\n"),
     }
 }
@@ -747,7 +748,7 @@ fn check(case: &Case) -> Result<(), TestCaseError> {
         }
         Op::Move(k, newer) => rt.block_on(rebase::move_commit(&s.git, &exe, id(&ids[*k]), *newer)),
         Op::FixupStaged(target, _) => {
-            rt.block_on(rebase::fixup_staged_into(&s.git, id(&ids[*target])))
+            rt.block_on(rebase::fixup_staged_into(&s.git, &exe, id(&ids[*target])))
         }
     };
     if let Op::Reword(k, v) = case.op

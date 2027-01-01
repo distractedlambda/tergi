@@ -152,6 +152,13 @@ list uses short ids, so it matches them by prefix. If they differ, the
 branch moved after tergi made the plan. Then the editor fails, git
 doesn't start the rebase, and the user sees why.
 
+With `rebase.updateRefs`, git's list also has an `update-ref` line after
+each commit that another branch is at, which moves the branch to the new
+commit. `keep_ref_updates` copies these lines into our list. Each goes
+after the same commit as in git's list, and after the fixups and `exec`
+lines that belong to that commit, so the branch gets the finished one.
+A branch at a commit that is dropped goes to the commit before it.
+
 `Git` sets `GIT_EDITOR=true` on every command. So if git does want an
 editor for something we didn't plan for, it gets an empty answer rather
 than taking over the terminal.
@@ -247,8 +254,10 @@ The actions in the history menu each build a plan and change one step:
 - `move_commit` swaps the commit with the one above or below it. Moving
   it down needs the parent in the plan, so the plan starts there.
 - `fixup_staged_into` commits the staged changes with
-  `git commit --fixup=<target>`, then runs `git rebase -i --autosquash`
-  with `GIT_SEQUENCE_EDITOR=true`, which accepts git's own todo list. If
+  `git commit --fixup=<target>`, then runs a plan from the target with
+  that commit as a `Fixup` right after it. `--autosquash` would find the
+  target by its subject. It misses a target that is a `fixup!` commit
+  itself, and melds the other `fixup!` commits in the range too. If
   the rebase didn't start, it resets the fixup commit away, so the
   changes are staged again as they were. If the rebase stops, it writes
   the id of the fixup commit to `.git/rebase-merge/tergi-fixup`.
@@ -510,8 +519,9 @@ edit with continue, editing the contents of HEAD, an older commit, the
 root commit and HEAD at an `edit` stop, splitting a commit that way, an
 edit that ends because HEAD moved, a planner-style plan, autostash, a conflict that
 stops and aborts, skipping a reword that conflicts, amending staged
-changes into an older commit and aborting that, refusing merges in the
-range, and refusing to start during another rebase. It also drops,
+changes into an older commit, also among other `fixup!` commits, and
+aborting that, moving other branches with `rebase.updateRefs`, refusing
+merges in the range, and refusing to start during another rebase. It also drops,
 fixes up and squashes several commits, also ones with others between
 them, and checks that `several` refuses a single commit to meld and
 commits off the branch.

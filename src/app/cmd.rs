@@ -2784,7 +2784,7 @@ impl App {
                 self.copy_to_clipboard(&text.join("\n"));
             }
             Cmd::AmendInto(id) => self.rebase_op("Amend into commit", move |r| async move {
-                rebase::fixup_staged_into(&r.git, id).await
+                rebase::fixup_staged_into(&r.git, &r.exe, id).await
             }),
             Cmd::SetHidden(name, hide) => self.set_hidden(name, hide),
             Cmd::SetStashHidden(id, hide) => self.set_stash_hidden(id, hide),

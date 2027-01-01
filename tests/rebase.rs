@@ -766,7 +766,7 @@ async fn aborting_a_staged_fixup_stages_the_changes_again() {
     let b = s.commit_all("b");
     s.write("f.txt", "x\n");
     s.sh(&["add", "f.txt"]);
-    let r = rebase::fixup_staged_into(&s.git, id(&a))
+    let r = rebase::fixup_staged_into(&s.git, &exe(), id(&a))
         .await
         .expect("fixup");
     assert_eq!(r, Outcome::Stopped);
@@ -783,11 +783,131 @@ async fn fixup_staged_changes() {
     let (s, ids) = four();
     s.write("two.txt", "two fixed\n");
     s.sh(&["add", "two.txt"]);
-    rebase::fixup_staged_into(&s.git, id(&ids[1]))
+    rebase::fixup_staged_into(&s.git, &exe(), id(&ids[1]))
         .await
         .expect("fixup staged");
     assert_eq!(s.log(), ["four", "three", "two", "one"]);
     assert_eq!(s.sh(&["show", "HEAD~2:two.txt"]), "two fixed\n");
+}
+
+/// Make a commit that adds `name`.txt and has `message`.
+fn add(s: &Scratch, name: &str, message: &str) -> String {
+    s.write(&format!("{name}.txt"), &format!("{name}\n"));
+    s.commit_all(message)
+}
+
+/// The target's subject may itself start with `fixup! `, and nobody asked
+/// to meld the other commits that do.
+#[tokio::test]
+async fn a_staged_fixup_leaves_other_fixup_commits_alone() {
+    for target in ["two", "fixup! two", "fixup! three"] {
+        let s = Scratch::new();
+        add(&s, "one", "one");
+        add(&s, "two", "two");
+        add(&s, "three", "three");
+        add(&s, "fix-two", "fixup! two");
+        add(&s, "fix-three", "fixup! three");
+        add(&s, "squash", "squash! two");
+        add(&s, "four", "four");
+        let before = s.log();
+        let row = before.iter().position(|l| l == target).expect("target");
+        let rev = s.sh(&["rev-parse", &format!("HEAD~{row}")]);
+        s.write("staged.txt", "staged\n");
+        s.sh(&["add", "staged.txt"]);
+        let r = rebase::fixup_staged_into(&s.git, &exe(), id(rev.trim()))
+            .await
+            .expect("fixup staged");
+        assert_eq!(r, Outcome::Done);
+        assert_eq!(s.log(), before, "{target}");
+        let changed = |row: usize| {
+            s.sh(&["show", "--format=", "--name-only", &format!("HEAD~{row}")])
+                .contains("staged.txt")
+        };
+        assert!(changed(row), "{target}");
+        assert!(!changed(row + 1), "{target}");
+        assert_eq!(staged(&s), "");
+    }
+}
+
+/// When git can't start the rebase, here because it can't run tergi to
+/// edit the todo list, the changes stay staged.
+#[tokio::test]
+async fn a_staged_fixup_that_cannot_start_is_undone() {
+    let (s, ids) = four();
+    s.write("two.txt", "two fixed\n");
+    s.sh(&["add", "two.txt"]);
+    let missing = s.file("no-such-tergi");
+    assert!(
+        rebase::fixup_staged_into(&s.git, &missing, id(&ids[1]))
+            .await
+            .is_err()
+    );
+    assert_eq!(rebase::state(&s.git).await, RepoState::Clean);
+    assert_eq!(s.sh(&["rev-parse", "HEAD"]).trim(), ids[3]);
+    assert_eq!(staged(&s), "two.txt\n");
+}
+
+/// With `rebase.updateRefs`, git moves the other branches in the range to
+/// the new commits. Each has to stay at the commit it was at, together with
+/// what is melded into that.
+#[tokio::test]
+async fn rewriting_moves_the_branches_in_the_range() {
+    for abbreviate in ["false", "true"] {
+        let (s, ids) = four();
+        s.sh(&["config", "rebase.updateRefs", "true"]);
+        s.sh(&["config", "rebase.abbreviateCommands", abbreviate]);
+        s.sh(&["branch", "at-two", &ids[1]]);
+        s.sh(&["branch", "at-three", &ids[2]]);
+        s.sh(&["branch", "at-four", &ids[3]]);
+        s.write("two.txt", "two fixed\n");
+        s.sh(&["add", "two.txt"]);
+        rebase::fixup_staged_into(&s.git, &exe(), id(&ids[1]))
+            .await
+            .expect("fixup staged");
+        let all = |revs: [&str; 3]| s.sh(&[&["rev-parse"], &revs[..]].concat());
+        assert_eq!(
+            all(["at-two", "at-three", "at-four"]),
+            all(["HEAD~2", "HEAD~", "HEAD"])
+        );
+        assert_eq!(s.sh(&["show", "at-two:two.txt"]), "two fixed\n");
+
+        let two = s.sh(&["rev-parse", "HEAD~2"]);
+        rebase::reword(&s.git, &exe(), id(two.trim()), "TWO")
+            .await
+            .expect("reword");
+        assert_eq!(s.log(), ["four", "three", "TWO", "one"]);
+        assert_eq!(
+            all(["at-two", "at-three", "at-four"]),
+            all(["HEAD~2", "HEAD~", "HEAD"])
+        );
+
+        // "two" and "four" become one commit, and "three" comes after it.
+        let (two, four) = (s.sh(&["rev-parse", "HEAD~2"]), s.sh(&["rev-parse", "HEAD"]));
+        rebase::several(
+            &s.git,
+            &exe(),
+            &[id(four.trim()), id(two.trim())],
+            Action::Fixup,
+        )
+        .await
+        .expect("meld");
+        assert_eq!(s.log(), ["three", "TWO", "one"]);
+        assert_eq!(
+            all(["at-two", "at-three", "at-four"]),
+            all(["HEAD~", "HEAD", "HEAD~"])
+        );
+
+        // Branches at a commit that is dropped go to the one before it.
+        let two = s.sh(&["rev-parse", "HEAD~"]);
+        rebase::single(&s.git, &exe(), id(two.trim()), Action::Drop)
+            .await
+            .expect("drop");
+        assert_eq!(s.log(), ["three", "one"]);
+        assert_eq!(
+            all(["at-two", "at-three", "at-four"]),
+            all(["HEAD~", "HEAD", "HEAD~"])
+        );
+    }
 }
 
 #[tokio::test]
@@ -831,7 +951,7 @@ async fn refuses_to_start_during_another_rebase() {
     s.write("one.txt", "one more\n");
     s.sh(&["add", "-A"]);
     assert!(
-        rebase::fixup_staged_into(&s.git, id(&ids[0]))
+        rebase::fixup_staged_into(&s.git, &exe(), id(&ids[0]))
             .await
             .is_err()
     );

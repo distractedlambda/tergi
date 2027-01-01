@@ -96,23 +96,6 @@ in the corpus, and run it again. It reports the same number of files.
 The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
 after the version.
 
-## Amending staged changes into a commit mixes up `fixup!` commits
-
-`fixup_staged_into` in `src/git/rebase.rs` commits the staged changes
-with `git commit --fixup` and lets `git rebase --autosquash` put them in
-place. That goes wrong when there are other `fixup!` commits around:
-
-- When the target's own subject starts with `fixup! `, git doesn't find
-  the target. The staged changes stay behind as a commit of their own
-  at the top, called `fixup! fixup! ...`, and tergi reports success.
-- Any other `fixup!` or `squash!` commits after the target are squashed
-  into their targets too, though the user didn't ask for that.
-
-To see the first, make the commits `two`, `fixup! two` and `four`, stage
-a change, and amend it into `fixup! two`. To see the second, make the
-commits `two`, `three` and `fixup! three`, and amend a staged change
-into `two`. `fixup! three` is gone afterwards.
-
 ## A rebase plan or a message is lost if its operation fails
 
 The planner, the message editor and the input boxes close when their
