@@ -415,3 +415,115 @@ async fn unstaged_texts_through_a_filter_that_drops_lines() {
     s.write("a.rs", &format!("// LOCAL debugging\n{}", rust(true, "\n")));
     check_unstaged(&s, "a.rs", &rust(true, "\n")).await;
 }
+
+/// The error of each file, by path.
+fn errors(files: &[Arc<FileDiff>]) -> Vec<(String, Option<&str>)> {
+    files
+        .iter()
+        .map(|f| (f.path().to_string(), f.error.as_deref()))
+        .collect()
+}
+
+/// Git's diff stops at a file whose required filter fails, as git-lfs's
+/// does when git-lfs isn't installed. The other files still have theirs.
+#[tokio::test]
+async fn a_failing_filter_only_hides_its_own_files() {
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.bad filter=bad\n");
+    for f in ["a", "b.bad", "c", "d", "e.bad", "gone"] {
+        s.write(f, "old\n");
+    }
+    s.commit_all("init");
+    s.sh(&["config", "filter.bad.clean", "false"]);
+    s.sh(&["config", "filter.bad.required", "true"]);
+    for f in ["a", "b.bad", "c", "d", "e.bad", "u.bad", "v", "w"] {
+        s.write(f, "new\nlines\n");
+    }
+    std::fs::remove_file(s.file("gone")).expect("remove");
+
+    let wd = load(&s).await;
+    let why = |path: &str| {
+        format!(
+            "Could not diff: external filter 'false' failed 1; \
+             error: external filter 'false' failed; \
+             fatal: {path}: clean filter 'bad' failed"
+        )
+    };
+    let (b, e, u) = (why("b.bad"), why("e.bad"), why("u.bad"));
+    let want = [
+        ("a", None),
+        ("b.bad", Some(&*b)),
+        ("c", None),
+        ("d", None),
+        ("e.bad", Some(&*e)),
+        ("gone", None),
+    ];
+    assert_eq!(
+        errors(&wd.unstaged),
+        want.map(|(path, why)| (path.to_owned(), why))
+    );
+    let want = [("u.bad", Some(&*u)), ("v", None), ("w", None)];
+    assert_eq!(
+        errors(&wd.untracked),
+        want.map(|(path, why)| (path.to_owned(), why))
+    );
+    for f in wd.unstaged.iter().chain(&wd.untracked) {
+        let want = match (f.path().to_string().as_str(), f.status) {
+            (_, _) if f.error.is_some() => (0, 0),
+            (_, FileStatus::Untracked) => (2, 0),
+            (_, FileStatus::Deleted) => (0, 1),
+            _ => (2, 1),
+        };
+        assert_eq!(f.added_removed(), want, "{}", f.path());
+    }
+    // A file without a diff has no text either, rather than an empty one.
+    let i = find(&wd.untracked, "u.bad");
+    assert_eq!(wd.untracked_texts[i].new, None);
+}
+
+/// Many files that git can't diff don't make loading run git without end,
+/// and none of them go missing.
+#[tokio::test]
+async fn many_files_with_a_failing_filter() {
+    let s = Scratch::new();
+    s.write(".gitattributes", "*.bad filter=bad\n");
+    s.commit_all("init");
+    s.sh(&["config", "filter.bad.clean", "false"]);
+    s.sh(&["config", "filter.bad.required", "true"]);
+    for i in 0..150 {
+        s.write(&format!("{i:03}.bad"), "text\n");
+    }
+    let wd = load(&s).await;
+    assert_eq!(wd.untracked.len(), 150);
+    assert!(wd.untracked.iter().all(|f| f.error.is_some()));
+}
+
+/// Files that the user may not read show why they have no diff, and the
+/// others have theirs.
+#[tokio::test]
+async fn unreadable_files_only_hide_themselves() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let s = Scratch::new();
+    s.write("a", "old\n");
+    s.write("b", "old\n");
+    s.commit_all("init");
+    for f in ["a", "b", "u", "v"] {
+        s.write(f, "new\n");
+    }
+    for f in ["a", "u"] {
+        std::fs::set_permissions(s.file(f), std::fs::Permissions::from_mode(0o0)).expect("chmod");
+    }
+    if std::fs::read(s.file("a")).is_ok() {
+        eprintln!("skipped: root can read every file");
+        return;
+    }
+    let wd = load(&s).await;
+    for (files, bad) in [(&wd.unstaged, "a"), (&wd.untracked, "u")] {
+        assert_eq!(files.len(), 2);
+        let why = files[0].error.as_deref().expect("error");
+        assert_eq!(files[0].path(), bad);
+        assert!(why.contains("Permission denied"), "{why}");
+        assert_eq!(files[1].error, None);
+        assert_eq!(files[1].added_removed().0, 1);
+    }
+}

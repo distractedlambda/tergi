@@ -13,9 +13,9 @@ use super::diff::{
     FileDiff, FileStatus, FileTexts, PLUMBING, Settings, file_texts, is_binary, old_blob,
     parse_unified,
 };
-use super::status::{Entry, Status};
+use super::status::{Change, Entry, Status};
 use crate::git::ObjectId;
-use crate::util::fs_path;
+use crate::util::{fs_path, one_line};
 
 #[derive(Debug, Clone, Default)]
 pub struct Workdir {
@@ -73,7 +73,7 @@ impl Changes {
     /// added, as `git diff` does. Their index entries are empty, so the
     /// staged diff would show them as new empty files. The unstaged diff
     /// shows them as new files either way.
-    fn command(&self, settings: &Settings, format: &[&str], paths: &[&BString]) -> Vec<OsString> {
+    fn command(&self, settings: &Settings, format: &[&str], paths: &[&BStr]) -> Vec<OsString> {
         let (command, base): (&[&str], _) = match self {
             Changes::Unstaged => (&["diff-files"], None),
             Changes::Staged(base) => (&["diff-index", "--cached"], Some(base)),
@@ -95,10 +95,80 @@ impl Changes {
 
     /// The command that prints these changes as patches with `context`
     /// lines around each hunk, and the full ids of their blobs.
-    fn patch(&self, settings: &Settings, context: u32, paths: &[&BString]) -> Vec<OsString> {
+    fn patch(&self, settings: &Settings, context: u32, paths: &[&BStr]) -> Vec<OsString> {
         let u = format!("-U{context}");
         self.command(settings, &["-p", "--full-index", &u], paths)
     }
+}
+
+/// What `diff_worktree` got from git.
+#[derive(Default)]
+struct Diffed {
+    /// The patches of the files that git could diff.
+    patch: Vec<u8>,
+    /// Why git couldn't diff the others, by path.
+    failed: HashMap<BString, String>,
+}
+
+/// How often `diff_worktree` runs git at most.
+const MAX_DIFF_RUNS: usize = 100;
+
+/// Diff the working tree with the index, as `Changes::Unstaged`. `paths`
+/// are the files that git will find changes in.
+///
+/// `git diff-files` stops at the first file that it can't read, or whose
+/// required clean filter fails, such as git-lfs's when it isn't
+/// installed. So if git fails, we diff each half of the files on its own,
+/// and so on, until only the files at fault are left. That takes a few
+/// runs for each of them. If there are too many, the files that we didn't
+/// get to are in `failed` too.
+async fn diff_worktree(
+    git: &Git,
+    settings: &Settings,
+    context: u32,
+    paths: &[&BStr],
+    opts: &RunOpts,
+) -> Diffed {
+    let mut diffed = Diffed::default();
+    let mut todo = vec![paths];
+    let mut runs = 0;
+    while let Some(part) = todo.pop() {
+        runs += 1;
+        let only = if runs == 1 { &[] } else { part };
+        let args = Changes::Unstaged.patch(settings, context, only);
+        let error = match git.read_opts(&args, opts).await {
+            Ok(out) => {
+                diffed.patch.extend(out.stdout);
+                continue;
+            }
+            Err(e) => e,
+        };
+        if part.len() > 1 && runs + todo.len() + 2 <= MAX_DIFF_RUNS {
+            let (a, b) = part.split_at(part.len() / 2);
+            todo.extend([b, a]);
+            continue;
+        }
+        let why = if part.len() > 1 {
+            "Not diffed, because git failed on too many other files".to_owned()
+        } else {
+            diff_error(&error)
+        };
+        let failed = part.iter().map(|&p| (p.to_owned(), why.clone()));
+        diffed.failed.extend(failed);
+    }
+    diffed
+}
+
+/// The line to show in place of the diff of a file that git couldn't
+/// diff.
+fn diff_error(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    // The first line says which git command failed, which doesn't matter
+    // here.
+    let why = text.split_once('\n').map_or(text.as_str(), |(_, why)| why);
+    let why = why.lines().collect::<Vec<_>>().join("; ");
+    let why = why.strip_prefix("error: ").unwrap_or(&why);
+    format!("Could not diff: {}", one_line(why, 1000))
 }
 
 /// Only this many untracked files get diffed and shown.
@@ -108,13 +178,13 @@ impl Workdir {
     pub async fn load(git: &Git, context: u32, line_limit: usize) -> Result<Workdir> {
         let status = Status::load(git).await?;
         let settings = Settings::load(git).await?;
-        let unstaged = Changes::Unstaged;
         let staged = Changes::staged(git, status.head_oid.as_deref()).await?;
-        let unstaged_diff = if status.unstaged().next().is_some() {
-            let args = unstaged.patch(&settings, context, &[]);
-            Some(git.read(&args).await?.stdout)
+        let unstaged_paths: Vec<&BStr> = status.unstaged().map(Entry::path).collect();
+        let unstaged_diff = if unstaged_paths.is_empty() {
+            Diffed::default()
         } else {
-            None
+            let opts = RunOpts::default();
+            diff_worktree(git, &settings, context, &unstaged_paths, &opts).await
         };
         let staged_diff = if status.has_staged() {
             let args = staged.patch(&settings, context, &[]);
@@ -136,10 +206,18 @@ impl Workdir {
         // Parsing can take a while for big changes, so do it off the async
         // threads.
         let mut wd = crate::util::blocking(move || {
-            let mut unstaged =
-                unstaged_diff.map_or_else(Vec::new, |d| parse_unified(&d, line_limit));
+            let mut unstaged = parse_unified(&unstaged_diff.patch, line_limit);
+            if !unstaged_diff.failed.is_empty() {
+                let failed = status.unstaged().filter_map(|e| {
+                    let why = unstaged_diff.failed.get(e.path())?;
+                    Some(undiffed_file(e, why.clone()))
+                });
+                unstaged.extend(failed);
+                // Git lists the files in this order too.
+                unstaged.sort_by(|a, b| a.path().cmp(b.path()));
+            }
             let staged = staged_diff.map_or_else(Vec::new, |d| parse_unified(&d, line_limit));
-            let mut new_files = new_files_by_path(&new_diff);
+            let mut new_files = new_files_by_path(new_diff);
 
             let (conflicted, conflicted_texts): (Vec<_>, Vec<_>) = status
                 .conflicted()
@@ -183,7 +261,7 @@ impl Workdir {
         .await;
 
         mark_unchanged_binaries(git, &settings, &staged, &mut wd.staged).await;
-        mark_unchanged_binaries(git, &settings, &unstaged, &mut wd.unstaged).await;
+        mark_unchanged_binaries(git, &settings, &Changes::Unstaged, &mut wd.unstaged).await;
 
         // The old side of a staged file is in HEAD, and the old side of an
         // unstaged one is in the index. `--full-index` gives us their ids,
@@ -236,10 +314,11 @@ async fn mark_unchanged_binaries(
     changes: &Changes,
     files: &mut [Arc<FileDiff>],
 ) {
-    let mut paths: Vec<&BString> = files
+    let mut paths: Vec<&BStr> = files
         .iter()
         .filter(|f| f.same_contents())
         .flat_map(|f| f.old_path.iter().chain(&f.new_path))
+        .map(|p| p.as_bstr())
         .collect();
     if paths.is_empty() {
         return;
@@ -351,11 +430,12 @@ async fn read_blobs(git: &Git, ids: &[Option<ObjectId>]) -> Vec<Option<Vec<u8>>>
 ///
 /// Folders, such as a repository inside the working tree, are left out,
 /// and so are files that are gone, such as one that both sides of a merge
-/// deleted. If git fails, the result is empty, and the files show no
-/// contents until the next reload.
-async fn diff_new_files(git: &Git, settings: &Settings, paths: &[&BStr], context: u32) -> Vec<u8> {
+/// deleted. If git can't make the scratch index, the result is empty, and
+/// the files show no contents until the next reload.
+async fn diff_new_files(git: &Git, settings: &Settings, paths: &[&BStr], context: u32) -> Diffed {
     use std::os::unix::ffi::OsStringExt as _;
     let mut list = Vec::new();
+    let mut listed = Vec::new();
     for p in paths {
         if p.ends_with(b"/") {
             continue;
@@ -368,14 +448,15 @@ async fn diff_new_files(git: &Git, settings: &Settings, paths: &[&BStr], context
         }
         list.extend(super::ops::pathspec(p).into_vec());
         list.push(0);
+        listed.push(*p);
     }
     if list.is_empty() {
-        return Vec::new();
+        return Diffed::default();
     }
     // The scratch index goes outside the repository, so that loading never
     // writes to it, and two loads never share one.
     let Ok(dir) = tempfile::Builder::new().prefix("tergi-index-").tempdir() else {
-        return Vec::new();
+        return Diffed::default();
     };
     let env = vec![("GIT_INDEX_FILE", dir.path().join("index").into_os_string())];
     let add = RunOpts {
@@ -402,23 +483,44 @@ async fn diff_new_files(git: &Git, settings: &Settings, paths: &[&BStr], context
             &add,
         )
         .await;
-    let args = Changes::Unstaged.patch(settings, context, &[]);
     let diff = RunOpts {
         env,
         ..Default::default()
     };
-    git.read_opts(&args, &diff)
-        .await
-        .map(|out| out.stdout)
-        .unwrap_or_default()
+    diff_worktree(git, settings, context, &listed, &diff).await
 }
 
 /// The files in the output of `diff_new_files`, by path.
-fn new_files_by_path(diff: &[u8]) -> HashMap<BString, FileDiff> {
-    parse_unified(diff, usize::MAX)
+fn new_files_by_path(diff: Diffed) -> HashMap<BString, FileDiff> {
+    let failed = diff.failed.into_iter().map(|(path, why)| {
+        let mut f = FileDiff::new(FileStatus::Added, None, Some(path));
+        f.error = Some(why);
+        f
+    });
+    parse_unified(&diff.patch, usize::MAX)
         .into_iter()
+        .chain(failed)
         .map(|f| (f.path().to_owned(), f))
         .collect()
+}
+
+/// A file with unstaged changes that git couldn't diff, with the reason.
+fn undiffed_file(e: &Entry, why: String) -> FileDiff {
+    let status = match e {
+        Entry::Changed { unstaged, .. } => match unstaged {
+            Change::Added => FileStatus::Added,
+            Change::Deleted => FileStatus::Deleted,
+            Change::TypeChange => FileStatus::TypeChange,
+            _ => FileStatus::Modified,
+        },
+        _ => FileStatus::Modified,
+    };
+    let path = || Some(e.path().to_owned());
+    let old = (status != FileStatus::Added).then(path).flatten();
+    let new = (status != FileStatus::Deleted).then(path).flatten();
+    let mut f = FileDiff::new(status, old, new);
+    f.error = Some(why);
+    f
 }
 
 /// An untracked file and its text, from its diff as a new file. Files
@@ -449,6 +551,7 @@ fn conflicted_file(path: &BStr, diff: Option<FileDiff>) -> (FileDiff, FileTexts)
         texts = file_texts(&d, None);
         f.hunks = d.hunks;
         f.binary = d.binary;
+        f.error = d.error;
     }
     (f, texts)
 }
@@ -461,7 +564,7 @@ pub async fn load_full_untracked(git: &Git, path: &BStr, context: u32) -> (FileD
     let diff = diff_new_files(git, &settings, &[path], context).await;
     let path = path.to_owned();
     crate::util::blocking(move || {
-        let f = new_files_by_path(&diff).remove(path.as_bstr());
+        let f = new_files_by_path(diff).remove(path.as_bstr());
         untracked_file(path.as_bstr(), f, usize::MAX)
     })
     .await
@@ -493,7 +596,8 @@ pub async fn load_full_diff(
     };
     // Git only pairs a renamed or copied file with its source when both
     // paths are in the pathspec.
-    let mut paths: Vec<&BString> = file.old_path.iter().chain(&file.new_path).collect();
+    let paths = file.old_path.iter().chain(&file.new_path);
+    let mut paths: Vec<&BStr> = paths.map(|p| p.as_bstr()).collect();
     paths.dedup();
     let out = git.read(&changes.patch(&settings, context, &paths)).await?;
     let (old_path, new_path) = (file.old_path.clone(), file.new_path.clone());

@@ -142,6 +142,9 @@ pub struct FileDiff {
     pub binary: bool,
     /// The diff was too big to show, so `hunks` is empty.
     pub too_large: bool,
+    /// Why the file couldn't be diffed, on one line, if it couldn't.
+    /// `hunks` is empty then.
+    pub error: Option<String>,
     pub similarity: Option<u8>,
     pub hunks: Vec<Hunk>,
 }
@@ -158,6 +161,7 @@ impl FileDiff {
             new_id: None,
             binary: false,
             too_large: false,
+            error: None,
             similarity: None,
             hunks: Vec::new(),
         }
@@ -190,7 +194,8 @@ impl FileDiff {
         matches!(
             self.status,
             FileStatus::Modified | FileStatus::Renamed | FileStatus::Copied
-        ) && self.old_id == self.new_id
+        ) && self.error.is_none()
+            && self.old_id == self.new_id
             && self.hunks.is_empty()
     }
 
@@ -275,7 +280,7 @@ pub fn old_blob(f: &FileDiff) -> Option<ObjectId> {
 /// colors from the texts without comparing them with the diff. If one
 /// isn't, which would be a bug, neither side gets a text.
 pub fn file_texts(f: &FileDiff, old: Option<&[u8]>) -> FileTexts {
-    if f.binary || f.too_large {
+    if f.binary || f.too_large || f.error.is_some() {
         return FileTexts::default();
     }
     // Git diffs a submodule as a line that names its commit. That isn't

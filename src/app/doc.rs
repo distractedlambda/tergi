@@ -1507,6 +1507,9 @@ fn push_rows(
 /// binary file whose contents didn't change says how it changed instead,
 /// as a text file does.
 fn notice(f: &FileDiff) -> Option<String> {
+    if let Some(e) = &f.error {
+        return Some(e.clone());
+    }
     if f.binary && !f.same_contents() {
         return Some("Binary file".into());
     }

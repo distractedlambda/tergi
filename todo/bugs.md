@@ -110,34 +110,6 @@ repository and open tergi. Minified files often look like this.
 The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
 `tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
 
-## One unreadable untracked file hides the contents of all the others
-
-When tergi can't read one untracked file, every untracked file shows
-`+0 −0` and "No content changes". Conflicted files go through the same
-code.
-
-To see it, write two untracked files, run `chmod 000` on one of them,
-and open tergi as a user other than root.
-
-The cause is `diff_new_files` in `src/git/workdir.rs`. It diffs all of
-the files with one git command, which fails as a whole, and takes the
-failure for an empty diff.
-
-## One unreadable changed file keeps the whole status from loading
-
-When a tracked file has changed and tergi can't read it, loading the
-working directory fails with "Reading status failed: git diff-files
-failed: … cannot hash a". The pane keeps what it showed before, and no
-other change shows up until the file can be read again. `git status`
-lists all of the changes in the same repository.
-
-To see it, commit a file `a`, change it, run `chmod 000 a`, and open
-tergi as a user other than root.
-
-The cause is `Workdir::load` in `src/git/workdir.rs`, which gets the
-diffs of all the files from one `git diff-files -p`. That stops at the
-file it can't read.
-
 ## Rewriting fails with `rebase.autoSquash` and an `amend!` commit
 
 With `rebase.autoSquash` set to `true` and an `amend!` commit among the

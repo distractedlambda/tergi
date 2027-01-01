@@ -79,6 +79,21 @@ skips.
 Parsing the diffs can take a while for big changes, so that part runs
 on a blocking thread.
 
+### Files that git can't diff
+
+`git diff-files -p` stops at the first file that it can't read, or whose
+required clean filter fails, as git-lfs's does when git-lfs isn't
+installed. One such file mustn't hide all the other changes. So when git
+fails, `diff_worktree` diffs each half of the files on its own, and so
+on, until only the files at fault are left. Their `FileDiff::error` says
+what git said, and the detail pane shows that in place of a diff. They
+can still be staged or discarded as a whole, as far as git can do it.
+
+Finding each file at fault takes a few more runs of git, and only loads
+with such a file need them. After `MAX_DIFF_RUNS` runs, the files that
+aren't sorted out yet get an error too. The untracked and conflicted
+files go through the same function.
+
 ### Limits
 
 Some changes are too big to show at once.
@@ -149,7 +164,7 @@ Both commands are reads to `Git`, so they stay out of the command log.
 A folder, such as a repository inside the working tree, which the status
 lists with a slash at the end, is left out. So is a path that isn't on
 disk, such as a file that both sides of a merge deleted, because
-`git add` fails as a whole for a path it can't find. If git fails
+`git add` fails as a whole for a path it can't find. If `git add` fails
 anyway, as it would for a file deleted since `git status` ran, the files
 show no contents until the watcher's reload. When only some paths can't
 be added, such as ones outside a sparse checkout, git still writes the
@@ -500,8 +515,10 @@ puts the cursor back on the same file and hunk by path (see
 - `tests/filters.rs` sets up git's clean filters and conversions, a
   textconv driver, the `diff` attribute and git-lfs. It checks that
   untracked and conflicted files show what git would add, and that
-  staging lines of an untracked file stores that. The git-lfs test
-  skips itself where git-lfs isn't installed.
+  staging lines of an untracked file stores that. Files whose required
+  filter fails, or that can't be read, show git's error, and the others
+  keep their diffs. The git-lfs test skips itself where git-lfs isn't
+  installed.
 - `tests/conflict_props.rs` gives a few files random versions in a base
   commit and two branches, and merges them. The versions are text,
   binary and executable files, symlinks, folders and missing files, so
