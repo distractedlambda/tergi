@@ -164,3 +164,20 @@ it, stage it and commit it with a message.
 
 `state_in` in `src/git/rebase.rs` only looks for `CHERRY_PICK_HEAD` and
 `REVERT_HEAD`, and not for `sequencer/todo`.
+
+## Amending staged changes into a commit mixes up `fixup!` commits
+
+`fixup_staged_into` in `src/git/rebase.rs` commits the staged changes
+with `git commit --fixup` and lets `git rebase --autosquash` put them in
+place. That goes wrong when there are other `fixup!` commits around:
+
+- When the target's own subject starts with `fixup! `, git doesn't find
+  the target. The staged changes stay behind as a commit of their own
+  at the top, called `fixup! fixup! ...`, and tergi reports success.
+- Any other `fixup!` or `squash!` commits after the target are squashed
+  into their targets too, though the user didn't ask for that.
+
+To see the first, make the commits `two`, `fixup! two` and `four`, stage
+a change, and amend it into `fixup! two`. To see the second, make the
+commits `two`, `three` and `fixup! three`, and amend a staged change
+into `two`. `fixup! three` is gone afterwards.
