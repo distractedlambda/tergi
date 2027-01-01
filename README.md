@@ -86,8 +86,8 @@ Drag the dividers between panes to resize them. Press `z` to zoom the
 focused pane, so that it fills the window between the top and bottom
 bars, and `z` again to get the others back. Moving to another pane, such
 as with `l`, zooms that one instead. When a rebase, merge,
-cherry-pick or revert stops partway, a banner appears with Continue,
-Skip and Abort buttons. It stays when you commit a conflicted
+cherry-pick, revert or `git am` stops partway, a banner appears with
+Continue, Skip and Abort buttons. It stays when you commit a conflicted
 cherry-pick or revert yourself while there are more commits to go.
 
 ## Mouse
@@ -231,7 +231,7 @@ renamed stays where it is now.
 | `,A` | Toggle amend |
 | `,w` | Show the working directory |
 | `,r` | Refresh |
-| `,C` / `,s` / `,X` | Continue, skip or abort a rebase, merge, cherry-pick or revert that stopped |
+| `,C` / `,s` / `,X` | Continue, skip or abort a rebase, merge, cherry-pick, revert or `git am` that stopped |
 
 In the message box, `,` types a comma, Esc leaves the box, and Alt+A
 toggles amend.
@@ -533,7 +533,8 @@ as Rex and Ghostty, go back to their default title instead. Set
 tergi also tells the terminal what it's doing, with the
 [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status):
 working on an operation, done with one that took a few seconds, failed,
-or waiting for you to finish a rebase, merge, cherry-pick or revert.
+or waiting for you to finish a rebase, merge, cherry-pick, revert or
+`git am`.
 In Rex, a tab that isn't focused shows a spinner or a mark for it.
 Done and failed last until you next press a key or click in tergi.
 Terminals that don't know the protocol ignore it.

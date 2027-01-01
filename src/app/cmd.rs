@@ -1027,7 +1027,11 @@ impl App {
                     .comma(),
             );
             if self.repo_state.can_skip() {
-                v.push(act(Some(Key::ch('s')), "Skip commit", Cmd::SkipOp).comma());
+                let what = match self.repo_state {
+                    RepoState::Am { .. } => "Skip patch",
+                    _ => "Skip commit",
+                };
+                v.push(act(Some(Key::ch('s')), what, Cmd::SkipOp).comma());
             }
             v.push(
                 act(Some(Key::ch('X')), "Abort", Cmd::AbortOp)

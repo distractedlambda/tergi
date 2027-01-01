@@ -230,13 +230,14 @@ pub(crate) async fn scratch_dir(git: &Git) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Fail if a rebase, merge, cherry-pick or revert is unfinished. Git would
-/// refuse to start a rebase then anyway, but `finish` would see the old
-/// operation and report that the new rebase stopped.
+/// Fail if a rebase, merge, cherry-pick, revert or `git am` is unfinished.
+/// Git would refuse to start a rebase then anyway, but `finish` would see
+/// the old operation and report that the new rebase stopped.
 pub(crate) async fn ensure_idle(git: &Git) -> Result<()> {
     let what = match state(git).await {
         RepoState::Clean => return Ok(()),
         RepoState::Rebase { .. } => "rebase",
+        RepoState::Am { .. } => "git am",
         RepoState::Merge => "merge",
         RepoState::CherryPick(_) => "cherry-pick",
         RepoState::Revert(_) => "revert",
@@ -931,6 +932,11 @@ pub enum RepoState {
         /// The commit the rebase stopped at, for `edit` steps and conflicts.
         stopped: Option<String>,
     },
+    /// `git am` is applying patches.
+    Am {
+        step: Option<u32>,
+        total: Option<u32>,
+    },
     Merge,
     CherryPick(Sequence),
     Revert(Sequence),
@@ -953,7 +959,7 @@ impl RepoState {
     /// refuses to skip anything until it stops again.
     pub fn can_skip(&self) -> bool {
         match self {
-            RepoState::Rebase { .. } => true,
+            RepoState::Rebase { .. } | RepoState::Am { .. } => true,
             RepoState::CherryPick(s) | RepoState::Revert(s) => *s == Sequence::Stopped,
             RepoState::Merge | RepoState::Clean => false,
         }
@@ -981,13 +987,22 @@ pub fn state_in(git_dir: &Path) -> RepoState {
             } else {
                 (read(&d.join("next")), read(&d.join("last")))
             };
+            let (step, total) = (
+                step.and_then(|s| s.parse().ok()),
+                total.and_then(|s| s.parse().ok()),
+            );
+            // `git rebase --apply` and `git am` share a folder, but only
+            // `git am` makes this file in it.
+            if sub == "rebase-apply" && d.join("applying").exists() {
+                return RepoState::Am { step, total };
+            }
             return RepoState::Rebase {
                 head_name: std::fs::read(d.join("head-name")).ok().map(|h| {
                     let h = h.trim_ascii();
                     h.strip_prefix(b"refs/heads/").unwrap_or(h).into()
                 }),
-                step: step.and_then(|s| s.parse().ok()),
-                total: total.and_then(|s| s.parse().ok()),
+                step,
+                total,
                 stopped: read(&d.join("stopped-sha")),
             };
         }
@@ -1042,9 +1057,10 @@ fn sequence_in(git_dir: &Path) -> Option<RepoState> {
 pub fn abort_keeps_commits(git_dir: &Path, state: &RepoState, head: Option<ObjectId>) -> bool {
     let dir = match state {
         RepoState::CherryPick(_) | RepoState::Revert(_) => git_dir.join("sequencer"),
+        RepoState::Am { .. } => git_dir.join("rebase-apply"),
         _ => return false,
     };
-    // A cherry-pick or revert of one commit has no such folder.
+    // A cherry-pick or revert of one commit has no `sequencer` folder.
     if !dir.is_dir() {
         return false;
     }
@@ -1055,9 +1071,21 @@ pub fn abort_keeps_commits(git_dir: &Path, state: &RepoState, head: Option<Objec
     left_at != head
 }
 
+/// How `git am` goes on or ends.
+///
+/// When it stops, it says why on stdout, such as that nothing is staged,
+/// and only the advice on which commands to run goes to stderr. The error
+/// we show is stderr unless that's empty, so the advice is off.
+const AM: [&str; 3] = ["-c", "advice.mergeConflict=false", "am"];
+
+async fn run_am(git: &Git, how: &str) -> Result<()> {
+    git.run(&[&AM[..], &[how]].concat()).await.map(|_| ())
+}
+
 pub async fn continue_op(git: &Git, state: &RepoState) -> Result<Outcome> {
     match state {
         RepoState::Rebase { .. } => continue_rebase(git).await,
+        RepoState::Am { .. } => run_am(git, "--continue").await.map(|()| Outcome::Done),
         RepoState::Merge => {
             git.run(&["merge", "--continue"]).await?;
             Ok(Outcome::Done)
@@ -1090,6 +1118,7 @@ pub async fn abort_op(git: &Git, state: &RepoState) -> Result<Aborted> {
     let kept = abort_keeps_commits(&git_dir(git).await?, state, head(git).await?);
     match state {
         RepoState::Rebase { .. } => abort_rebase(git).await?,
+        RepoState::Am { .. } => run_am(git, "--abort").await?,
         RepoState::Merge => git.run(&["merge", "--abort"]).await.map(|_| ())?,
         RepoState::CherryPick(_) => git.run(&["cherry-pick", "--abort"]).await.map(|_| ())?,
         RepoState::Revert(_) => git.run(&["revert", "--abort"]).await.map(|_| ())?,
@@ -1101,6 +1130,7 @@ pub async fn abort_op(git: &Git, state: &RepoState) -> Result<Aborted> {
 pub async fn skip_op(git: &Git, state: &RepoState) -> Result<Outcome> {
     match state {
         RepoState::Rebase { .. } => skip_rebase(git).await,
+        RepoState::Am { .. } => run_am(git, "--skip").await.map(|()| Outcome::Done),
         RepoState::CherryPick(_) => {
             git.run(&["cherry-pick", "--skip"]).await?;
             Ok(Outcome::Done)

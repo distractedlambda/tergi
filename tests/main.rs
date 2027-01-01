@@ -10,6 +10,7 @@
 
 mod common;
 
+mod am;
 mod commit_props;
 mod conflict_props;
 mod filters;

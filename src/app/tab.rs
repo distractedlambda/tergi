@@ -91,6 +91,11 @@ impl App {
                 ..
             } => title.push_str(&format!(" · rebasing {step}/{total}")),
             RepoState::Rebase { .. } => title.push_str(" · rebasing"),
+            RepoState::Am {
+                step: Some(step),
+                total: Some(total),
+            } => title.push_str(&format!(" · applying patches {step}/{total}")),
+            RepoState::Am { .. } => title.push_str(" · applying patches"),
             RepoState::Merge => title.push_str(" · merging"),
             RepoState::CherryPick(_) => title.push_str(" · cherry-picking"),
             RepoState::Revert(_) => title.push_str(" · reverting"),
@@ -194,6 +199,13 @@ impl App {
                 }
                 if let Some(st) = stopped {
                     s.push_str(&format!(", stopped at {}", &st[..st.len().min(7)]));
+                }
+                s
+            }
+            RepoState::Am { step, total } => {
+                let mut s = "git am in progress".to_string();
+                if let (Some(a), Some(b)) = (step, total) {
+                    s.push_str(&format!(" (patch {a} of {b})"));
                 }
                 s
             }

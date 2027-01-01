@@ -152,9 +152,9 @@ a rebase is still in progress, the outcome is `Stopped`, whatever git
 returned. If not, git's result stands.
 
 That only works if no rebase was in progress before we started. So
-`ensure_idle` refuses to start while a rebase, merge, cherry-pick or
-revert is unfinished. Git would refuse too, but `finish` would then see
-the old rebase and report that the new one stopped.
+`ensure_idle` refuses to start while a rebase, merge, cherry-pick,
+revert or `git am` is unfinished. Git would refuse too, but `finish`
+would then see the old rebase and report that the new one stopped.
 
 ## The state banner
 
@@ -164,6 +164,16 @@ progress. It looks for `rebase-merge/` or `rebase-apply/`, and then for
 reads the branch name, the step and the commit it stopped at. These are
 small files, so the app reads them while it handles an event, on every
 refresh.
+
+`git am` keeps its state in `rebase-apply/` too, as `git rebase --apply`
+does. The file `applying` in it tells them apart, and the state is then
+`Am`. When `git am` stops, it says why on stdout, and prints only advice
+to stderr. tergi shows stderr when git fails, unless it's empty, so
+`run_am` turns the advice off. That matters most without `-3`, when a
+patch that doesn't apply changes nothing. Continuing fails until the
+user stages something, and git's message says so. It also fails after
+the user has committed the patch by hand. Then the patch has to be
+skipped, and git's message suggests that too.
 
 Git deletes `CHERRY_PICK_HEAD` or `REVERT_HEAD` when the user commits
 the conflict without continuing. If more commits were to follow, they
@@ -186,11 +196,11 @@ they can stop once more.
 Aborting usually takes the branch back to where the operation started.
 But if HEAD isn't where git left it, as after committing by hand, git
 only forgets the commits that are left, prints a warning and succeeds.
-`abort_keeps_commits` compares HEAD with `sequencer/abort-safety`, as git
-does, so that the question before aborting and the message after it say
-what happens to the commits. Once the user continues, git counts the
-commit made by hand as its own. Aborting at a later conflict undoes it
-too.
+`abort_keeps_commits` compares HEAD with `sequencer/abort-safety`, or
+`rebase-apply/abort-safety` for `git am`, as git does, so that the
+question before aborting and the message after it say what happens to
+the commits. Once the user continues, git counts the commit made by hand
+as its own. Aborting at a later conflict undoes it too.
 
 Skipping needs care with rewords and squashes. Each one is a `pick` or
 `fixup` followed by the `exec` line that amends the message. If the

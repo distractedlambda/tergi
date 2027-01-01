@@ -29,8 +29,9 @@ tergi: project (main) · rebasing 2/5 · 1 conflict · Pull…
   name comes from the working directory's status. That status also
   gives the branch if it loads before the refs do. Before either loads,
   the title has no branch.
-- After a `·` come a rebase with its step, a merge, cherry-pick or
-  revert that stopped, and the number of conflicted files.
+- After a `·` come a rebase or a `git am` with its step, a merge,
+  cherry-pick or revert that stopped, and the number of conflicted
+  files.
 - Last is the running operation, with the label the top bar shows. It
   shows up only after the operation has run for half a second
   (`SHOW_AFTER`). Most operations, such as staging a line, end sooner,
@@ -129,10 +130,11 @@ because the root record's label is the terminal's title.
    branch that isn't fully merged, hasn't failed. tergi asks whether to
    force it instead (see `commands-and-input.md`), and the tab says
    nothing about it.
-3. **Blocked**, while a rebase, merge, cherry-pick or revert waits for
-   the user to continue or abort it. The message is the banner's text,
-   from `App::repo_state_text`. tergi leaves out `kind`, since none of
-   the protocol's kinds (permission, question, credentials) fits.
+3. **Blocked**, while a rebase, merge, cherry-pick, revert or `git am`
+   waits for the user to continue or abort it. The message is the
+   banner's text, from `App::repo_state_text`. tergi leaves out `kind`,
+   since none of the protocol's kinds (permission, question,
+   credentials) fits.
 4. **Done**, after an operation that took at least two seconds
    (`DONE_AFTER`) succeeded. The message is its label and the last line
    git printed. The user may have looked away from a fetch or push that
