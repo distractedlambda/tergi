@@ -122,3 +122,18 @@ and open tergi as a user other than root.
 The cause is `diff_new_files` in `src/git/workdir.rs`. It diffs all of
 the files with one git command, which fails as a whole, and takes the
 failure for an empty diff.
+
+## One unreadable changed file keeps the whole status from loading
+
+When a tracked file has changed and tergi can't read it, loading the
+working directory fails with "Reading status failed: git diff-files
+failed: … cannot hash a". The pane keeps what it showed before, and no
+other change shows up until the file can be read again. `git status`
+lists all of the changes in the same repository.
+
+To see it, commit a file `a`, change it, run `chmod 000 a`, and open
+tergi as a user other than root.
+
+The cause is `Workdir::load` in `src/git/workdir.rs`, which gets the
+diffs of all the files from one `git diff-files -p`. That stops at the
+file it can't read.
