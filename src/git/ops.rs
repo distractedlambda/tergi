@@ -549,7 +549,12 @@ pub async fn create_tag(git: &Git, name: &str, at: &str, message: Option<&str>) 
             git.run(&["tag", "-a", "-m", m, "--end-of-options", name, at])
                 .await?
         }
-        _ => git.run(&["tag", "--end-of-options", name, at]).await?,
+        // Only a tag with a message can be signed, so with `tag.gpgSign`
+        // git would ask for one in an editor.
+        _ => {
+            git.run(&["tag", "--no-sign", "--end-of-options", name, at])
+                .await?
+        }
     };
     Ok(())
 }

@@ -1276,6 +1276,18 @@ async fn stashes_next_to_a_branch_called_stash() {
     assert_eq!(s.read("a.txt"), "two\n");
 }
 
+/// Only a tag with a message can be signed. One without is made anyway.
+#[tokio::test]
+async fn tags_with_tag_gpg_sign() {
+    let s = Scratch::new();
+    s.sh(&["config", "tag.gpgSign", "true"]);
+    s.commit_all("one");
+    ops::create_tag(&s.git, "v1", "HEAD", None)
+        .await
+        .expect("tag");
+    assert_eq!(s.sh(&["cat-file", "-t", "v1"]).trim(), "commit");
+}
+
 /// A process that a hook leaves in the background holds git's output
 /// open. The command is done when git is, with all of git's own output,
 /// and the process can go on writing.

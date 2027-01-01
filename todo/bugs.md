@@ -110,15 +110,6 @@ repository and open tergi. Minified files often look like this.
 The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
 `tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
 
-## New tags without a message fail with `tag.gpgSign`
-
-With `tag.gpgSign` set to `true`, "New tag here…" always fails with
-"git tag failed: fatal: no tag message?".
-
-Git then makes a signed tag, which has to have a message, and opens an
-editor for it. `create_tag` in `src/git/ops.rs` gives git no message,
-and the editor that tergi sets for git leaves it empty.
-
 ## Unstaging all before the first commit fails if nothing is staged
 
 In a repository without commits and with nothing staged, "Unstage all"
