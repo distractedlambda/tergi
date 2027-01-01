@@ -8,7 +8,8 @@
 
 set -eu
 work=$1
-corpus=$work/corpus
+# Named after the version, so that an update doesn't check the old files.
+corpus=$work/rust-$(rustc --version | cut -d ' ' -f 2)
 
 # The image has the files already, so this only saves the copy on reruns.
 if [ ! -d "$corpus" ]; then

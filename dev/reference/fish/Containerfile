@@ -3,7 +3,7 @@
 # The program is built as a binary inside fish's source, so that it can
 # use fish's crate, and fish's Cargo.lock pins what it depends on. The
 # Rust version is the one in dev/Containerfile.
-FROM docker.io/library/rust:1.100.0-slim-trixie
+FROM docker.io/library/rust:1.101.0-slim-trixie
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git xz-utils \

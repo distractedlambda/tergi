@@ -11,7 +11,7 @@
 # reftable format. Older versions skip those tests, so use a Debian release
 # that ships a new enough git.
 
-FROM docker.io/library/rust:1.100.0-slim-trixie
+FROM docker.io/library/rust:1.101.0-slim-trixie
 
 # tmux is for running the app by hand in a terminal we can script. The
 # tests of the text boxes' vim keys compare them with Neovim's.

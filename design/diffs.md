@@ -3347,7 +3347,7 @@ as the cells go by, and `draw_code` uses it too.
   such as nested comments, raw strings, escapes, characters next to
   lifetimes, and characters and escapes that rustc rejects.
   `dev/reference/rust` runs rustc's lexer, as rust-analyzer publishes
-  it, over the 39,044 `.rs` files in Rust 1.100.0's source and over
+  it, over the 39,582 `.rs` files in Rust 1.101.0's source and over
   random texts. It checks the color of each byte, escapes included,
   and where each identifier starts and ends. The lexer agrees with it
   on all of them, and on 600,000 random texts when we added the check.
