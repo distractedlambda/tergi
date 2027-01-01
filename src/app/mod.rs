@@ -737,6 +737,9 @@ impl Terdiff {
     }
 }
 
+/// The longest message in the status bar, in bytes.
+const MAX_STATUS: usize = 1000;
+
 const REFRESH_REFS: u8 = 1;
 const REFRESH_WORKDIR: u8 = 2;
 pub const REFRESH_ALL: u8 = REFRESH_REFS | REFRESH_WORKDIR;
@@ -1208,8 +1211,11 @@ impl App {
         self.rx.try_recv().ok()
     }
 
-    pub fn set_status(&mut self, msg: impl Into<String>, level: Level) {
-        self.status = Some((msg.into(), level, Instant::now()));
+    /// Show `msg` in the status bar, on one line, though git's errors can
+    /// have several.
+    pub fn set_status(&mut self, msg: impl AsRef<str>, level: Level) {
+        let msg = crate::util::one_line(msg.as_ref(), MAX_STATUS);
+        self.status = Some((msg, level, Instant::now()));
     }
 
     pub fn show_error(&mut self, title: &str, err: &anyhow::Error) {

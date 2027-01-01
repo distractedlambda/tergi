@@ -7098,3 +7098,15 @@ fn pushing_a_branch_with_the_name_of_a_tag() {
     let left = s.sh(&["--git-dir", origin, "for-each-ref", "--format=%(refname)"]);
     assert_eq!(left, "refs/tags/v1\n");
 }
+
+/// Git's errors can have several lines, and the status bar has one.
+#[test]
+fn errors_in_the_status_bar_are_on_one_line() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.app.set_status(
+        "It failed:\nerror: a\r\nfatal: b\n",
+        tergi::app::Level::Error,
+    );
+    assert_eq!(status_text(&ui), Some("It failed: error: a fatal: b"));
+}
