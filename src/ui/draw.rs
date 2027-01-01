@@ -27,6 +27,7 @@ use crate::git::refs::LabelKind;
 use crate::git::words::{Marks, Piece, inline_text};
 use crate::highlight::{DRAW_LEX_BYTES, LineSpans};
 use crate::theme::{SpanColors, SyntaxColors, Theme};
+use crate::ui::list::ListScroll;
 use crate::ui::markdown;
 use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::text::{self, put, put_line, put_prose, truncate, truncate_start, width};
@@ -290,13 +291,8 @@ fn layout(app: &mut App, area: Rect) {
     clamp(&mut app.detail.scroll, doc_len, doc_h);
     app.detail.scroll = app.detail.scroll.max(app.doc_top());
     if let Some(p) = &mut app.planner {
-        let h = app.areas.planner_rows.height;
-        let sel = p.selected;
-        if sel < p.scroll {
-            p.scroll = sel;
-        } else if sel >= p.scroll + usize::from(h.max(1)) {
-            p.scroll = sel + 1 - usize::from(h.max(1));
-        }
+        let h = usize::from(app.areas.planner_rows.height);
+        p.scroll.fit(p.selected, p.rows.len(), h);
     }
 }
 
@@ -2060,14 +2056,15 @@ fn draw_planner(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         Style::default().fg(t.dim),
     );
     let list = app.areas.planner_rows;
+    let first = p.scroll.offset();
     for (i, r) in p
         .rows
         .iter()
         .enumerate()
-        .skip(p.scroll)
+        .skip(first)
         .take(usize::from(list.height))
     {
-        let y = list.y + (i - p.scroll) as u16;
+        let y = list.y + (i - first) as u16;
         let rr = Rect::new(a.x, y, a.width, 1);
         let dragging = matches!(app.drag, Some(Drag::Planner(d)) if d == i);
         let bg = if dragging {
@@ -2336,16 +2333,11 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     hits.push((r, Target::Overlay));
                 }
                 let visible = usize::from(h.saturating_sub(2));
-                if m.selected < m.scroll {
-                    m.scroll = m.selected;
-                } else if m.selected >= m.scroll + visible {
-                    m.scroll = m.selected + 1 - visible;
-                }
-                m.scroll = m.scroll.min(m.items.len().saturating_sub(visible));
-                let line = r.y + 1 + m.selected.saturating_sub(m.scroll) as u16;
+                let first = m.scroll.fit(m.selected, m.items.len(), visible);
+                let line = r.y + 1 + m.selected.saturating_sub(first) as u16;
                 parent = Some((r, line.min(r.bottom().saturating_sub(2))));
-                for (i, a) in m.items.iter().enumerate().skip(m.scroll).take(visible) {
-                    let iy = r.y + 1 + (i - m.scroll) as u16;
+                for (i, a) in m.items.iter().enumerate().skip(first).take(visible) {
+                    let iy = r.y + 1 + (i - first) as u16;
                     let ir = Rect::new(r.x + 1, iy, w.saturating_sub(2), 1);
                     let bg = if i == m.selected {
                         t.sel
@@ -2558,6 +2550,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 input,
                 items,
                 selected,
+                scroll,
             } => {
                 let w = 72u16.min(area.width.saturating_sub(4));
                 let filtered = palette_filter(items, &input.text());
@@ -2586,15 +2579,15 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     cursor = Some(pos);
                 }
                 let sel = (*selected).min(filtered.len().saturating_sub(1));
-                let skip = sel.saturating_sub(usize::from(list_h).saturating_sub(1));
+                let first = scroll.fit(sel, filtered.len(), usize::from(list_h));
                 for (row, &idx) in filtered
                     .iter()
                     .enumerate()
-                    .skip(skip)
+                    .skip(first)
                     .take(usize::from(list_h))
                 {
                     let a = &items[idx];
-                    let iy = r.y + 3 + (row - skip) as u16;
+                    let iy = r.y + 3 + (row - first) as u16;
                     let ir = Rect::new(r.x + 1, iy, r.width.saturating_sub(2), 1);
                     let bg = if row == sel {
                         t.sel
@@ -2774,7 +2767,7 @@ fn draw_choices(
     area: Rect,
     top: bool,
     d: &ChoiceDialog,
-    scroll: &mut usize,
+    scroll: &mut ListScroll,
 ) {
     let hover =
         |r: Rect| mouse.0 >= r.x && mouse.0 < r.right() && mouse.1 >= r.y && mouse.1 < r.bottom();
@@ -2794,15 +2787,7 @@ fn draw_choices(
     // Without a list, the heading is followed by a blank line and the
     // options.
     let visible = n.min(usize::from(area.height.saturating_sub(8 + opts)).max(1));
-    // Keep the cursor in view when it is in the list.
-    if d.selected < n {
-        if d.selected < *scroll {
-            *scroll = d.selected;
-        } else if d.selected >= *scroll + visible {
-            *scroll = d.selected + 1 - visible;
-        }
-    }
-    *scroll = (*scroll).min(n - visible);
+    let first = scroll.fit(d.selected, n, visible);
     let h = visible as u16 + opts + 6;
     let r = centered(area, w, h);
     frame(buf, r, t, Some(d.title));
@@ -2819,7 +2804,6 @@ fn draw_choices(
         st,
         st.fg(t.code()),
     );
-    let first = *scroll;
     let rows = (first..first + visible)
         .map(|i| (i, r.y + 2 + (i - first) as u16, &d.list[i]))
         .chain(

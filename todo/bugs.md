@@ -171,20 +171,6 @@ when the name is taken.
 stopped halfway isn't a failure in this sense: its messages are in
 files in the git directory, and it goes on with them.
 
-## The wheel can't scroll the planner or a long menu past the selection
-
-The mouse wheel does nothing in the planner while the selected row is at
-the top, and otherwise it only scrolls until the selected row is at the
-edge. Menus do the same, so the `?` help can't be scrolled with the
-wheel in a short window.
-
-To see it, open the planner with more rows than fit and turn the wheel.
-
-`scroll_at` in `src/app/input.rs` changes the `scroll` of the planner or
-the menu, but the next frame sets it back so that the selected row
-shows. The lists in the fetch and push dialogs are scrolled by the same
-code.
-
 ## The planner's menu opens away from the selected row
 
 `.` in the planner opens the menu of the selected row somewhere else,

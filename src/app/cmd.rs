@@ -24,6 +24,7 @@ use crate::git::diff::FileTexts;
 use crate::git::ops::{self, ApplyMode, ResetMode};
 use crate::git::rebase::{self, Aborted, Action, Outcome, RepoState};
 use crate::git::refs::{Branch, Refs, RemoteBranch, Tag, short_ref};
+use crate::ui::list::ListScroll;
 use crate::ui::prose::{Name, Prose, prose};
 use crate::ui::textarea::TextArea;
 use crate::util::{fs_path, os_str};
@@ -477,7 +478,7 @@ pub struct Menu {
     /// Where the menu's top left corner goes. Menus opened from the
     /// keyboard have none and sit in the middle of the screen.
     pub anchor: Option<(u16, u16)>,
-    pub scroll: usize,
+    pub scroll: ListScroll,
     /// When set, moving the selection runs the preview of the selected
     /// item's command (`Cmd::preview`) right away, and closing the menu
     /// without choosing runs this one to undo that.
@@ -501,7 +502,7 @@ impl Menu {
             items,
             selected: 0,
             anchor: None,
-            scroll: 0,
+            scroll: ListScroll::default(),
             preview: None,
             help: false,
             submenu: false,
@@ -594,8 +595,8 @@ pub struct FetchDialog {
     /// The row with the cursor: one of the remotes, or the prune box,
     /// which comes after them.
     pub selected: usize,
-    /// The first remote shown, when they don't all fit.
-    pub scroll: usize,
+    /// How far the remotes are scrolled, when they don't all fit.
+    pub scroll: ListScroll,
 }
 
 impl FetchDialog {
@@ -652,8 +653,8 @@ pub struct PushDialog {
     /// The row with the cursor: one of the list, or one of the two boxes,
     /// which come after it.
     pub selected: usize,
-    /// The first row of the list shown, when it doesn't all fit.
-    pub scroll: usize,
+    /// How far the list is scrolled, when it doesn't all fit.
+    pub scroll: ListScroll,
 }
 
 /// A row of the push dialog.
@@ -747,6 +748,7 @@ pub enum Overlay {
         input: TextArea,
         items: Vec<ActionDef>,
         selected: usize,
+        scroll: ListScroll,
     },
     Log {
         scroll: usize,
@@ -2157,6 +2159,7 @@ impl App {
                     input,
                     items,
                     selected: 0,
+                    scroll: ListScroll::default(),
                 });
             }
             Cmd::CommandLog => self.overlays.push(Overlay::Log { scroll: usize::MAX }),
@@ -2310,7 +2313,7 @@ impl App {
                     single: None,
                     prune: self.fetch.prune,
                     selected: 0,
-                    scroll: 0,
+                    scroll: ListScroll::default(),
                 }));
             }
             Cmd::FetchRemote(remote) => {
@@ -2319,7 +2322,7 @@ impl App {
                     single: Some(remote),
                     prune: self.fetch.prune,
                     selected: 0,
-                    scroll: 0,
+                    scroll: ListScroll::default(),
                 }));
             }
             Cmd::FetchRemotes { remotes, prune } => {
@@ -2489,7 +2492,7 @@ impl App {
                             set_upstream,
                             force: false,
                             selected: target,
-                            scroll: 0,
+                            scroll: ListScroll::default(),
                         }));
                     },
                 );

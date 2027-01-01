@@ -785,6 +785,7 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
                 input,
                 items,
                 selected,
+                ..
             } => {
                 let n = palette_filter(items, &input.text()).len();
                 prop_assert!(
@@ -982,6 +983,46 @@ fn check_terdiff(ui: &Ui) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// The selected row of the list that takes the keys, if that's a menu, a
+/// dialog or the planner.
+fn selected_row(ui: &Ui) -> Option<Target> {
+    match ui.app.overlays.last() {
+        Some(Overlay::Menu(m)) => Some(Target::MenuItem(m.selected)),
+        Some(Overlay::Fetch(d)) => Some(Target::Checkbox(d.selected)),
+        Some(Overlay::Push(d)) => Some(Target::Checkbox(d.selected)),
+        Some(Overlay::Palette {
+            input,
+            items,
+            selected,
+            ..
+        }) => palette_filter(items, &input.text())
+            .get(*selected)
+            .map(|&i| Target::PaletteItem(i)),
+        Some(_) => None,
+        None => {
+            let p = ui.app.planner.as_ref()?;
+            Some(Target::PlannerRow(p.selected))
+        }
+    }
+}
+
+/// Check that the selected row is on the screen after a key moved the
+/// selection from `before`. A window can be too short for any row.
+fn check_moved(ui: &Ui, before: Option<&Target>) -> Result<(), TestCaseError> {
+    let (Some(before), Some(after)) = (before, selected_row(ui)) else {
+        return Ok(());
+    };
+    let same_list = |t: &Target| std::mem::discriminant(t) == std::mem::discriminant(&after);
+    if *before != after && same_list(before) && ui.app.hits.iter().any(|(_, t)| same_list(t)) {
+        prop_assert!(
+            ui.app.hits.iter().any(|(_, t)| *t == after),
+            "the selection moved to {after:?}, which isn't on the screen\n{}",
+            ui.screen()
+        );
+    }
+    Ok(())
+}
+
 /// Take the steps of a session in `ui`, and check the state after each.
 fn session(
     mut ui: Ui,
@@ -994,9 +1035,14 @@ fn session(
     wait_quiet(&mut ui)?;
     check_state(&ui)?;
     for (i, step) in steps.iter().enumerate() {
+        let row = selected_row(&ui);
         run_step(&mut ui, s, files, step)
             .map_err(|e| TestCaseError::fail(format!("step {i} ({step:?}): {e}")))?;
         check_state(&ui)
+            .and_then(|()| match step {
+                Step::Key(..) => check_moved(&ui, row.as_ref()),
+                _ => Ok(()),
+            })
             .map_err(|e| TestCaseError::fail(format!("after step {i} ({step:?}): {e}")))?;
     }
     // Whatever is still running has to finish cleanly too.

@@ -326,6 +326,16 @@ being handled came from the mouse. The one exception is the right-click
 menu. The `.` key opens it next to the selected row, because the menu
 acts on that row.
 
+Menus, the dialogs with lists, the palette and the planner keep how far
+they are scrolled in a `ListScroll` (`src/ui/list.rs`). The wheel moves
+it freely within the list, and can leave the selected row behind, as in
+the history and the other panes. Code that moves the selection calls
+`reveal`, which brings the row back into view. How many rows fit is only
+known once a list is drawn, so drawing calls `fit` with the number. That
+keeps the offset within the list, shows the selected row in the list's
+first frame, and keeps it on the screen through a resize, unless the
+user had scrolled away from it.
+
 A menu can preview its items. The theme menu sets `preview` to
 `Cmd::RevertTheme`. Moving through the items runs each one's
 `Cmd::preview`, which switches the theme without saving it. Closing the

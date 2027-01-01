@@ -8,6 +8,7 @@ use super::{App, Level};
 use crate::git::ObjectId;
 use crate::git::ops;
 use crate::git::rebase::{self, Action, Plan, Step};
+use crate::ui::list::ListScroll;
 use crate::ui::prose::{Name, prose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +58,7 @@ pub struct Planner {
     pub base: Option<ObjectId>,
     pub rows: Vec<PlanRow>,
     pub selected: usize,
-    pub scroll: usize,
+    pub scroll: ListScroll,
 }
 
 impl Planner {
@@ -77,7 +78,7 @@ impl Planner {
             base: plan.base,
             rows,
             selected: 0,
-            scroll: 0,
+            scroll: ListScroll::default(),
         }
     }
 
@@ -88,6 +89,7 @@ impl Planner {
             self.rows.swap(i, j);
             self.selected = j;
         }
+        self.scroll.reveal(self.selected);
     }
 
     pub fn move_row(&mut self, from: usize, to: usize) {

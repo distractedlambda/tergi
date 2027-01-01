@@ -77,10 +77,14 @@ impl App {
         match self.overlays.last_mut() {
             Some(Overlay::Input(b)) => b.text.paste(s),
             Some(Overlay::Palette {
-                input, selected, ..
+                input,
+                selected,
+                scroll,
+                ..
             }) => {
                 input.insert_str(s);
                 *selected = 0;
+                scroll.reveal(0);
             }
             Some(_) => {}
             None => match &mut self.edit {
@@ -580,6 +584,7 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => p.selected = n.saturating_sub(1),
             _ => return false,
         }
+        p.scroll.reveal(p.selected);
         true
     }
 
@@ -610,6 +615,7 @@ impl App {
                         }
                     }
                     m.selected = i;
+                    m.scroll.reveal(i);
                     if m.preview.is_some()
                         && let Some(a) = m.items.get(i).filter(|a| a.enabled)
                     {
@@ -653,8 +659,10 @@ impl App {
                     self.overlays.pop();
                 } else if up {
                     d.selected = (d.selected + n - 1) % n;
+                    d.scroll.reveal(d.selected);
                 } else if down {
                     d.selected = (d.selected + 1) % n;
+                    d.scroll.reveal(d.selected);
                 } else if k.code == KeyCode::Char(' ') {
                     d.toggle(d.selected);
                 } else if matches!(k.code, KeyCode::Enter | KeyCode::Char('F')) {
@@ -667,8 +675,10 @@ impl App {
                     self.overlays.pop();
                 } else if up {
                     d.selected = (d.selected + n - 1) % n;
+                    d.scroll.reveal(d.selected);
                 } else if down {
                     d.selected = (d.selected + 1) % n;
+                    d.scroll.reveal(d.selected);
                 } else if k.code == KeyCode::Char(' ') {
                     d.toggle(d.selected);
                 } else if matches!(k.code, KeyCode::Enter | KeyCode::Char('P')) {
@@ -695,6 +705,7 @@ impl App {
                 input,
                 items,
                 selected,
+                scroll,
             } => {
                 let filtered = palette_filter(items, &input.text());
                 if k.code == KeyCode::Esc {
@@ -709,12 +720,15 @@ impl App {
                     || (k.code == KeyCode::Char('p') && k.modifiers == KeyModifiers::CONTROL)
                 {
                     *selected = selected.saturating_sub(1);
+                    scroll.reveal(*selected);
                 } else if matches!(k.code, KeyCode::Down)
                     || (k.code == KeyCode::Char('n') && k.modifiers == KeyModifiers::CONTROL)
                 {
                     *selected = (*selected + 1).min(filtered.len().saturating_sub(1));
+                    scroll.reveal(*selected);
                 } else if input.handle_key(k) == Outcome::Handled {
                     *selected = 0;
+                    scroll.reveal(0);
                 }
             }
             Overlay::Log { scroll } | Overlay::Message { scroll, .. } => match k.code {
@@ -742,6 +756,8 @@ impl App {
         };
         if let Cmd::Submenu { title, items } = a.cmd {
             m.selected = i;
+            // The submenu goes beside the item.
+            m.scroll.reveal(i);
             self.overlays.push(Overlay::Menu(super::cmd::Menu {
                 submenu: true,
                 ..super::cmd::Menu::new(Some(title), items)
@@ -780,7 +796,7 @@ impl App {
             if x >= r.x && x < r.right() && y >= r.y && y < r.bottom() {
                 // Inside the border, each line is an item.
                 let inner = y > r.y && y + 1 < r.bottom() && x > r.x && x + 1 < r.right();
-                let i = m.scroll + usize::from(y.saturating_sub(r.y + 1));
+                let i = m.scroll.offset() + usize::from(y.saturating_sub(r.y + 1));
                 if inner && i < m.items.len() {
                     self.choose_menu_item(i);
                 }
@@ -1268,20 +1284,16 @@ impl App {
                 Overlay::Log { scroll } | Overlay::Message { scroll, .. } => {
                     apply(scroll, usize::MAX / 2);
                 }
-                Overlay::Menu(m) => apply(&mut m.scroll, m.items.len()),
-                Overlay::Fetch(d) => apply(&mut d.scroll, d.remotes.len()),
-                Overlay::Push(d) => {
-                    let n = d.list_len();
-                    apply(&mut d.scroll, n);
-                }
-                _ => {}
+                Overlay::Menu(m) => m.scroll.scroll_by(delta),
+                Overlay::Fetch(d) => d.scroll.scroll_by(delta),
+                Overlay::Push(d) => d.scroll.scroll_by(delta),
+                Overlay::Palette { scroll, .. } => scroll.scroll_by(delta),
+                Overlay::Confirm { .. } | Overlay::Input(_) => {}
             }
             return;
         }
-        if self.planner.is_some() {
-            if let Some(p) = &mut self.planner {
-                apply(&mut p.scroll, p.rows.len().saturating_sub(1));
-            }
+        if let Some(p) = &mut self.planner {
+            p.scroll.scroll_by(delta);
             return;
         }
         if self.split.is_some() && !inside(self.areas.detail_frame) {

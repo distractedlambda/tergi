@@ -2917,6 +2917,287 @@ fn the_selected_row_of_the_planner_stays_on_the_screen() {
     }
 }
 
+/// Resize the window, and draw the next frame.
+fn resize_and_draw(ui: &mut Ui, w: u16, h: u16) {
+    resize(ui, w, h);
+    ui.draw();
+}
+
+/// Turn the wheel by `lines`, down or, if it's negative, up. The frame is
+/// drawn after each step.
+fn wheel(ui: &mut Ui, lines: isize) {
+    let kind = if lines < 0 {
+        MouseEventKind::ScrollUp
+    } else {
+        MouseEventKind::ScrollDown
+    };
+    for _ in 0..lines.unsigned_abs() {
+        ui.mouse(kind, 20, 5);
+    }
+}
+
+#[test]
+fn the_wheel_scrolls_the_planner_past_the_selection() {
+    let s = Scratch::new();
+    let mut ui = open_long_planner(&s, 40);
+    let selected = |u: &Ui| u.app.planner.as_ref().expect("the planner").selected;
+    let n = planner_rows(&ui).len();
+    assert!(n < 30, "{}", ui.screen());
+    wheel(&mut ui, 3);
+    assert_eq!(planner_rows(&ui), (3..3 + n).collect::<Vec<_>>());
+    assert_eq!(selected(&ui), 0);
+    // It stops at the end, and comes back right away.
+    wheel(&mut ui, 60);
+    assert_eq!(planner_rows(&ui), (40 - n..40).collect::<Vec<_>>());
+    wheel(&mut ui, -1);
+    assert_eq!(planner_rows(&ui), (39 - n..39).collect::<Vec<_>>());
+
+    // A click selects the row under the mouse, and doesn't scroll.
+    let row = ui.find_hit(|t| *t == Target::PlannerRow(30));
+    ui.click(MouseButton::Left, row);
+    assert_eq!(selected(&ui), 30);
+    assert_eq!(planner_rows(&ui), (39 - n..39).collect::<Vec<_>>());
+
+    // Moving the selection, or the selected row, brings it back.
+    wheel(&mut ui, -60);
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(planner_rows(&ui), (32 - n..32).collect::<Vec<_>>());
+    wheel(&mut ui, -60);
+    ui.key(KeyCode::Char('J'));
+    assert_eq!(planner_rows(&ui), (33 - n..33).collect::<Vec<_>>());
+    wheel(&mut ui, 60);
+    ui.key(KeyCode::Char('g'));
+    assert_eq!(planner_rows(&ui), (0..n).collect::<Vec<_>>());
+    // That's so even if it can't move any further.
+    wheel(&mut ui, 60);
+    ui.key(KeyCode::Char('k'));
+    assert_eq!(planner_rows(&ui), (0..n).collect::<Vec<_>>());
+}
+
+#[test]
+fn resizing_keeps_the_planner_scrolled() {
+    let s = Scratch::new();
+    let mut ui = open_long_planner(&s, 40);
+    // The selected row stays on the screen if it was there.
+    ui.key(KeyCode::Char('G'));
+    resize_and_draw(&mut ui, 140, 20);
+    assert!(planner_rows(&ui).contains(&39), "{}", ui.screen());
+    // There are no empty lines at the end when there's more room.
+    resize_and_draw(&mut ui, 140, 36);
+    assert_eq!(planner_rows(&ui).last(), Some(&39));
+    assert_eq!(
+        planner_rows(&ui).len(),
+        usize::from(ui.app.areas.planner_rows.height)
+    );
+    // Otherwise the rows that the user scrolled to stay.
+    ui.key(KeyCode::Char('g'));
+    wheel(&mut ui, 5);
+    resize_and_draw(&mut ui, 140, 20);
+    assert_eq!(planner_rows(&ui).first(), Some(&5));
+    // A window with no room for any row doesn't lose the place.
+    ui.key(KeyCode::Char('G'));
+    resize_and_draw(&mut ui, 140, 5);
+    resize_and_draw(&mut ui, 140, 20);
+    assert!(planner_rows(&ui).contains(&39), "{}", ui.screen());
+}
+
+/// The items of the open menu, or the rows of the open dialog, that are
+/// on the screen.
+fn overlay_rows(ui: &Ui) -> Vec<usize> {
+    ui.app
+        .hits
+        .iter()
+        .filter_map(|(_, t)| match t {
+            Target::MenuItem(i) | Target::Checkbox(i) => Some(*i),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_wheel_scrolls_the_help_past_the_selection() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    resize_and_draw(&mut ui, 100, 16);
+    ui.key(KeyCode::Char('?'));
+    let all = top_menu(&ui).items.len();
+    let n = overlay_rows(&ui).len();
+    assert!(n < all, "{}", ui.screen());
+    wheel(&mut ui, 4);
+    assert_eq!(overlay_rows(&ui), (4..4 + n).collect::<Vec<_>>());
+    wheel(&mut ui, 200);
+    assert_eq!(overlay_rows(&ui), (all - n..all).collect::<Vec<_>>());
+    wheel(&mut ui, -1);
+    assert_eq!(
+        overlay_rows(&ui),
+        (all - 1 - n..all - 1).collect::<Vec<_>>()
+    );
+    assert_eq!(top_menu(&ui).selected, 0);
+    ui.key(KeyCode::Char('j'));
+    let selected = top_menu(&ui).selected;
+    assert!(overlay_rows(&ui).contains(&selected), "{}", ui.screen());
+}
+
+/// A menu that opens with an item far down selected shows it, and the
+/// wheel can leave it.
+#[test]
+fn a_menu_opens_with_its_selected_item_on_the_screen() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    resize_and_draw(&mut ui, 100, 8);
+    ui.app.set_theme(Theme::list().last().expect("a theme").0);
+    ui.run_cmd(Cmd::ChooseTheme);
+    ui.draw();
+    let last = top_menu(&ui).items.len() - 1;
+    assert_eq!(top_menu(&ui).selected, last);
+    assert!(overlay_rows(&ui).contains(&last), "{}", ui.screen());
+    wheel(&mut ui, -60);
+    assert_eq!(overlay_rows(&ui).first(), Some(&0));
+    let item = ui.find_hit(|t| *t == Target::MenuItem(1));
+    assert!(
+        ui.screen()
+            .lines()
+            .nth(usize::from(item.y))
+            .is_some_and(|l| l.contains(&top_menu(&ui).items[1].label)),
+        "{}",
+        ui.screen()
+    );
+}
+
+/// A key can open the submenu of an item that the wheel scrolled away.
+/// The submenu goes beside the item, so that comes back.
+#[test]
+fn a_submenu_brings_its_item_back() {
+    let s = two_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    resize_and_draw(&mut ui, 100, 10);
+    ui.key(KeyCode::Char('.'));
+    let item = top_menu(&ui)
+        .items
+        .iter()
+        .position(|a| matches!(a.cmd, Cmd::Submenu { .. }))
+        .expect("the branch's submenu");
+    for lines in [-60, 60] {
+        wheel(&mut ui, lines);
+        let hidden = !overlay_rows(&ui).contains(&item);
+        ui.key(KeyCode::Char('B'));
+        assert!(top_menu(&ui).submenu, "{}", ui.screen());
+        ui.key(KeyCode::Esc);
+        assert!(overlay_rows(&ui).contains(&item), "{}", ui.screen());
+        if hidden {
+            return;
+        }
+    }
+    panic!("the item was never scrolled away\n{}", ui.screen());
+}
+
+/// A repository with a lot of remotes, which are only names.
+fn many_remotes(n: usize) -> Scratch {
+    let s = repo_with_change();
+    for i in 0..n {
+        let name = format!("remote{i:02}");
+        s.sh(&["remote", "add", &name, "nowhere"]);
+    }
+    s
+}
+
+#[test]
+fn the_wheel_scrolls_the_remotes_of_the_fetch_dialog() {
+    let s = many_remotes(12);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    resize_and_draw(&mut ui, 100, 16);
+    ui.run_cmd(Cmd::Fetch);
+    ui.draw();
+    // The prune box, row 12, is always there.
+    let shown = |from: usize| (from..from + 7).chain([12]).collect::<Vec<_>>();
+    assert_eq!(overlay_rows(&ui), shown(0), "{}", ui.screen());
+    wheel(&mut ui, 2);
+    assert_eq!(overlay_rows(&ui), shown(2));
+    wheel(&mut ui, 30);
+    assert_eq!(overlay_rows(&ui), shown(5));
+    wheel(&mut ui, -1);
+    assert_eq!(overlay_rows(&ui), shown(4));
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(overlay_rows(&ui), shown(1));
+    // The row that a click checks is the one under the mouse.
+    wheel(&mut ui, 30);
+    let row = ui.find_hit(|t| *t == Target::Checkbox(11));
+    ui.click(MouseButton::Left, row);
+    let (remotes, _) = fetch_dialog(&ui);
+    let off: Vec<_> = remotes.iter().filter(|(_, on)| !on).collect();
+    assert_eq!(off, [&("remote11".to_string(), false)]);
+    assert_eq!(overlay_rows(&ui), shown(5));
+}
+
+#[test]
+fn the_wheel_scrolls_the_remotes_of_the_push_dialog() {
+    let s = many_remotes(12);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    resize_and_draw(&mut ui, 100, 16);
+    open_push_dialog(&mut ui);
+    // "All remotes" is row 12, and the two boxes come after it.
+    let shown = |from: usize| (from..from + 6).chain([13, 14]).collect::<Vec<_>>();
+    assert_eq!(overlay_rows(&ui), shown(0), "{}", ui.screen());
+    wheel(&mut ui, 30);
+    assert_eq!(overlay_rows(&ui), shown(7));
+    wheel(&mut ui, -1);
+    assert_eq!(overlay_rows(&ui), shown(6));
+    // From the first row, `k` goes to the last box, which is always there,
+    // and then up into the list, whose last row comes into view.
+    ui.key(KeyCode::Char('k'));
+    assert_eq!(push_dialog(&ui).3, 14);
+    assert_eq!(overlay_rows(&ui), shown(6));
+    for _ in 0..3 {
+        ui.key(KeyCode::Char('k'));
+    }
+    assert_eq!(push_dialog(&ui).3, 11);
+    assert_eq!(overlay_rows(&ui), shown(7));
+}
+
+/// The commands of the palette that are on the screen, as their labels.
+fn palette_rows(ui: &Ui) -> Vec<String> {
+    let Some(Overlay::Palette { items, .. }) = ui.app.overlays.last() else {
+        panic!("the palette isn't open\n{}", ui.screen());
+    };
+    ui.app
+        .hits
+        .iter()
+        .filter_map(|(_, t)| match t {
+            Target::PaletteItem(i) => Some(items[*i].label.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_wheel_scrolls_the_palette() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.key_with(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let before = palette_rows(&ui);
+    assert_eq!(before.len(), 16, "{}", ui.screen());
+    wheel(&mut ui, 3);
+    assert_eq!(palette_rows(&ui)[..13], before[3..]);
+    // Typing starts at the best match again.
+    wheel(&mut ui, 60);
+    ui.type_text("e");
+    let first = palette_rows(&ui).remove(0);
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Up);
+    assert_eq!(palette_rows(&ui)[0], first);
+    wheel(&mut ui, 3);
+    assert_ne!(palette_rows(&ui)[0], first);
+    ui.key(KeyCode::Up);
+    assert_eq!(palette_rows(&ui)[0], first);
+}
+
 /// Start an operation that runs until the returned sender is used.
 fn start_slow_op(ui: &mut Ui) -> tokio::sync::oneshot::Sender<()> {
     let (done, wait) = tokio::sync::oneshot::channel::<()>();
