@@ -95,17 +95,3 @@ To see it, run one of them, change which files its `Containerfile` puts
 in the corpus, and run it again. It reports the same number of files.
 The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
 after the version.
-
-## Rewording a message with CRLF line ends shows `�`
-
-When a commit's message has CRLF line ends, the editor for "Reword"
-shows `�` at the end of each line. The detail pane shows the message
-without them. Saving the new message with git's default cleanup turns
-the line ends into LF, so nothing odd is left in the commit.
-
-To see it, commit with `git commit --cleanup=verbatim` and a message
-that has CRLF line ends, and reword the commit.
-
-`TextArea::set_text` in `src/ui/textarea.rs` splits the text at `\n`
-and leaves each `\r` in place. `insert_str`, which pastes go through,
-turns `\r\n` into `\n`.

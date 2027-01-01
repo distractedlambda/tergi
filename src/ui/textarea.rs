@@ -96,7 +96,11 @@ impl TextArea {
         self.lines.iter().all(|l| l.trim().is_empty())
     }
 
+    /// Replace the text, and move the cursor to its end. As in `insert_str`,
+    /// a carriage return ends a line too, or belongs to the line feed
+    /// after it.
     pub fn set_text(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.lines = if self.multiline {
             text.split('\n').map(str::to_string).collect()
         } else {
@@ -542,6 +546,16 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn carriage_returns_end_lines() {
+        let mut t = TextArea::new(true);
+        t.set_text("Subject\r\n\r\nBody\rmore\r\n");
+        assert_eq!(t.text(), "Subject\n\nBody\nmore\n");
+        let mut t = TextArea::new(false);
+        t.set_text("one\r\ntwo");
+        assert_eq!(t.text(), "one two");
     }
 
     #[test]
