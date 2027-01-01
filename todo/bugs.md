@@ -109,3 +109,16 @@ repository and open tergi. Minified files often look like this.
 
 The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
 `tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
+
+## One unreadable untracked file hides the contents of all the others
+
+When tergi can't read one untracked file, every untracked file shows
+`+0 −0` and "No content changes". Conflicted files go through the same
+code.
+
+To see it, write two untracked files, run `chmod 000` on one of them,
+and open tergi as a user other than root.
+
+The cause is `diff_new_files` in `src/git/workdir.rs`. It diffs all of
+the files with one git command, which fails as a whole, and takes the
+failure for an empty diff.
