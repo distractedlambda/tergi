@@ -552,6 +552,14 @@ UTF-8 either.
 plain git started, with various settings for comments and cleanup.
 `continues_a_pull_that_stopped_to_rebase` in `tests/ui.rs` does the same
 for "Pull with rebase".
+`a_terminal_can_continue_a_rebase_that_tergi_started` and
+`a_terminal_can_continue_a_chain_of_fixups_that_tergi_started` go the
+other way, and
+`continuing_a_chain_of_fixups_keeps_lines_that_look_like_comments`
+checks that tergi gets the messages back as they were. In
+`tests/sequencer.rs`, `stops_in_a_reftable_repository` and
+`the_banner_shows_a_pick_in_a_reftable_repository` cover picks that
+only the tables know about.
 `message_files_are_removed_when_the_rebase_ends` checks that the message
 files stay while the rebase is stopped and go away when it ends.
 
