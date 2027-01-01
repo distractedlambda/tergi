@@ -16,18 +16,6 @@ Ctrl+J, take either side and continue. This is git's behavior. The
 command line does the same, and tergi doesn't work around it.
 `tests/rebase_stop_props.rs` expects it.
 
-## `{` and `}` don't scroll to the hunk they move to
-
-In the detail pane, `}` and `{` move the cursor to the next or previous
-hunk header, but the pane doesn't scroll, so the cursor can end up off
-screen. The next key that moves the cursor scrolls to it.
-
-To see it, select a commit with a few files whose diffs are longer than
-the pane, go into the first file's hunks with `l`, and press `}` twice.
-The pane still shows the commit's details. `Cmd::NextHunk` in
-`run_cmd` (`src/app/cmd.rs`) calls `Detail::jump` without
-`ensure_doc_visible`, which `Cmd::NextFile` calls.
-
 ## Changes in a nested repository that lost its `.git` folder
 
 On Linux, the watcher doesn't watch nested repositories. When the

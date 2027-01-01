@@ -2868,6 +2868,7 @@ impl App {
             Cmd::NextHunk(fwd) => {
                 self.detail.anchor = None;
                 self.detail.jump(fwd, |r| matches!(r, Row::Hunk { .. }));
+                self.ensure_doc_visible();
             }
             Cmd::NextFile(fwd) => {
                 self.detail.anchor = None;

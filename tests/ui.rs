@@ -4808,6 +4808,32 @@ fn comma_opens_the_git_menu_everywhere() {
     assert_eq!(ui.app.message.text(), "a, b");
 }
 
+/// `}` and `{` scroll to the hunk they move to, like the other keys that
+/// move the cursor.
+#[test]
+fn jumping_to_a_hunk_scrolls_to_it() {
+    let (_s, mut ui) = two_files_two_hunks();
+    let visible = |ui: &Ui| {
+        let d = &ui.app.detail;
+        (d.scroll..d.scroll + usize::from(ui.app.areas.doc.height)).contains(&d.cursor)
+    };
+    let last = ui
+        .app
+        .detail
+        .rows
+        .iter()
+        .rposition(|r| matches!(r, Row::Hunk { .. }))
+        .expect("a hunk");
+    assert!(last >= usize::from(ui.app.areas.doc.height), "it all fits");
+    for key in ['}', '{'] {
+        for _ in 0..4 {
+            ui.key(KeyCode::Char(key));
+            assert!(matches!(cursor_row(&ui), Row::Hunk { .. }));
+            assert!(visible(&ui), "the cursor is off screen after {key}");
+        }
+    }
+}
+
 #[test]
 fn moving_by_hunks_opens_folded_files() {
     let (_s, mut ui) = two_files_two_hunks();
