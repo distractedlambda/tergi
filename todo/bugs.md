@@ -181,3 +181,10 @@ unless they're part of a letter. To see it, select a word with a
 zero-width space in it. The `text` functions in `src/terdown/select.rs`
 and `src/tess/select.rs` put the text together from `ui::text::cells`,
 which skips what isn't drawn.
+
+## The `]]` of a C++ or C attribute isn't colored like its `[[`
+
+In `[[nodiscard]]`, the `[[` gets the color of attributes, but the `]]`
+gets that of punctuation. To see it, open a C++ file with such an
+attribute. `src/highlight/c.rs` has a token for `[[`, but reads `]]` as
+two ordinary brackets, and doesn't keep track of which brackets pair up.
