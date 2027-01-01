@@ -197,20 +197,6 @@ the menu, but the next frame sets it back so that the selected row
 shows. The lists in the fetch and push dialogs are scrolled by the same
 code.
 
-## The detail pane keeps showing a picked commit that is gone
-
-When a single commit is picked with Space, the detail pane shows it
-wherever the cursor is. If that commit is then rewritten outside tergi,
-the pick goes away, but the detail pane goes on showing the old commit
-instead of the one under the cursor.
-
-To see it, pick HEAD with Space, move down twice, and run
-`git commit --amend -m new` in another terminal.
-
-`on_history` in `src/app/mod.rs` drops the pick from `History::picked`,
-but it only loads what's selected again when the pane was comparing two
-commits.
-
 ## The planner's menu opens away from the selected row
 
 `.` in the planner opens the menu of the selected row somewhere else,

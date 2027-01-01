@@ -1558,6 +1558,7 @@ impl App {
         h.commits.extend(batch.commits);
         h.rows.extend(batch.rows);
         h.descendant_memo.set(None);
+        let mut unmarked = false;
         if batch.done {
             h.loading = false;
             // The anchor or a selected commit is gone, usually because a
@@ -1565,9 +1566,11 @@ impl App {
             // would come back with it.
             if h.anchor.is_some_and(|a| !h.index.contains_key(&a)) {
                 h.anchor = None;
+                unmarked = true;
             }
-            let index = &h.index;
+            let (index, picked) = (&h.index, h.picked.len());
             h.picked.retain(|id| index.contains_key(id));
+            unmarked |= h.picked.len() != picked;
         }
         if let Selected::Commit(id) = h.selected {
             if let Some(&i) = h.index.get(&id) {
@@ -1582,8 +1585,10 @@ impl App {
                 self.select_history(row);
             }
         }
-        // The ends of the comparison may have gone, or swapped places.
-        if batch.done && matches!(self.detail.source, doc::Source::Compare { .. }) {
+        // The pane may have shown a commit that is no longer selected. And
+        // the ends of a comparison may have swapped places.
+        let compares = matches!(self.detail.source, doc::Source::Compare { .. });
+        if unmarked || batch.done && compares {
             self.show_selected();
         }
     }

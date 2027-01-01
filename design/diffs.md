@@ -197,9 +197,10 @@ can surprise someone who selected a run of commits on one branch.
 `App::show_selected` works out what the pane should show from the
 history's selection. While exactly one commit is selected, it shows
 that commit, even when the selected row has moved away from it.
-Everything that changes the selection goes through it. `on_history` calls it again when a walk ends while the
-pane shows a comparison, because the ends may have gone or swapped
-places.
+Everything that changes the selection goes through it. `on_history`
+calls it again when a walk ends without one of the selected commits,
+since those are no longer selected then. It also does so while the pane
+shows a comparison, because the ends may have swapped places.
 
 ### Loading commits one at a time
 

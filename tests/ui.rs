@@ -2650,6 +2650,27 @@ fn comparison_ends_when_a_rewrite_drops_its_commits() {
 }
 
 #[test]
+fn a_picked_commit_that_is_gone_leaves_the_detail_pane() {
+    let s = four_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    ui.app.select_history(1);
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char('j'));
+    let (four, two) = (ui.app.history.commits[0].id, ui.app.history.commits[2].id);
+    assert_eq!(ui.app.detail.source, Source::Commit(four));
+    s.sh(&["commit", "-q", "--amend", "-m", "new"]);
+    ui.run_cmd(Cmd::Refresh);
+    ui.wait("the new history", |u| {
+        !u.app.history.loading && u.app.history.commits[0].summary == "new"
+    });
+    assert!(!ui.app.history.marking());
+    assert_eq!(ui.app.history.selected_row(), Some(3));
+    assert_eq!(ui.app.detail.source, Source::Commit(two));
+}
+
+#[test]
 fn selects_commits_with_shift_and_the_mouse() {
     let s = four_commits();
     let mut ui = Ui::open(&s);
