@@ -354,3 +354,16 @@ press `Z` and then Enter.
 
 `Z` folds each folder of the chain, and `push_rows` in
 `src/terdown/tree.rs` ends a row at the first folder that is folded.
+
+## terdown doesn't go to a match that comes while a search is typed
+
+When the file changes while a search is being typed, and the new text
+has the first match, terdown counts the match but doesn't scroll to it.
+Enter then ends the search without going there either.
+
+To see it, search for a word that isn't in the document, and before
+pressing Enter, add the word at the end of the file.
+
+`Viewer::set_text` in `src/terdown/mod.rs` forgets the current match and
+finds the matches again, but doesn't go to one. tess had the same bug,
+and now handles it with `find_typed`.
