@@ -3,7 +3,7 @@
 
 use anyhow::{Result, bail};
 
-use super::cmd::Purpose;
+use super::cmd::{Draft, Purpose};
 use super::{App, Level};
 use crate::git::ObjectId;
 use crate::git::ops;
@@ -261,7 +261,7 @@ impl App {
             return;
         }
         let exe = self.repo.exe.clone();
-        self.planner = None;
+        let planner = self.planner.take();
         self.spawn_op("Rebase", super::After::Nothing, move |r, _| async move {
             Ok(match rebase::run(&r.git, &plan, &exe).await? {
                 rebase::Outcome::Done => "Rebase finished".to_string(),
@@ -270,6 +270,9 @@ impl App {
                 }
             })
         });
+        if let Some(p) = planner {
+            self.keep_draft(Draft::Plan(p));
+        }
     }
 }
 

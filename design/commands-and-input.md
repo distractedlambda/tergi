@@ -377,6 +377,17 @@ bar. `submit_edit` does the same for the message editor, and
 `planner_start` for the planner. `Purpose::starts_op` says which input
 boxes run an operation.
 
+What the user wrote is kept in `App::draft` until the operation is done.
+If the operation fails, `reopen_draft` opens it again under the error,
+as it was: the plan of a rebase, a message in the editor, or an input
+box. The user may have opened something else while the operation ran. So
+a message whose commit isn't shown any more opens in a dialog instead,
+a dialog goes under the ones that are open, and a plan waits in
+`App::failed_plan` until no editor, split or other plan is open. A
+rebase that stopped partway hasn't failed, and goes on with its own
+copies of the messages. A split keeps its message itself, and so does
+the message box.
+
 An input box always ends with `submit_input` or `cancel_input`.
 Cancelling the message for a reword or squash in the planner turns the
 row back into a pick.
@@ -569,6 +580,9 @@ above:
 - `dialogs_stay_open_while_another_operation_runs`, with the same for
   the planner, the message editor, the editor of a split and selections
   in the tests beside it, and `settings_can_change_while_an_operation_runs`.
+- `a_plan_opens_again_when_its_rebase_fails`,
+  `a_message_opens_again_when_its_rebase_fails` and
+  `a_name_that_is_taken_can_be_changed`, for operations that fail.
 
 `tests/ui_props.rs` runs random sessions. It sends random keys, clicks
 and right clicks on random entries in `App::hits`, drags, scrolls,

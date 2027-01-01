@@ -1717,16 +1717,24 @@ fn commits_and_amends_from_the_message_box() {
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
 }
 
+/// Install a hook that waits until there's a file `.git/go`, and then runs
+/// `last`.
+fn slow_hook(s: &Scratch, name: &str, last: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = format!(".git/hooks/{name}");
+    s.write(
+        &path,
+        &format!(
+            "#!/bin/sh\ni=0\nwhile [ ! -e .git/go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done\n{last}\n"
+        ),
+    );
+    std::fs::set_permissions(s.file(&path), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
 /// Install a `pre-commit` hook that waits until `release_commit` makes it
 /// go on.
 fn hold_commits(s: &Scratch) {
-    use std::os::unix::fs::PermissionsExt;
-    s.write(
-        ".git/hooks/pre-commit",
-        "#!/bin/sh\ni=0\nwhile [ ! -e .git/go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done\n",
-    );
-    let hook = s.file(".git/hooks/pre-commit");
-    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    slow_hook(s, "pre-commit", "");
 }
 
 /// Let the commit that the hook of `hold_commits` holds up finish.
@@ -3570,6 +3578,129 @@ fn settings_can_change_while_an_operation_runs() {
     assert_eq!(ui.app.cfg.tab_width, 7);
     done.send(()).expect("the operation is running");
     ui.settle();
+}
+
+/// Close the message about an operation that failed.
+fn close_error(ui: &mut Ui, what: &str) {
+    match ui.app.overlays.last() {
+        Some(Overlay::Message { title, .. }) => assert_eq!(title, &format!("{what} failed")),
+        _ => panic!("no error\n{}", ui.screen()),
+    }
+    ui.key(KeyCode::Enter);
+}
+
+fn input_text(ui: &Ui) -> String {
+    match ui.app.overlays.last() {
+        Some(Overlay::Input(b)) => b.text.text(),
+        _ => panic!("no input\n{}", ui.screen()),
+    }
+}
+
+#[test]
+fn a_plan_opens_again_when_its_rebase_fails() {
+    let s = four_commits();
+    slow_hook(&s, "pre-rebase", "exit 1");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    let oldest = ui.app.history.commits[2].id;
+    let open = |ui: &mut Ui| {
+        ui.run_cmd(Cmd::Planner(oldest));
+        ui.wait("the planner", |u| u.app.planner.is_some());
+    };
+    open(&mut ui);
+    ui.key(KeyCode::Char('j'));
+    ui.key(KeyCode::Char('d'));
+    ui.key(KeyCode::Enter);
+    assert!(ui.app.planner.is_none());
+    s.write(".git/go", "");
+    ui.settle();
+    close_error(&mut ui, "Rebase");
+    let dropped = |ui: &Ui| {
+        let p = ui.app.planner.as_ref().expect("the planner");
+        assert_eq!(p.selected, 1);
+        p.rows[1].action == PlanAction::Drop
+    };
+    assert!(dropped(&ui));
+
+    // While a message is being edited, the plan waits.
+    std::fs::remove_file(s.file(".git/go")).expect("remove");
+    ui.key(KeyCode::Enter);
+    ui.select_commit(1);
+    ui.dot('r');
+    ui.wait("the editor", |u| u.app.edit.is_some());
+    ui.type_text("!");
+    s.write(".git/go", "");
+    ui.settle();
+    close_error(&mut ui, "Rebase");
+    assert!(ui.app.planner.is_none() && ui.app.edit.is_some());
+    ui.key(KeyCode::Esc);
+    assert!(dropped(&ui));
+
+    // It's gone once it ran.
+    std::fs::remove_file(s.file(".git/hooks/pre-rebase")).expect("remove");
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    assert!(ui.app.planner.is_none(), "{}", ui.screen());
+    assert_eq!(s.log().len(), 3);
+}
+
+#[test]
+fn a_message_opens_again_when_its_rebase_fails() {
+    let s = four_commits();
+    slow_hook(&s, "pre-rebase", "exit 1");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    ui.select_commit(2);
+    ui.dot('r');
+    ui.wait("the editor", |u| u.app.edit.is_some());
+    ui.type_text("!");
+    let text = ui.app.edit.as_ref().expect("edit").input.text.text();
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert!(ui.app.edit.is_none());
+    s.write(".git/go", "");
+    ui.settle();
+    close_error(&mut ui, "Reword");
+    let edit = ui.app.edit.as_ref().expect("the editor");
+    assert_eq!(edit.input.text.text(), text);
+
+    // When another commit is on the screen by then, it's in a dialog.
+    std::fs::remove_file(s.file(".git/go")).expect("remove");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.select_commit(1);
+    s.write(".git/go", "");
+    ui.settle();
+    close_error(&mut ui, "Reword");
+    assert!(ui.app.edit.is_none());
+    assert_eq!(input_text(&ui), text);
+    std::fs::remove_file(s.file(".git/hooks/pre-rebase")).expect("remove");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log()[1], text);
+}
+
+#[test]
+fn a_name_that_is_taken_can_be_changed() {
+    let s = repo_with_change();
+    s.sh(&["branch", "topic"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.run_cmd(Cmd::NewBranch("HEAD".into()));
+    ui.type_text("topic");
+    ui.key(KeyCode::Enter);
+    assert!(ui.app.overlays.is_empty());
+    // A dialog that opens meanwhile stays on top of it.
+    ui.run_cmd(Cmd::ChooseTabWidth);
+    ui.settle();
+    close_error(&mut ui, "New branch");
+    assert_ne!(input_text(&ui), "topic");
+    ui.key(KeyCode::Esc);
+    assert_eq!(input_text(&ui), "topic");
+    ui.type_text("2");
+    ui.key(KeyCode::Enter);
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.sh(&["branch", "--show-current"]).trim(), "topic2");
 }
 
 /// A command that can't start keeps the selection it was for, and the

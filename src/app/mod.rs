@@ -594,6 +594,10 @@ pub struct App {
     pub planner: Option<Planner>,
     /// A reword or squash message being edited in the detail pane.
     pub edit: Option<cmd::MessageEdit>,
+    /// What the user wrote for the operation that is running.
+    draft: Option<cmd::Draft>,
+    /// The plan of a rebase that failed, while it can't open again yet.
+    failed_plan: Option<Planner>,
     pub message: TextArea,
     /// What vim's `p` puts in any of the text boxes.
     pub register: Register,
@@ -795,6 +799,8 @@ impl App {
             commit_folds: HashMap::new(),
             highlighter,
             overlays: Vec::new(),
+            draft: None,
+            failed_plan: None,
             planner: None,
             edit: None,
             message,
@@ -1502,6 +1508,7 @@ impl App {
                 }
             }
         }
+        self.reopen_plan();
         self.leave_hidden_sidebar();
         self.update_animating();
     }
@@ -2027,6 +2034,7 @@ impl App {
         let took = self.busy.take().map(|b| b.since.elapsed());
         self.ops_done += 1;
         self.finished = tab::Finished::after(&r.label, &r.result, took);
+        let draft = self.draft.take();
         match r.result {
             Ok(msg) => {
                 let msg = if msg.trim().is_empty() {
@@ -2063,6 +2071,9 @@ impl App {
                 Ok(refused) => self.offer_force(refused),
                 Err(e) => {
                     self.set_status(format!("{} failed", r.label), Level::Error);
+                    if let Some(draft) = draft {
+                        self.reopen_draft(draft);
+                    }
                     self.show_error(&format!("{} failed", r.label), &e);
                 }
             },

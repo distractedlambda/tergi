@@ -511,6 +511,7 @@ impl Menu {
     }
 }
 
+#[derive(Debug, Clone)]
 pub enum Purpose {
     NewBranch {
         /// The full name of a ref, or a commit id.
@@ -559,6 +560,7 @@ impl Purpose {
     }
 }
 
+#[derive(Clone)]
 pub struct InputBox {
     pub title: String,
     pub hint: Prose,
@@ -576,6 +578,14 @@ pub struct MessageEdit {
     pub shown: Source,
     /// The pane that had focus before, to give it back afterwards.
     pub focus: Focus,
+}
+
+/// What the user wrote for the operation that is running. If that fails,
+/// it opens again (`App::reopen_draft`).
+pub enum Draft {
+    Input(InputBox),
+    Edit(MessageEdit),
+    Plan(Planner),
 }
 
 /// The dialog that `Cmd::Fetch` opens. It has a box to check for each
@@ -3432,12 +3442,12 @@ impl App {
     }
 
     /// Close the message editor and give back what it took over.
-    fn close_edit(&mut self) -> Option<InputBox> {
+    fn close_edit(&mut self) -> Option<MessageEdit> {
         let e = self.edit.take()?;
         self.focus = e.focus;
         self.detail.hide_message = false;
         self.rebuild_doc();
-        Some(e.input)
+        Some(e)
     }
 
     /// Do what the message editor is for, and close it. If that has to wait
@@ -3450,14 +3460,66 @@ impl App {
         if starts_op && !self.can_start_op() {
             return;
         }
-        if let Some(b) = self.close_edit() {
-            self.submit_input(b);
+        if let Some(e) = self.close_edit() {
+            self.submit_input(e.input.clone());
+            if starts_op {
+                self.keep_draft(Draft::Edit(e));
+            }
         }
     }
 
     pub fn cancel_edit(&mut self) {
-        if let Some(b) = self.close_edit() {
-            self.cancel_input(&b);
+        if let Some(e) = self.close_edit() {
+            self.cancel_input(&e.input);
+        }
+    }
+
+    /// Keep what the user wrote until the operation that it started is
+    /// done. Submitting it may have started none, for example because it
+    /// was blank. The message of a split stays with the split
+    /// (`Split::message`).
+    pub(super) fn keep_draft(&mut self, draft: Draft) {
+        let split = match &draft {
+            Draft::Input(b) | Draft::Edit(MessageEdit { input: b, .. }) => {
+                matches!(b.purpose, Purpose::Split { .. })
+            }
+            Draft::Plan(_) => false,
+        };
+        if self.busy.is_some() && !split {
+            self.draft = Some(draft);
+        }
+    }
+
+    /// Open what the user wrote again after its operation failed. The user
+    /// may have moved on while it ran, so it goes under any dialogs that
+    /// are open now. A message whose commit isn't on the screen any more
+    /// opens in a dialog instead of the detail pane.
+    pub(super) fn reopen_draft(&mut self, draft: Draft) {
+        let taken = self.planner.is_some() || self.edit.is_some() || self.split.is_some();
+        match draft {
+            Draft::Plan(p) => {
+                self.failed_plan = Some(p);
+                self.reopen_plan();
+            }
+            Draft::Edit(e) if !taken && self.detail.source == e.shown => {
+                self.edit = Some(MessageEdit {
+                    focus: self.focus,
+                    ..e
+                });
+                self.detail.hide_message = true;
+                self.rebuild_doc();
+            }
+            Draft::Edit(MessageEdit { input, .. }) | Draft::Input(input) => {
+                self.overlays.insert(0, Overlay::Input(input));
+            }
+        }
+    }
+
+    /// Open the plan of a rebase that failed again, unless something else
+    /// has taken over the panes. Then it waits until that is done.
+    pub(super) fn reopen_plan(&mut self) {
+        if self.planner.is_none() && self.edit.is_none() && self.split.is_none() {
+            self.planner = self.failed_plan.take();
         }
     }
 
@@ -3478,7 +3540,12 @@ impl App {
             return;
         }
         match self.overlays.pop() {
-            Some(Overlay::Input(b)) => self.submit_input(b),
+            Some(Overlay::Input(b)) => {
+                self.submit_input(b.clone());
+                if starts_op {
+                    self.keep_draft(Draft::Input(b));
+                }
+            }
             Some(Overlay::Fetch(d)) => self.submit_fetch(d),
             Some(Overlay::Push(d)) => self.run_cmd(d.cmd()),
             Some(Overlay::Confirm { yes, .. }) => self.run_cmd(yes),
