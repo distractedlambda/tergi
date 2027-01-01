@@ -246,3 +246,14 @@ In `draw_overlays` in `src/ui/draw.rs`, the frames of `Overlay::Confirm`
 and `Overlay::Input` are limited to the window's height, but the number
 of lines in them isn't (`lines` and `text_h`). `Overlay::Message` leaves
 8 rows around its text (`max_body`), which is more than it needs.
+
+## The planner shows no commits in a very short window
+
+In a window with 9 rows or fewer, the planner has its heading and its
+last line of help, but no rows of the plan, though the keys still move
+the selection and change actions.
+
+To see it, press `i` on a commit in a window with 9 rows.
+
+`layout` in `src/ui/draw.rs` always keeps 5 lines of the pane for the
+text around the rows (`Areas::planner_rows`).
