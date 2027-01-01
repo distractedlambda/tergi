@@ -10,6 +10,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use crate::util;
+
 /// Where a link goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -97,7 +99,8 @@ fn decode_bytes(s: &str) -> Vec<u8> {
         let hex = b
             .get(i + 1..i + 3)
             .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
+            .and_then(util::hex)
+            .and_then(|n| u8::try_from(n).ok());
         match hex {
             Some(byte) if b[i] == b'%' => {
                 out.push(byte);
@@ -261,6 +264,11 @@ mod tests {
             target("my%20notes.md?plain=1#caf%C3%A9", base),
             file("docs/my notes.md", Some("café"))
         );
+        // A `%` without them stays, also before what Rust reads as a
+        // number.
+        for name in ["100%.md", "100%+1.md", "%-1.md", "% 1.md", "%+f", "%2", "%"] {
+            assert_eq!(target(name, base), file(&format!("docs/{name}"), None));
+        }
         assert_eq!(target("#usage", base), Some(Target::Anchor("usage".into())));
         assert_eq!(target("#", base), Some(Target::Anchor(String::new())));
         assert_eq!(target(" ", base), None);

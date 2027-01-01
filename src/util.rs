@@ -1,6 +1,6 @@
-//! Small helpers: dates, base64 for the clipboard, running blocking work
-//! from async code, numbering background requests, and turning git's paths
-//! into file system paths.
+//! Small helpers: dates, base64 for the clipboard, hex digits, running
+//! blocking work from async code, numbering background requests, and
+//! turning git's paths into file system paths.
 
 use std::any::Any;
 use std::ffi::OsStr;
@@ -191,6 +191,15 @@ pub fn base64(data: &[u8]) -> String {
         });
     }
     out
+}
+
+/// The number that some hex digits stand for, if they're nothing else.
+/// `from_str_radix` also takes a `+` before them.
+pub fn hex(digits: &str) -> Option<u32> {
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
 }
 
 /// `s` as one line of plain text, for a terminal's title or a status

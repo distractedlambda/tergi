@@ -41,6 +41,7 @@ use crossterm::event::{
 };
 
 use crate::theme::TerminalColors;
+use crate::util;
 
 /// Something the terminal sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +208,7 @@ fn parse_color(spec: &str) -> Option<u32> {
         let digits = u32::try_from(hex.len())
             .ok()
             .filter(|d| (1..=4).contains(d))?;
-        let value = u32::from_str_radix(hex, 16).ok()?;
+        let value = util::hex(hex)?;
         let most = (1 << (4 * digits)) - 1;
         Some((value * 255 + most / 2) / most)
     };
@@ -227,7 +228,7 @@ fn parse_color(spec: &str) -> Option<u32> {
         }
         (0..3)
             .map(|i| {
-                let v = u32::from_str_radix(&hex[i * n..(i + 1) * n], 16).ok()?;
+                let v = util::hex(&hex[i * n..(i + 1) * n])?;
                 Some(if n == 1 { v * 17 } else { v >> (4 * (n - 2)) })
             })
             .collect::<Option<_>>()?
@@ -1192,6 +1193,8 @@ mod tests {
             "rgb:12/34/56/78",
             "rgb:12345/0/0",
             "rgb:gg/0/0",
+            "rgb:+f/0/0",
+            "#+f+f+f",
             "#12345",
             "red",
         ] {

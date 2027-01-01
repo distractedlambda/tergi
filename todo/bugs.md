@@ -215,15 +215,6 @@ To see it, press Ctrl+P in a window with 18 rows.
 The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
 height of its frame is limited to the window's, but `list_h` isn't.
 
-## terdown reads `%+5` in a link as a character
-
-A `%` in a link stands for a byte when two hex digits follow it. terdown
-also takes a `+` and one digit, so a link to `100%+1.md` looks for a file
-with the byte 1 in its name instead of `100%+1.md`.
-
-`decode_bytes` in `src/terdown/link.rs` reads the digits with
-`u8::from_str_radix`, which allows a sign.
-
 ## A stopped cherry-pick isn't shown in a reftable repository
 
 In a repository with the reftable format, git keeps `CHERRY_PICK_HEAD`
