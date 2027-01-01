@@ -392,3 +392,12 @@ terdown. It shows two items.
 
 In `src/ui/markdown.rs`, an item's marker is drawn with the item's first
 line, and an empty item has no lines.
+
+## terdown reads `%+5` in a link as a character
+
+A `%` in a link stands for a byte when two hex digits follow it. terdown
+also takes a `+` and one digit, so a link to `100%+1.md` looks for a file
+with the byte 1 in its name instead of `100%+1.md`.
+
+`decode_bytes` in `src/terdown/link.rs` reads the digits with
+`u8::from_str_radix`, which allows a sign.
