@@ -39,6 +39,7 @@ const SPINNER: [char; 8] = ['⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '�
 pub fn draw(app: &mut App, f: &mut Frame) {
     let area = f.area();
     app.size = (area.width, area.height);
+    app.leave_hidden_sidebar();
     app.update_detail_wait();
     layout(app, area);
     // Before drawing, so that files that just came on screen can get their
@@ -189,8 +190,7 @@ fn layout(app: &mut App, area: Rect) {
     app.areas.body = body;
     let inner = |r: Rect| r.inner(Margin::new(1, 1));
     let mut x = body.x;
-    let show_sidebar = app.sidebar_shown() && body.width >= 40 && app.terdiff.is_none();
-    if show_sidebar {
+    if app.sidebar_shown() {
         // `sidebar_width` doesn't count the border.
         let w = app.sidebar_width.min(body.width / 2) + 2;
         app.areas.sidebar_frame = Rect::new(x, body.y, w, body.height);

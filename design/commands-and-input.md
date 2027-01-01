@@ -392,6 +392,15 @@ hint for `z`, which says that the other panes are only hidden. Ctrl+B
 ends the zoom if that hides the sidebar, since it's asking for it.
 terdiff has one pane and no zoom.
 
+The sidebar hides itself in a window of less than 100 columns, unless
+the user showed it, and always in one of less than 40
+(`App::sidebar_shown`). If it has the focus then and isn't zoomed, the
+focus moves to the history, as when Ctrl+B hides it.
+`App::leave_hidden_sidebar` does this after every event, because more
+than the window's width can put the focus on a hidden sidebar: ending a
+zoom does, and so does the message editor when it closes and gives the
+focus back to the pane that had it.
+
 When the width of the detail pane changes, the commit message can wrap
 to more or fewer rows. `layout` then scrolls so that the cursor's row
 stays at the same place on the screen.
@@ -532,6 +541,9 @@ above:
   the names where they were, and that `Prose::from_error` writes an
   error as `{:#}` does.
 - `clicks_on_detail_rows_that_are_gone_do_nothing`.
+- `a_sidebar_that_a_narrow_window_hides_loses_the_focus`,
+  `a_zoomed_sidebar_keeps_the_focus_in_a_narrow_window` and
+  `closing_the_message_editor_gives_no_focus_to_a_hidden_sidebar`.
 - `zooming_a_pane_hides_the_others`,
   `zooming_the_planner_hides_the_sidebar`,
   `zooming_keeps_the_cursor_in_place` and

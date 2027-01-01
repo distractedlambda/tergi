@@ -1488,6 +1488,7 @@ impl App {
                 }
             }
         }
+        self.leave_hidden_sidebar();
         self.update_animating();
     }
 
@@ -2037,8 +2038,23 @@ impl App {
         self.refresh(REFRESH_ALL);
     }
 
+    /// Whether the sidebar shows next to the other panes while none of them
+    /// is zoomed. A very narrow window has no room for it, even if the user
+    /// asked for it.
     pub fn sidebar_shown(&self) -> bool {
-        self.sidebar_visible.unwrap_or(self.size.0 >= 100)
+        let width = self.size.0;
+        self.sidebar_visible.unwrap_or(width >= 100) && width >= 40 && self.terdiff.is_none()
+    }
+
+    /// Move the focus to the history if it's on a sidebar that isn't on the
+    /// screen. Many things can leave it there, such as a narrower window,
+    /// the end of a zoom, or the message editor when it gives the focus
+    /// back. So `handle` does this after every event, and drawing does it
+    /// too, because it can be the first to find out the window's size.
+    pub fn leave_hidden_sidebar(&mut self) {
+        if self.focus == Focus::Sidebar && !self.zoomed && !self.sidebar_shown() {
+            self.focus = Focus::History;
+        }
     }
 
     /// Whether `pane` is off the screen because another one is zoomed. The

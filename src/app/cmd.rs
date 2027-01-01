@@ -2177,9 +2177,7 @@ impl App {
             }
             Cmd::ToggleSidebar => {
                 self.sidebar_visible = Some(!self.sidebar_shown());
-                if !self.sidebar_shown() && self.focus == Focus::Sidebar {
-                    self.focus = Focus::History;
-                }
+                self.leave_hidden_sidebar();
             }
             Cmd::ToggleZoom => {
                 self.zoomed = !self.zoomed;

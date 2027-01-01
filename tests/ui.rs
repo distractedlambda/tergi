@@ -5484,6 +5484,80 @@ fn zooming_a_pane_hides_the_others() {
     assert_eq!(frames(&ui), before);
 }
 
+fn resize(ui: &mut Ui, w: u16, h: u16) {
+    ui.term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+    ui.handle(AppEvent::Input(Event::Resize(w, h)));
+}
+
+/// The keys go on to the history, as when Ctrl+B hides the sidebar.
+#[test]
+fn a_sidebar_that_a_narrow_window_hides_loses_the_focus() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.key(KeyCode::Char('1'));
+    assert_eq!(ui.app.focus, Focus::Sidebar);
+    let side = ui.app.sidebar.selected;
+    resize(&mut ui, 90, 36);
+    // The next key can come before the next frame.
+    ui.key(KeyCode::Char('j'));
+    assert_eq!(ui.app.areas.sidebar_frame, Rect::default());
+    assert_eq!(ui.app.focus, Focus::History);
+    assert_eq!(ui.app.sidebar.selected, side);
+    assert_eq!(ui.app.history.selected_row(), Some(1));
+
+    // Asked for, the sidebar shows in a window this narrow too, but not in
+    // one where the other panes would have no room.
+    ui.key(KeyCode::Char('1'));
+    assert!(ui.app.areas.sidebar_frame.width > 0, "{}", ui.screen());
+    assert_eq!(ui.app.focus, Focus::Sidebar);
+    resize(&mut ui, 39, 36);
+    ui.draw();
+    assert_eq!(ui.app.areas.sidebar_frame, Rect::default());
+    assert_eq!(ui.app.focus, Focus::History);
+    ui.key(KeyCode::Char('h'));
+    assert_eq!(ui.app.focus, Focus::History);
+    ui.key(KeyCode::Char('1'));
+    assert_eq!(ui.app.focus, Focus::History);
+}
+
+/// While the sidebar is zoomed, it's on the screen in a window of any
+/// width.
+#[test]
+fn a_zoomed_sidebar_keeps_the_focus_in_a_narrow_window() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.key(KeyCode::Char('1'));
+    ui.key(KeyCode::Char('z'));
+    resize(&mut ui, 90, 36);
+    ui.draw();
+    assert_eq!(ui.app.focus, Focus::Sidebar);
+    assert_eq!(ui.app.areas.sidebar_frame, ui.app.areas.body);
+    ui.key(KeyCode::Char('z'));
+    assert_eq!(ui.app.areas.sidebar_frame, Rect::default());
+    assert_eq!(ui.app.focus, Focus::History);
+}
+
+/// The message editor gives the focus back to the pane that had it,
+/// unless that is hidden by then.
+#[test]
+fn closing_the_message_editor_gives_no_focus_to_a_hidden_sidebar() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    // The editor opens once git has answered with the message.
+    ui.dot('r');
+    ui.key(KeyCode::Char('1'));
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    assert_eq!(ui.app.focus, Focus::Sidebar);
+    resize(&mut ui, 90, 36);
+    ui.key(KeyCode::Esc);
+    assert!(ui.app.edit.is_none());
+    assert_eq!(ui.app.focus, Focus::History);
+}
+
 /// The planner takes the sidebar's place too while it is zoomed.
 #[test]
 fn zooming_the_planner_hides_the_sidebar() {

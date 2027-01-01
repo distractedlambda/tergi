@@ -869,6 +869,12 @@ fn check_panes(ui: &Ui) -> Result<(), TestCaseError> {
         );
     }
 
+    prop_assert!(
+        a.focus != Focus::Sidebar || a.hidden_by_zoom(a.focus) || a.areas.sidebar_frame.width > 0,
+        "the sidebar has focus but isn't shown\n{}",
+        screen()
+    );
+
     let h = &a.history;
     prop_assert_eq!(h.index.len(), h.commits.len());
     prop_assert_eq!(h.rows.len(), h.commits.len());
