@@ -241,3 +241,17 @@ and hold `j`.
 
 `layout` in `src/ui/draw.rs` scrolls as if the planner showed
 `height - 4` rows, but `draw_planner` only draws `height - 5`.
+
+## The wheel can't scroll the planner or a long menu past the selection
+
+The mouse wheel does nothing in the planner while the selected row is at
+the top, and otherwise it only scrolls until the selected row is at the
+edge. Menus do the same, so the `?` help can't be scrolled with the
+wheel in a short window.
+
+To see it, open the planner with more rows than fit and turn the wheel.
+
+`scroll_at` in `src/app/input.rs` changes the `scroll` of the planner or
+the menu, but the next frame sets it back so that the selected row
+shows. The lists in the fetch and push dialogs are scrolled by the same
+code.
