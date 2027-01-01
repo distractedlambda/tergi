@@ -7173,3 +7173,20 @@ fn a_missing_newline_shows_side_by_side() {
     );
     assert!(!right.contains('⏎'));
 }
+
+/// The dialog for a new branch shows the short id of its commit, also
+/// when ids have 64 digits.
+#[test]
+fn a_new_branch_names_its_commit_by_the_short_id() {
+    for s in [Scratch::new(), Scratch::sha256()] {
+        write_change(&s);
+        let mut ui = Ui::open(&s);
+        ui.wait_loaded(2);
+        let id = s.sh(&["rev-parse", "HEAD"]).trim().to_owned();
+        ui.run_cmd(Cmd::NewBranch(id.as_str().into()));
+        ui.draw();
+        let screen = ui.screen();
+        assert!(screen.contains(&id[..7]), "{screen}");
+        assert!(!screen.contains(&id[..20]), "{screen}");
+    }
+}

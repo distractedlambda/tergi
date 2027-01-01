@@ -4103,7 +4103,8 @@ pub fn short(id: &ObjectId) -> String {
 
 /// The name to show for a ref, given by its full name, or for a commit id.
 fn short_name(s: &BStr) -> String {
-    if s.len() == 40 && s.iter().all(u8::is_ascii_hexdigit) {
+    // Ids have 64 digits in a SHA-256 repository.
+    if matches!(s.len(), 40 | 64) && s.iter().all(u8::is_ascii_hexdigit) {
         s[..7].to_str_lossy().into_owned()
     } else {
         short_ref(s).to_str_lossy().into_owned()
