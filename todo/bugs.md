@@ -187,3 +187,20 @@ and `u`.
 
 The cause is `unstage_all` in `src/git/ops.rs`. Without a HEAD it runs
 `git rm --cached -r -f -q .`, which fails if the index is empty.
+
+## Esc right before another sequence turns that one into letters
+
+In a terminal without the kitty keyboard protocol, such as tmux, Esc
+comes as a single ESC byte. If a key or a mouse report that starts with
+ESC too arrives in the same read, which a slow connection makes likely,
+the parser takes both ESC bytes as one Esc. The rest of the second
+sequence then counts as typed keys. Two quick Escs count as one.
+
+To see it, focus the message box and send tergi the bytes
+`1b 1b 5b 3c 33 35 3b 31 30 3b 35 4d` at once, which is Esc and then a
+mouse movement. Besides leaving the box, that focuses the sidebar,
+because of the `1` in the mouse report.
+
+The cause is `parse_event` in `src/terminal/parse.rs`, which reads ESC
+ESC as one Esc key. Crossterm's parser, which it was copied from, does
+the same.
