@@ -2240,6 +2240,31 @@ fn menu_key(m: &crate::app::cmd::Menu, a: &ActionDef) -> Option<String> {
     })
 }
 
+/// Draw the label of a menu item or of a command in the palette, and its
+/// key at the right end. In a narrow window with no room for both, the
+/// key goes.
+fn put_item(
+    t: &Theme,
+    buf: &mut Buffer,
+    r: Rect,
+    label: &str,
+    key: Option<String>,
+    bg: Color,
+    fg: Color,
+) {
+    let st = Style::default().bg(bg);
+    let mut room = r.width.saturating_sub(2);
+    if let Some(key) = key {
+        let kw = width(&key, 4) as u16;
+        let left = room.saturating_sub(kw + 1);
+        if usize::from(left) >= width(label, 4).min(12) {
+            put(buf, r.right() - kw - 1, r.y, &key, kw, st.fg(t.accent));
+            room = left;
+        }
+    }
+    put(buf, r.x + 1, r.y, label, room, st.fg(fg));
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width.saturating_sub(2));
     let h = h.min(area.height.saturating_sub(2));
@@ -2348,25 +2373,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     };
                     fill(buf, ir, bg);
                     let fg = if a.enabled { t.fg } else { t.faint };
-                    put(
-                        buf,
-                        ir.x + 1,
-                        iy,
-                        &a.label,
-                        ir.width.saturating_sub(2),
-                        Style::default().bg(bg).fg(fg),
-                    );
-                    if let Some(kl) = menu_key(m, a) {
-                        let kw = width(&kl, 4) as u16;
-                        put(
-                            buf,
-                            ir.right().saturating_sub(kw + 1),
-                            iy,
-                            &kl,
-                            kw,
-                            Style::default().bg(bg).fg(t.accent),
-                        );
-                    }
+                    put_item(t, buf, ir, &a.label, menu_key(m, a), bg, fg);
                     if top {
                         hits.push((ir, Target::MenuItem(i)));
                     }
@@ -2398,7 +2405,6 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         st.fg(t.code()),
                     );
                 }
-                let by = r.bottom().saturating_sub(2);
                 let yes = yes.clone();
                 let yes_label = format!("{yes_label} (y)");
                 draw_dialog_buttons(
@@ -2406,8 +2412,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     mouse,
                     buf,
                     hits,
-                    r.right().saturating_sub(2),
-                    by,
+                    r,
                     vec![
                         ("Cancel (n)", Cmd::CloseOverlay, None),
                         (&yes_label, yes, Some(t.badge_danger)),
@@ -2477,8 +2482,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     mouse,
                     buf,
                     hits,
-                    r.right().saturating_sub(2),
-                    by,
+                    r,
                     vec![
                         ("Cancel (esc)", Cmd::CloseOverlay, None),
                         (save, Cmd::SubmitInput, Some(t.badge_head)),
@@ -2555,18 +2559,28 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                 let w = 72u16.min(area.width.saturating_sub(4));
                 let filtered = palette_filter(items, &input.text());
                 let list_h = (filtered.len() as u16).clamp(1, 16);
-                let h = list_h + 4;
+                // A short window has less room for the list. In a very
+                // short one, the palette moves up, and does without the
+                // blank line above the list, to show at least one row.
+                let y = area.height.saturating_sub(5).min(2);
                 let r = Rect::new(
                     area.x + (area.width.saturating_sub(w)) / 2,
-                    area.y + 2,
+                    area.y + y,
                     w,
-                    h.min(area.height.saturating_sub(3)),
+                    (list_h + 4).min(area.height.saturating_sub(y + 1)),
                 );
+                let list_y = r.y + if r.height > 4 { 3 } else { 2 };
+                let list_h = list_h.min(r.bottom().saturating_sub(list_y + 1));
                 frame(buf, r, t, Some("Commands"));
                 if top {
                     hits.push((r, Target::Overlay));
                 }
-                let tr = Rect::new(r.x + 2, r.y + 1, r.width.saturating_sub(4), 1);
+                let tr = Rect::new(
+                    r.x + 2,
+                    r.y + 1,
+                    r.width.saturating_sub(4),
+                    u16::from(r.height > 2),
+                );
                 let pos = input.render(
                     buf,
                     tr,
@@ -2587,7 +2601,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     .take(usize::from(list_h))
                 {
                     let a = &items[idx];
-                    let iy = r.y + 3 + (row - first) as u16;
+                    let iy = list_y + (row - first) as u16;
                     let ir = Rect::new(r.x + 1, iy, r.width.saturating_sub(2), 1);
                     let bg = if row == sel {
                         t.sel
@@ -2597,33 +2611,16 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                         t.panel
                     };
                     fill(buf, ir, bg);
-                    put(
-                        buf,
-                        ir.x + 1,
-                        iy,
-                        &a.label,
-                        ir.width.saturating_sub(14),
-                        Style::default().bg(bg).fg(t.fg),
-                    );
-                    if let Some(kl) = a.keys_label() {
-                        put(
-                            buf,
-                            ir.right().saturating_sub(kl.len() as u16 + 1),
-                            iy,
-                            &kl,
-                            14,
-                            Style::default().bg(bg).fg(t.accent),
-                        );
-                    }
+                    put_item(t, buf, ir, &a.label, a.keys_label(), bg, t.fg);
                     if top {
                         hits.push((ir, Target::PaletteItem(idx)));
                     }
                 }
-                if filtered.is_empty() {
+                if filtered.is_empty() && list_h > 0 {
                     put(
                         buf,
                         r.x + 2,
-                        r.y + 3,
+                        list_y,
                         "No matching commands",
                         r.width.saturating_sub(4),
                         Style::default().bg(t.panel).fg(t.faint),
@@ -2711,8 +2708,7 @@ fn draw_overlays(app: &mut App, buf: &mut Buffer, area: Rect, hits: &mut Hits) -
                     mouse,
                     buf,
                     hits,
-                    r.right().saturating_sub(2),
-                    r.bottom().saturating_sub(2),
+                    r,
                     vec![("OK", Cmd::CloseOverlay, Some(t.badge_head))],
                     top,
                 );
@@ -2783,40 +2779,49 @@ fn draw_choices(
         .max(48)
         .min(area.width.saturating_sub(4));
     let n = d.list.len();
-    let opts = d.options.len() as u16;
-    // Without a list, the heading is followed by a blank line and the
-    // options.
-    let visible = n.min(usize::from(area.height.saturating_sub(8 + opts)).max(1));
-    let first = scroll.fit(d.selected, n, visible);
-    let h = visible as u16 + opts + 6;
-    let r = centered(area, w, h);
+    let total = n + d.options.len();
+    // How many lines there are inside the frame at most. The heading and
+    // the buttons take one each, and there's a blank one before the
+    // options and one before the buttons.
+    let lines = usize::from(area.height.saturating_sub(4));
+    let roomy = lines >= n.min(1) + d.options.len() + 4;
+    // In a short window, only the list scrolls. In one that is too short
+    // for that, the options scroll along with the list, and the blank
+    // lines go. Then the heading goes, and then the buttons, which have
+    // keys too.
+    let (scrolled, heading, blank, buttons) = if roomy {
+        (n, 1, 1, 1)
+    } else {
+        (total, usize::from(lines > 2), 0, usize::from(lines > 1))
+    };
+    let around = heading + blank + (total - scrolled) + blank + buttons;
+    let visible = scrolled.min(lines.saturating_sub(around));
+    let first = scroll.fit(d.selected, scrolled, visible);
+    let r = centered(area, w, (visible + around + 2) as u16);
     frame(buf, r, t, Some(d.title));
     if top {
         hits.push((r, Target::Overlay));
     }
     let st = Style::default().bg(t.panel).fg(t.dim);
-    put_prose(
-        buf,
-        r.x + 2,
-        r.y + 1,
-        d.heading,
-        r.width.saturating_sub(4),
-        st,
-        st.fg(t.code()),
-    );
-    let rows = (first..first + visible)
-        .map(|i| (i, r.y + 2 + (i - first) as u16, &d.list[i]))
-        .chain(
-            d.options
-                .iter()
-                .enumerate()
-                .map(|(k, c)| (n + k, r.y + 3 + (visible + k) as u16, c)),
+    if heading > 0 {
+        put_prose(
+            buf,
+            r.x + 2,
+            r.y + 1,
+            d.heading,
+            r.width.saturating_sub(4),
+            st,
+            st.fg(t.code()),
         );
-    for (i, iy, c) in rows {
-        // On a short screen, the frame cuts the dialog off.
-        if iy + 1 >= r.bottom() {
-            continue;
-        }
+    }
+    let list_y = usize::from(r.y) + 1 + heading;
+    for i in (first..first + visible).chain(scrolled..total) {
+        let c = d.list.get(i).unwrap_or_else(|| &d.options[i - n]);
+        let iy = if i < scrolled {
+            list_y + i - first
+        } else {
+            list_y + visible + blank + i - scrolled
+        } as u16;
         let ir = Rect::new(r.x + 1, iy, r.width.saturating_sub(2), 1);
         let bg = if i == d.selected {
             t.sel
@@ -2853,8 +2858,7 @@ fn draw_choices(
         mouse,
         buf,
         hits,
-        r.right().saturating_sub(2),
-        r.bottom().saturating_sub(2),
+        if buttons > 0 { r } else { Rect::default() },
         vec![
             ("Cancel (esc)", Cmd::CloseOverlay, None),
             (d.submit, Cmd::SubmitInput, Some(t.badge_head)),
@@ -2863,21 +2867,33 @@ fn draw_choices(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Draw the buttons of a dialog with the frame `dialog`, at the right end
+/// of its last line. When they don't all fit, the last one stays, because
+/// the others only cancel, which Esc does too.
 fn draw_dialog_buttons(
     t: &Theme,
     mouse: (u16, u16),
     buf: &mut Buffer,
     hits: &mut Hits,
-    right: u16,
-    y: u16,
-    items: Vec<(&str, Cmd, Option<Color>)>,
+    dialog: Rect,
+    mut items: Vec<(&str, Cmd, Option<Color>)>,
     active: bool,
 ) {
-    let total: u16 = items.iter().map(|(l, _, _)| width(l, 4) as u16 + 3).sum();
-    let mut x = right.saturating_sub(total);
+    if dialog.height < 3 || dialog.width < 5 {
+        return;
+    }
+    let y = dialog.bottom() - 2;
+    let right = dialog.right() - 2;
+    let room = dialog.width - 3;
+    let total = |items: &[(&str, Cmd, Option<Color>)]| -> u16 {
+        items.iter().map(|(l, _, _)| width(l, 4) as u16 + 3).sum()
+    };
+    while items.len() > 1 && total(&items) > room {
+        items.remove(0);
+    }
+    let mut x = right - total(&items).min(room);
     for (label, cmd, accent) in items {
-        let w = width(label, 4) as u16 + 2;
+        let w = (width(label, 4) as u16 + 2).min(right - x - 1);
         let r = Rect::new(x, y, w, 1);
         let hov = mouse.0 >= r.x && mouse.0 < r.right() && mouse.1 == y;
         let bg = if hov {

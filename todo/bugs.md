@@ -171,17 +171,6 @@ when the name is taken.
 stopped halfway isn't a failure in this sense: its messages are in
 files in the git directory, and it goes on with them.
 
-## The command palette draws over its frame in a short window
-
-In a window with fewer than about 22 rows, the palette's list goes on
-over its bottom border and the hint bar below. The rows after that are
-off the screen, and the selection can move to them.
-
-To see it, press Ctrl+P in a window with 18 rows.
-
-The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
-height of its frame is limited to the window's, but `list_h` isn't.
-
 ## A stopped cherry-pick isn't shown in a reftable repository
 
 In a repository with the reftable format, git keeps `CHERRY_PICK_HEAD`

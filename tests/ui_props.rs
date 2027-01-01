@@ -33,7 +33,7 @@ use proptest::sample::Index;
 use proptest::test_runner::TestCaseError;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 
 use common::Scratch;
 use common::settings::{Settings, settings};
@@ -813,6 +813,21 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
                         | Target::Overlay
                 ),
                 "{t:?} can be clicked behind a dialog\n{}",
+                screen()
+            );
+        }
+    }
+    // The rows and buttons of a menu or a dialog with a list stay inside
+    // its frame, which is recorded first.
+    if let Some(Overlay::Menu(_) | Overlay::Fetch(_) | Overlay::Push(_) | Overlay::Palette { .. }) =
+        a.overlays.last()
+        && let Some((frame, _)) = a.hits.first()
+    {
+        let inside = frame.inner(Margin::new(1, 1));
+        for (r, t) in &a.hits[1..] {
+            prop_assert!(
+                r.is_empty() || inside.intersection(*r) == *r,
+                "{t:?} can be clicked outside the frame of its dialog\n{}",
                 screen()
             );
         }

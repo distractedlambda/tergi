@@ -17,7 +17,7 @@ use common::Scratch;
 use common::ui::Ui;
 use tergi::app::cmd::{ActionDef, Cmd, Context, Menu, Overlay, SideKey, SideRow, Unit};
 use tergi::app::doc::{Row, Section, Source};
-use tergi::app::input::Target;
+use tergi::app::input::{Target, palette_filter};
 use tergi::app::planner::PlanAction;
 use tergi::app::{After, AppEvent, DETAIL_GRACE, Focus, HISTORY_ROW_HEIGHT};
 use tergi::highlight::Kind;
@@ -3221,6 +3221,131 @@ fn the_wheel_scrolls_the_palette() {
     assert_ne!(palette_rows(&ui)[0], first);
     ui.key(KeyCode::Up);
     assert_eq!(palette_rows(&ui)[0], first);
+}
+
+/// Check the top dialog or menu as it's drawn now: it leaves the cells
+/// around its frame alone, its border is whole, and everything in it that
+/// can be clicked is inside the border, apart from other rows.
+fn check_frame(ui: &mut Ui, what: &str) {
+    let (w, h) = ui.app.size;
+    let at = format!("{what} at {w}x{h}");
+    let r = ui.find_hit(|t| *t == Target::Overlay);
+    let with = ui.term.backend().buffer().clone();
+    let screen = ui.screen();
+    for (x, y, want) in [
+        (r.x, r.y, "╭"),
+        (r.right() - 1, r.y, "╮"),
+        (r.x, r.bottom() - 1, "╰"),
+        (r.right() - 1, r.bottom() - 1, "╯"),
+    ] {
+        assert_eq!(with[(x, y)].symbol(), want, "{at}\n{screen}");
+    }
+    for x in r.x + 1..r.right() - 1 {
+        assert_eq!(with[(x, r.bottom() - 1)].symbol(), "─", "{at}\n{screen}");
+    }
+    for y in r.y + 1..r.bottom() - 1 {
+        for x in [r.x, r.right() - 1] {
+            assert_eq!(with[(x, y)].symbol(), "│", "{at}\n{screen}");
+        }
+    }
+    let mut rows = HashSet::new();
+    for (hit, t) in &ui.app.hits {
+        if *t == Target::Overlay {
+            continue;
+        }
+        assert!(
+            hit.x > r.x && hit.right() < r.right() && hit.y > r.y && hit.bottom() < r.bottom(),
+            "{t:?} is outside the frame, {at}\n{screen}"
+        );
+        if !matches!(t, Target::Button(_)) {
+            assert!(rows.insert(hit.y), "two rows at {}, {at}\n{screen}", hit.y);
+        }
+    }
+    for (hit, t) in &ui.app.hits {
+        if matches!(t, Target::Button(_)) {
+            assert!(!rows.contains(&hit.y), "{t:?} is on a row, {at}\n{screen}");
+        }
+    }
+    // Draw the frame without the dialog, to compare what's around it.
+    let overlay = ui.app.overlays.pop().expect("a dialog");
+    ui.draw();
+    let without = ui.term.backend().buffer().clone();
+    ui.app.overlays.push(overlay);
+    ui.draw();
+    for y in 0..h {
+        for x in 0..w {
+            let inside = x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+            assert!(
+                inside || with[(x, y)].symbol() == without[(x, y)].symbol(),
+                "drew outside the frame at {x}, {y}, {at}\n{screen}"
+            );
+        }
+    }
+}
+
+/// Every row of the lists in dialogs and menus can be reached and seen in
+/// a small window, and nothing is drawn or clicked outside their frames.
+#[test]
+fn dialogs_with_lists_fit_in_small_windows() {
+    let s = many_remotes(4);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    type Open = fn(&mut Ui);
+    let dialogs: [(&str, Open); 5] = [
+        ("the palette", |ui| ui.run_cmd(Cmd::Palette)),
+        ("the help", |ui| ui.run_cmd(Cmd::Help)),
+        ("the fetch dialog", |ui| ui.run_cmd(Cmd::Fetch)),
+        ("the fetch dialog for one remote", |ui| {
+            ui.run_cmd(Cmd::FetchRemote("remote00".into()));
+        }),
+        ("the push dialog", open_push_dialog),
+    ];
+    for (what, open) in dialogs {
+        resize_and_draw(&mut ui, 140, 36);
+        open(&mut ui);
+        ui.draw();
+        let list_len = |ui: &Ui| match ui.app.overlays.last() {
+            Some(Overlay::Menu(m)) => m.items.len(),
+            Some(Overlay::Fetch(d)) => d.rows(),
+            Some(Overlay::Push(d)) => d.rows(),
+            Some(Overlay::Palette { items, .. }) => items.len(),
+            _ => panic!("{what} isn't open"),
+        };
+        let selected = |ui: &Ui| match ui.app.overlays.last() {
+            Some(Overlay::Menu(m)) => Target::MenuItem(m.selected),
+            Some(Overlay::Fetch(d)) => Target::Checkbox(d.selected),
+            Some(Overlay::Push(d)) => Target::Checkbox(d.selected),
+            Some(Overlay::Palette {
+                items, selected, ..
+            }) => Target::PaletteItem(palette_filter(items, "")[*selected]),
+            _ => panic!("{what} isn't open"),
+        };
+        for w in [140, 60, 30, 20, 12] {
+            for h in (5..24).rev() {
+                resize_and_draw(&mut ui, w, h);
+                check_frame(&mut ui, what);
+                for _ in 0..list_len(&ui) {
+                    ui.key(KeyCode::Down);
+                    let row = selected(&ui);
+                    assert!(
+                        ui.app.hits.iter().any(|(_, t)| *t == row),
+                        "{row:?} isn't on the screen, {what} at {w}x{h}\n{}",
+                        ui.screen()
+                    );
+                }
+                check_frame(&mut ui, what);
+                for _ in 0..list_len(&ui) {
+                    ui.key(KeyCode::Up);
+                }
+            }
+        }
+        // Smaller windows have no room for the list, but draw all the same.
+        for h in 1..5 {
+            resize_and_draw(&mut ui, 20, h);
+        }
+        ui.key(KeyCode::Esc);
+        assert!(ui.app.overlays.is_empty());
+    }
 }
 
 /// Start an operation that runs until the returned sender is used.

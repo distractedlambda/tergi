@@ -336,6 +336,12 @@ keeps the offset within the list, shows the selected row in the list's
 first frame, and keeps it on the screen through a resize, unless the
 user had scrolled away from it.
 
+In a short window, the lists get shorter, down to one row. When that
+isn't enough for the fetch and push dialogs, `draw_choices` leaves out
+the blank lines and scrolls the options along with the list. Then it
+leaves out the heading, and then the buttons. In a narrow window, menus
+and the palette leave out keys, and dialogs the Cancel button.
+
 A menu can preview its items. The theme menu sets `preview` to
 `Cmd::RevertTheme`. Moving through the items runs each one's
 `Cmd::preview`, which switches the theme without saving it. Closing the
