@@ -217,3 +217,16 @@ keeps the whole status from loading").
 The cause is in `src/app/mod.rs`, where the errors of loading the refs,
 the status, a comparison and a commit go to `set_status` as they are.
 terdown and tess put theirs on one line with `util::one_line`.
+
+## Side-by-side diffs don't show a missing newline at the end
+
+In the unified view, `⏎̸` marks a last line without a newline. The
+side-by-side view has no mark. When only that newline was added or
+removed, the two sides of the changed line look the same, and nothing
+says what the change is.
+
+To see it, commit a file made with `printf 'a\nb'`, change it with
+`printf 'a\nb\n'`, and press `t` in the detail pane.
+
+`LineCx::half` in `src/ui/draw.rs` never looks at `no_eol`, as
+`LineCx::unified` and `LineCx::inline` do.
