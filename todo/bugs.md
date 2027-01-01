@@ -380,3 +380,15 @@ To see it, run `printf '\357\273\277# Title\n' | terdown`.
 
 `text` in `src/terdown/run.rs` leaves the mark in the text, and
 pulldown-cmark doesn't skip it.
+
+## Empty list items aren't drawn
+
+In a commit message or a document, a list item with nothing in it, such
+as a line with only `-`, isn't shown at all. In a numbered list, its
+number is missing.
+
+To see it, open a document with `- a`, `-` and `- b` on its lines in
+terdown. It shows two items.
+
+In `src/ui/markdown.rs`, an item's marker is drawn with the item's first
+line, and an empty item has no lines.
