@@ -255,3 +255,17 @@ The cause is in `src/terdiff/load.rs`, where `load` and `list` return
 the first error. So a file that is deleted after `list` found it and
 before `load` reads it should stop the comparison too, but nobody has
 tried that.
+
+## Rewording a message with CRLF line ends shows `�`
+
+When a commit's message has CRLF line ends, the editor for "Reword"
+shows `�` at the end of each line. The detail pane shows the message
+without them. Saving the new message with git's default cleanup turns
+the line ends into LF, so nothing odd is left in the commit.
+
+To see it, commit with `git commit --cleanup=verbatim` and a message
+that has CRLF line ends, and reword the commit.
+
+`TextArea::set_text` in `src/ui/textarea.rs` splits the text at `\n`
+and leaves each `\r` in place. `insert_str`, which pastes go through,
+turns `\r\n` into `\n`.
