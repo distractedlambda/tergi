@@ -325,11 +325,9 @@ fn unquote(s: &str) -> Cow<'_, str> {
 }
 
 pub fn lex(text: &str, out: &mut Tokens) {
-    // Emacs drops a byte order mark when it decodes a file.
-    let base = if text.starts_with('\u{FEFF}') { 3 } else { 0 };
-    let mut lex = Token::lexer(&text[base..]);
+    let mut lex = Token::lexer(text);
     while let Some(token) = lex.next() {
-        let span = base + lex.span().start..base + lex.span().end;
+        let span = lex.span();
         let slice = lex.slice();
         let kind = match token {
             Ok(Token::Comment) => Kind::Comment,
@@ -708,12 +706,8 @@ mod tests {
 
     #[test]
     fn whitespace() {
-        // Control characters and the no-break space separate tokens, and
-        // a byte order mark at the start is dropped.
-        assert_eq!(
-            identifiers("\u{FEFF}a\u{A0}b\x01c\x7fd"),
-            ["a", "b", "c\x7fd"]
-        );
+        // Control characters and the no-break space separate tokens.
+        assert_eq!(identifiers("a\u{A0}b\x01c\x7fd"), ["a", "b", "c\x7fd"]);
         assert_eq!(identifiers("a\u{FEFF}"), ["a\u{FEFF}"]);
     }
 

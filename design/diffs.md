@@ -779,6 +779,11 @@ name unless the user turns off rainbow identifiers (see below). The theme maps k
 colors when the line is drawn, so switching themes doesn't need to lex
 anything again.
 
+Some editors start a file with a byte order mark. `Language::lex` takes
+it off before a lexer sees the text, so that the first line gets the
+same colors as in a file without one. Shells and fish read the mark as
+part of the first word, so their lexers do see it.
+
 Logos turns a pattern into a state machine over bytes, with a function
 for each state. A Unicode class such as `\p{XID_Start}` makes hundreds
 of those, tens of kilobytes of code for each lexer that has one. So the
@@ -1034,9 +1039,7 @@ line wherever it is, not only at the top of a script. Compiled files
 use `#@NUMBER` to skip that many bytes, and `#@00` to skip the rest of
 the file. The lexer colors what they skip as a comment, though they
 hardly ever come up outside `.elc` files. The reader skips every
-control character as whitespace, and the no-break space too. Emacs
-drops a byte order mark at the start when it decodes a file, so the
-lexer skips that as well.
+control character as whitespace, and the no-break space too.
 
 Symbols are identifiers, even `defun` and `let`, since they're data
 until something evaluates them. The exceptions are `nil` and `t`, which
@@ -1933,8 +1936,8 @@ punctuation color.
 `.lua` are Lua, and so are LuaRocks' `.rockspec` files, Luacheck's
 `.luacheckrc`, scripts that start with a `#!` line that runs `lua` or
 `luajit`, and Markdown code blocks marked `lua`. Like `luaL_loadfile`,
-the lexer skips a byte order mark, and reads a first line that starts
-with `#`, as in `#!/usr/bin/env lua`, as a comment.
+the lexer reads a first line that starts with `#`, as in
+`#!/usr/bin/env lua`, as a comment.
 
 Comments start with `--` and end with their line, unless a long
 bracket such as `[[` or `[==[` comes right after the `--`. Then the

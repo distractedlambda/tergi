@@ -73,6 +73,9 @@ pub enum Kind {
     Identifier,
 }
 
+/// What some editors start a file in UTF-8 with.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// The tokens of a text that get a color, in order, as byte ranges. Plain
 /// text has none.
 #[derive(Debug, Default)]
@@ -534,6 +537,14 @@ impl Language {
 
     pub fn lex(self, text: &str) -> Tokens {
         let mut out = Tokens::default();
+        // A byte order mark says how the file is encoded, and isn't part
+        // of the text, so the lexers don't see it. Only shells and fish
+        // read it as the start of the first word.
+        let marked = match self {
+            Language::Fish | Language::Shell => None,
+            _ => text.strip_prefix(BYTE_ORDER_MARK),
+        };
+        let text = marked.unwrap_or(text);
         match self {
             Language::C | Language::Cpp => c::lex(text, self, &mut out),
             Language::Cmake => cmake::lex(text, &mut out),
@@ -568,6 +579,12 @@ impl Language {
             Language::Vhdl => vhdl::lex(text, &mut out),
             Language::Yaml => yaml::lex(text, &mut out),
             Language::Zig => zig::lex(text, &mut out),
+        }
+        if marked.is_some() {
+            for (r, _) in &mut out.0 {
+                r.start += BYTE_ORDER_MARK.len_utf8();
+                r.end += BYTE_ORDER_MARK.len_utf8();
+            }
         }
         out
     }
@@ -1529,6 +1546,52 @@ mod tests {
             old: old.map(Arc::from),
             new: new.map(Arc::from),
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() {
+        use Kind::*;
+        let first = |lang: Language, text: &str| {
+            let text = format!("\u{feff}{text}");
+            let (r, kind) = lang.lex(&text).0.swap_remove(0);
+            (text[r].to_string(), kind)
+        };
+        let include = Language::C.lex("#include <a>\n").0[0].1;
+        for (lang, text, want, kind) in [
+            (Language::C, "#include <a>\n", "#include", include),
+            (Language::Kotlin, "import a.b\n", "import", Keyword),
+            (Language::Toml, "a = 1\n", "a", Identifier),
+            (Language::Toml, "[a]\n", "[a]", Attribute),
+            (Language::Lua, "# a\nx", "# a", Comment),
+            (Language::Markdown, "# A\n", "# A", Keyword),
+            (Language::Gitignore, "#a\n", "#a", Comment),
+            (Language::EmacsLisp, "a b", "a", Identifier),
+            (Language::Xml, "<a/>", "<", Punctuation),
+        ] {
+            assert_eq!(first(lang, text), (want.into(), kind), "{lang:?}");
+        }
+        for lang in [
+            Language::JavaScript,
+            Language::TypeScript,
+            Language::Kotlin,
+            Language::Rust,
+            Language::Scala,
+            Language::Swift,
+        ] {
+            let want = ("#!/usr/bin/env a".into(), Comment);
+            assert_eq!(first(lang, "#!/usr/bin/env a\nb\n"), want, "{lang:?}");
+        }
+        // Anywhere else it's a character like any other.
+        assert!(Language::Markdown.lex("a\n\n\u{feff}# A\n").0.is_empty());
+        // A shell reads it as part of the first word.
+        let text = "\u{feff}if a\n";
+        assert!(
+            Language::Shell
+                .lex(text)
+                .0
+                .iter()
+                .all(|(_, k)| *k != Keyword)
+        );
     }
 
     #[test]

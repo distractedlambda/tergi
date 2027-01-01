@@ -2,7 +2,7 @@
 //!
 //! It follows the lexer of Lua 5.5, `llex.c`, to find where tokens start
 //! and end, and reads files as `luaL_loadfile` does, which skips a
-//! byte order mark and a first line that starts with `#`.
+//! first line that starts with `#`.
 //!
 //! Two things depend on more than the token itself. `global` is a
 //! keyword only where a statement can start and a declaration follows,
@@ -241,14 +241,13 @@ enum Decl {
 }
 
 pub fn lex(text: &str, out: &mut Tokens) {
-    // `luaL_loadfile` skips a byte order mark, and then the first line
-    // if it starts with `#`, as in `#!/usr/bin/env lua`. It keeps the
-    // line break, so the lexer starts there.
-    let mut start = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    if text[start..].starts_with('#') {
-        let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-        out.push(start..end, Kind::Comment);
-        start = end;
+    // `luaL_loadfile` skips the first line if it starts with `#`, as in
+    // `#!/usr/bin/env lua`. It keeps the line break, so the lexer starts
+    // there.
+    let mut start = 0;
+    if text.starts_with('#') {
+        start = text.find('\n').unwrap_or(text.len());
+        out.push(0..start, Kind::Comment);
     }
     let text = &text[start..];
 
@@ -490,9 +489,8 @@ mod tests {
                 (")", Kind::Punctuation),
             ]
         );
-        assert_eq!(tokens("\u{feff}# a\r\nb"), [("# a\r", Kind::Comment)]);
+        assert_eq!(tokens("# a\r\nb"), [("# a\r", Kind::Comment)]);
         assert_eq!(tokens("#"), [("#", Kind::Comment)]);
-        assert_eq!(identifiers("\u{feff}x"), ["x"]);
         // Only the first line.
         assert_eq!(tokens("x\n#y"), [("#", Kind::Operator)]);
     }

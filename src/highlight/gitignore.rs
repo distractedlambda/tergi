@@ -11,9 +11,8 @@ use std::ops::Range;
 use super::{Kind, Tokens};
 
 pub fn lex(text: &str, out: &mut Tokens) {
-    // git skips a byte order mark at the start of the file.
-    let mut start = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    for line in text[start..].split_inclusive('\n') {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
         // git removes one carriage return before the line feed. It adds a
         // line feed to a file that doesn't end with one, so this also
         // goes for the last line.
@@ -227,11 +226,8 @@ doc/**/[!_]*.html
         assert_eq!(tokens("\\#a\n\\!b"), [("\\#", Escape), ("\\!", Escape)]);
         // The `!` that negates only comes first.
         assert_eq!(tokens("!!a\na!"), [("!", Keyword)]);
-        // git skips a byte order mark, and the carriage return of a CRLF.
-        assert_eq!(
-            tokens("\u{feff}#a\r\n#b\r"),
-            [("#a", Comment), ("#b", Comment)]
-        );
+        // git skips the carriage return of a CRLF.
+        assert_eq!(tokens("#a\r\n#b\r"), [("#a", Comment), ("#b", Comment)]);
     }
 
     #[test]

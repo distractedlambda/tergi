@@ -105,9 +105,6 @@ pub fn lex(text: &str, lang: Language, out: &mut Tokens) {
         out,
         entities: HashMap::new(),
     };
-    if text.starts_with('\u{FEFF}') {
-        l.pos = '\u{FEFF}'.len_utf8();
-    }
     // An external subset is a DTD from the start. A `.dtd` file that holds
     // tags after all, or a file of entities that holds content, goes on
     // as content.
@@ -976,7 +973,7 @@ mod tests {
     #[test]
     fn xml_declarations() {
         use Kind::*;
-        let text = "\u{FEFF}<?xml version=\"1.0\" encoding='UTF-8'\n standalone = \"yes\"?>\n<a/>";
+        let text = "<?xml version=\"1.0\" encoding='UTF-8'\n standalone = \"yes\"?>\n<a/>";
         assert_eq!(
             tokens(text),
             [

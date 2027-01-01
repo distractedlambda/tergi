@@ -22,9 +22,8 @@ type Out = Vec<(Range<usize>, Kind)>;
 
 pub fn lex(text: &str, out: &mut Tokens) {
     let mut p = Parser::new(text);
-    // A byte order mark isn't part of the first line.
-    let mut start = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    for line in text[start..].split_inclusive('\n') {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
         p.line(start, line.strip_suffix('\n').unwrap_or(line));
         start += line.len();
     }
@@ -1654,15 +1653,6 @@ mod tests {
             .filter(|&(_, k)| k == kind)
             .map(|(t, _)| t)
             .collect()
-    }
-
-    #[test]
-    fn a_byte_order_mark_is_not_part_of_the_first_line() {
-        use Kind::*;
-        assert_eq!(tokens("\u{feff}# A\n"), [("# A", Keyword)]);
-        assert_eq!(kinds_of("\u{feff}- a\n", Punctuation), ["-"]);
-        // Anywhere else it's a character like any other.
-        assert_eq!(tokens("a\n\n\u{feff}# A\n"), []);
     }
 
     #[test]

@@ -147,9 +147,8 @@ struct Lexer<'a> {
 impl<'a> Lexer<'a> {
     fn new(src: &'a str) -> Self {
         let mut lines = Vec::new();
-        // BuildKit skips a byte order mark at the start of the file.
-        let mut start = if src.starts_with('\u{feff}') { 3 } else { 0 };
-        for line in src[start..].split_inclusive('\n') {
+        let mut start = 0;
+        for line in src.split_inclusive('\n') {
             let content = line.strip_suffix('\n').unwrap_or(line);
             // BuildKit removes all carriage returns at the end of a line.
             let content = content.trim_end_matches('\r');

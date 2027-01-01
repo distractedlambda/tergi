@@ -90,8 +90,7 @@ pub fn lex(text: &str, out: &mut Tokens) {
     // command. A command name can only come there.
     let mut line_start = true;
     let mut command: Option<Command> = None;
-    // CMake skips a byte order mark at the start of the file.
-    let mut i = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut i = 0;
     while i < b.len() {
         match b[i] {
             b'\n' => {
