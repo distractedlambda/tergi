@@ -80,6 +80,13 @@ Both write any input while they read the output. A large patch could
 otherwise fill git's output pipe while we are still writing, and both
 sides would wait for each other forever.
 
+Both are done when git exits, not when its output ends. A hook can
+leave a process running in the background, which holds git's output
+open for as long as it runs. Everything git wrote is in the pipes by
+the time it exits, so `wait` reads on for up to 200 ms (`LINGER`) and
+then returns. A task goes on reading what the process writes and drops
+it, because closing the pipes would kill a process that writes to them.
+
 The history walk reads git's output as it comes, with `Git::stream`.
 That starts git and hands back a `Stream`, whose output the caller
 reads. Other tasks write the input and collect stderr, so git never
@@ -349,6 +356,9 @@ works. The app suspends while it runs (see `background-work.md`).
   names, and check the commits, the messages and the commands.
   `the_sidebar_acts_on_the_chosen_ref_among_those_with_the_same_name` in
   `tests/ui.rs` does the same from the sidebar.
+- `hooks_can_leave_a_process_running` in `tests/ops.rs` commits with a
+  hook that leaves a process in the background. The commit finishes
+  while the process runs, and the process can still write afterwards.
 - `editor_setting_keeps_its_bytes` in `tests/ops.rs` checks that an
   editor setting that isn't UTF-8 comes back as it is.
 - `signature_checks_stay_out_of_what_tergi_reads` in `tests/ops.rs`

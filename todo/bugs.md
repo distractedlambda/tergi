@@ -110,20 +110,6 @@ repository and open tergi. Minified files often look like this.
 The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
 `tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
 
-## A process that a hook leaves running blocks tergi
-
-When a hook starts a process in the background that keeps the hook's
-output open, the operation seems to go on until that process ends.
-tergi shows the spinner all that time and refuses other operations,
-although git itself finished long ago. In a shell, git returns at once.
-
-To see it, put `sleep 30 &` in `.git/hooks/post-commit` and commit.
-
-The cause is in `src/git/cli.rs`. `Git::exec` uses `wait_with_output`,
-and `Git::run_streaming` reads to the end of the output too. Both wait
-until every process that holds the pipes has closed them, not until git
-exits.
-
 ## New tags without a message fail with `tag.gpgSign`
 
 With `tag.gpgSign` set to `true`, "New tag here…" always fails with

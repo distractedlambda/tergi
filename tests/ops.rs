@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use bstr::BString;
 use common::Scratch;
 use tergi::git::ObjectId;
+use tergi::git::cli::RunOpts;
 use tergi::git::commit;
 use tergi::git::log;
 use tergi::git::ops::{self, ApplyMode, apply_lines};
@@ -1273,4 +1274,47 @@ async fn stashes_next_to_a_branch_called_stash() {
     );
     ops::stash_apply(&s.git, two, false).await.expect("apply");
     assert_eq!(s.read("a.txt"), "two\n");
+}
+
+/// A process that a hook leaves in the background holds git's output
+/// open. The command is done when git is, with all of git's own output,
+/// and the process can go on writing.
+#[tokio::test]
+async fn hooks_can_leave_a_process_running() {
+    let s = Scratch::new();
+    s.commit_all("one");
+    let hook = s.file(".git/hooks/post-commit");
+    std::fs::create_dir_all(s.file(".git/hooks")).expect("mkdir");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         echo from the hook\n\
+         (\n\
+         i=0\n\
+         while [ ! -e .git/go ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n\
+         echo late; echo late >&2; echo > .git/done\n\
+         ) &\n",
+    )
+    .expect("write");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let args = ["commit", "-q", "--allow-empty", "-m", "two"];
+    let out = s.git.run(&args).await.expect("commit");
+    assert_eq!(out.stderr, "from the hook\n");
+    let mut lines = Vec::new();
+    let progress = |line: &str| lines.push(line.to_owned());
+    let out = s
+        .git
+        .run_streaming(&args, &RunOpts::default(), progress)
+        .await
+        .expect("commit");
+    assert_eq!(out.stderr, "from the hook\n");
+    assert_eq!(lines, ["from the hook"]);
+    assert!(!s.file(".git/done").exists());
+
+    s.write(".git/go", "");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !s.file(".git/done").exists() {
+        assert!(std::time::Instant::now() < deadline, "it was killed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }

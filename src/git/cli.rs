@@ -8,11 +8,11 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 /// One entry in the command log view.
 #[derive(Debug, Clone)]
@@ -183,19 +183,9 @@ impl Git {
         if opts.stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        let mut child = cmd.spawn().context("could not run git")?;
-        let stdin = child.stdin.take();
-        // Write the input while reading the output, so a large patch can't
-        // deadlock against git filling up its stdout pipe.
-        let write = async {
-            if let (Some(mut stdin), Some(input)) = (stdin, &opts.stdin) {
-                let _ = stdin.write_all(input).await;
-                // Dropping stdin here closes it, so git sees the end.
-            }
-        };
-        let ((), out) = tokio::join!(write, child.wait_with_output());
-        let out = out.context("git did not finish")?;
-        self.finish(&args, opts, logged, out.status, out.stdout, &out.stderr)
+        let child = cmd.spawn().context("could not run git")?;
+        let (status, stdout, stderr) = wait(child, opts.stdin.as_deref(), |_| ()).await?;
+        self.finish(&args, opts, logged, status, stdout, &stderr)
     }
 
     /// Start a read-only command whose output the caller reads as it
@@ -284,39 +274,19 @@ impl Git {
             cmd.env(k, v);
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().context("could not run git")?;
-        let mut stdout = child.stdout.take().context("no stdout")?;
-        let read_stdout = async {
-            let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf).await;
-            buf
-        };
-        let mut stderr = child.stderr.take().context("no stderr")?;
-        let read_stderr = async {
-            let mut all_err = Vec::new();
-            let mut line = Vec::new();
-            let mut chunk = [0u8; 4096];
-            loop {
-                let n = stderr.read(&mut chunk).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                for &b in &chunk[..n] {
-                    all_err.push(b);
-                    if b == b'\r' || b == b'\n' {
-                        if !line.is_empty() {
-                            progress(String::from_utf8_lossy(&line).trim());
-                            line.clear();
-                        }
-                    } else {
-                        line.push(b);
-                    }
+        let child = cmd.spawn().context("could not run git")?;
+        let mut line = Vec::new();
+        let (status, stdout, all_err) = wait(child, None, |chunk| {
+            for &b in chunk {
+                if b != b'\r' && b != b'\n' {
+                    line.push(b);
+                } else if !line.is_empty() {
+                    progress(String::from_utf8_lossy(&line).trim());
+                    line.clear();
                 }
             }
-            all_err
-        };
-        let (stdout, all_err) = tokio::join!(read_stdout, read_stderr);
-        let status = child.wait().await.context("git did not finish")?;
+        })
+        .await?;
         let stderr = clean_progress(&String::from_utf8_lossy(&all_err));
         let ok = status.success();
         let mut output = String::from_utf8_lossy(&stdout).into_owned();
@@ -436,6 +406,66 @@ impl Git {
             }
         }
     }
+}
+
+/// How long `wait` still reads the output of a git that has exited.
+const LINGER: Duration = Duration::from_millis(200);
+
+/// Write `input` to git's stdin, and wait until git exits. Gives its
+/// status and what it wrote to stdout and stderr. `on_stderr` gets each
+/// piece of stderr as it comes.
+///
+/// A hook can leave a process running in the background that holds git's
+/// pipes open, so we can't wait for the end of the output. Once git has
+/// exited, all it wrote is in the pipes, and we only read for a moment
+/// longer. Another task reads and drops what the process writes after
+/// that, because it would get a signal that kills it if we closed the
+/// pipes.
+async fn wait(
+    mut child: Child,
+    input: Option<&[u8]>,
+    mut on_stderr: impl FnMut(&[u8]),
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().context("no stdout")?;
+    let mut stderr = child.stderr.take().context("no stderr")?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (status, ended) = {
+        let write = async {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                let _ = stdin.write_all(input).await;
+                // Dropping stdin here closes it, so git sees the end.
+            }
+        };
+        let read_out = async { while let Ok(1..) = stdout.read_buf(&mut out).await {} };
+        let read_err = async {
+            let mut read = 0;
+            while let Ok(1..) = stderr.read_buf(&mut err).await {
+                on_stderr(&err[read..]);
+                read = err.len();
+            }
+        };
+        // Write the input while reading the output, so a large patch can't
+        // deadlock against git filling up its stdout pipe.
+        let io = async { tokio::join!(write, read_out, read_err) };
+        tokio::pin!(io);
+        tokio::select! {
+            _ = &mut io => (child.wait().await, true),
+            status = child.wait() => {
+                (status, tokio::time::timeout(LINGER, io).await.is_ok())
+            }
+        }
+    };
+    if !ended {
+        tokio::spawn(async move {
+            let (mut a, mut b) = (tokio::io::sink(), tokio::io::sink());
+            let _ = tokio::join!(
+                tokio::io::copy(&mut stdout, &mut a),
+                tokio::io::copy(&mut stderr, &mut b)
+            );
+        });
+    }
+    Ok((status.context("git did not finish")?, out, err))
 }
 
 /// A running git command, from `Git::stream`. Dropping it before
