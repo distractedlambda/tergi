@@ -95,3 +95,17 @@ To see it, run one of them, change which files its `Containerfile` puts
 in the corpus, and run it again. It reports the same number of files.
 The `prepare` scripts of `elisp` and `rust` avoid this by naming the copy
 after the version.
+
+## A very long last line without a newline crashes debug builds
+
+When the last line of a file has no newline and is about 65,500 columns
+wide or wider, drawing it adds up columns in a `u16` and overflows. In
+a debug build tergi panics with "attempt to add with overflow". In a
+release build the sum wraps around. Lines of more than 65,536 columns
+don't panic, but the `⏎̸` mark lands in the middle of the text.
+
+To see it, run `python3 -c "print('y' * 65530, end='')" > big.txt` in a
+repository and open tergi. Minified files often look like this.
+
+The cause is in `LineCx::unified` in `src/ui/draw.rs`, which computes
+`tx + 2 + w` with `w` cast to `u16`. `LineCx::inline` does the same.
