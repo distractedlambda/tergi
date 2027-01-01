@@ -85,7 +85,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
             pane_frame(a, buf, a.areas.detail_frame, t.bg, true);
             draw_detail(a, buf, &mut hits);
         } else {
-            if !a.hidden_by_zoom(Focus::History) {
+            if !a.hidden(Focus::History) {
                 let lit = focus == Some(Focus::History) && !editing;
                 pane_frame(a, buf, a.areas.history_frame, t.bg, lit);
                 draw_history(a, buf, &mut hits);
@@ -96,12 +96,12 @@ pub fn draw(app: &mut App, f: &mut Frame) {
                 fade(buf, a.areas.sidebar_frame, t.bg);
                 fade(buf, a.areas.history_frame, t.bg);
             }
-            if !a.hidden_by_zoom(Focus::Detail) {
+            if !a.hidden(Focus::Detail) {
                 let lit = matches!(focus, Some(Focus::Detail | Focus::Message)) || editing;
                 pane_frame(a, buf, a.areas.detail_frame, t.bg, lit);
                 draw_detail(a, buf, &mut hits);
             }
-            if !a.zoomed {
+            if !a.zoomed && !a.areas.narrow {
                 splitter(
                     a,
                     buf,
@@ -132,7 +132,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     // which would otherwise fill its background. Layout only gives the
     // message box room in the staging view or while a commit message is
     // being edited.
-    let detail_shown = app.planner.is_none() && !app.hidden_by_zoom(Focus::Detail);
+    let detail_shown = app.planner.is_none() && !app.hidden(Focus::Detail);
     if detail_shown && app.areas.message.height > 0 {
         let theme = app.theme.clone();
         let r = app.areas.message;
@@ -162,7 +162,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     }
     if detail_shown {
         keep_detail_picture(app, buf);
-    } else if app.zoomed {
+    } else if app.hidden(Focus::Detail) {
         // The pane may show something else entirely when it comes back.
         app.detail_picture = None;
     }
@@ -178,6 +178,9 @@ pub fn draw(app: &mut App, f: &mut Frame) {
 /// The rows at the top of the detail pane that say which commit is being
 /// split, and what is picked: two lines of text and a blank one.
 const SPLIT_HEADER: u16 = 3;
+
+/// The narrowest that the history and the detail pane get.
+const PANE_MIN: u16 = 22;
 
 fn layout(app: &mut App, area: Rect) {
     let banner = u16::from(app.repo_state != RepoState::Clean && area.height > 4);
@@ -203,13 +206,22 @@ fn layout(app: &mut App, area: Rect) {
     let hw = if app.terdiff.is_some() {
         0
     } else {
-        ((f32::from(rest) * app.history_frac) as u16)
-            .clamp(rest.min(22), rest.saturating_sub(22).max(rest.min(22)))
+        ((f32::from(rest) * app.history_frac) as u16).clamp(
+            rest.min(PANE_MIN),
+            rest.saturating_sub(PANE_MIN).max(rest.min(PANE_MIN)),
+        )
     };
     app.areas.history_frame = Rect::new(x, body.y, hw, body.height);
     app.areas.planner_frame = Rect::new(x, body.y, rest, body.height);
     let dx = x + hw;
     app.areas.detail_frame = Rect::new(dx, body.y, body.right().saturating_sub(dx), body.height);
+    // With no column inside its border, the detail pane would be missing.
+    // Then the two share the place, and the one that takes the keys shows.
+    app.areas.narrow = app.terdiff.is_none() && app.areas.detail_frame.width <= 2;
+    if app.areas.narrow {
+        app.areas.history_frame = app.areas.planner_frame;
+        app.areas.detail_frame = app.areas.planner_frame;
+    }
     if app.zoomed {
         app.areas.sidebar_frame = body;
         app.areas.history_frame = body;
@@ -234,32 +246,38 @@ fn layout(app: &mut App, area: Rect) {
     if app.hidden_by_zoom(Focus::Sidebar) {
         app.areas.sidebar_frame = Rect::default();
     }
-    if app.hidden_by_zoom(Focus::History) {
+    if app.hidden(Focus::History) {
         app.areas.history_frame = Rect::default();
     }
-    if app.hidden_by_zoom(Focus::Detail) {
+    if app.hidden(Focus::Detail) {
         app.areas.detail_frame = Rect::default();
     }
 
     let d = app.areas.detail;
-    if let Some(e) = &app.edit
-        && d.height >= 3
-    {
-        // The editor stands in for the commit message, so give it more room
-        // than the staging box, but leave some of the commit in view.
-        let max = (d.height * 2 / 3).min(d.height - 2).max(1);
-        let lines = (e.input.text.line_count().max(2) as u16).min(max);
-        app.areas.message = Rect::new(d.x + 1, d.y + 1, d.width.saturating_sub(2), lines);
-        let used = (lines + 2).min(d.height);
+    // The editor stands in for the commit message, so it gets more room than
+    // the message box. In a short window, the box only shows while it has
+    // the focus, so that the user sees what they type.
+    let short = d.height <= 8;
+    let lines = match &app.edit {
+        Some(e) => Some(e.input.text.line_count().max(2)),
+        None if app.detail.source != Source::Workdir => None,
+        None if short && app.focus != Focus::Message => None,
+        None => Some(app.message.line_count().clamp(2, 8)),
+    };
+    if let Some(lines) = lines.filter(|_| d.height > 0) {
+        // A line for the label goes above the text, and one below it, and
+        // some of what's under that stays in view.
+        let (around, max) = match d.height {
+            h @ 0..3 => (0, h),
+            h => (1, (h * 2 / 3).min(h - 2)),
+        };
+        let lines = u16::try_from(lines).unwrap_or(u16::MAX).min(max);
+        app.areas.message = Rect::new(d.x + 1, d.y + around, d.width.saturating_sub(2), lines);
+        let used = lines + 2 * around;
         app.areas.doc = Rect::new(d.x, d.y + used, d.width, d.height - used);
     } else if app.split.is_some() && d.height > SPLIT_HEADER + 3 {
         app.areas.message = Rect::default();
         app.areas.doc = Rect::new(d.x, d.y + SPLIT_HEADER, d.width, d.height - SPLIT_HEADER);
-    } else if app.edit.is_none() && app.detail.source == Source::Workdir && d.height > 8 {
-        let lines = app.message.line_count().clamp(2, 8) as u16;
-        app.areas.message = Rect::new(d.x + 1, d.y + 1, d.width.saturating_sub(2), lines);
-        let used = lines + 2;
-        app.areas.doc = Rect::new(d.x, d.y + used, d.width, d.height - used);
     } else {
         app.areas.message = Rect::default();
         app.areas.doc = d;
@@ -1149,6 +1167,8 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         return;
     }
     if app.areas.message.height > 0 {
+        // In a very short window, the text has all of the pane.
+        let labeled = app.areas.message.y > d.y;
         let label_y = d.y;
         let focused = app.edit.is_some() || app.focus == Focus::Message;
         let lit = focused || message_box_selected(app);
@@ -1167,7 +1187,8 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         };
         // The vim mode goes at the right end of the label's row.
         let mut right = d.right().saturating_sub(1);
-        if let Some(s) = text.vim_label(app.cfg.vim_keys).filter(|_| focused) {
+        let vim = text.vim_label(app.cfg.vim_keys);
+        if let Some(s) = vim.filter(|_| focused && labeled) {
             let w = width(&s, 4) as u16;
             if w + 2 < d.width {
                 right -= w;
@@ -1179,13 +1200,13 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
             buf,
             d.x + 1,
             label_y,
-            label,
+            if labeled { label } else { "" },
             right.saturating_sub(d.x + 1),
             Style::default()
                 .fg(if lit { t.accent } else { t.dim })
                 .add_modifier(Modifier::BOLD),
         );
-        if !hint.is_empty() {
+        if !hint.is_empty() && labeled {
             put_prose(
                 buf,
                 x + 2,
@@ -1208,7 +1229,7 @@ fn draw_detail(app: &App, buf: &mut Buffer, hits: &mut Hits) {
         }
         // Summary length hint, like most git tools.
         let summary_len = text.text().lines().next().map_or(0, |l| l.chars().count());
-        if summary_len > 0 {
+        if summary_len > 0 && labeled {
             let s = format!("{summary_len}");
             let color = if summary_len > 72 {
                 t.error

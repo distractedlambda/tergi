@@ -516,6 +516,10 @@ pub struct Areas {
     /// The part of the planner that its list of commits scrolls in.
     pub planner_rows: Rect,
     pub body: Rect,
+    /// Whether the window is too narrow for the history and the detail
+    /// pane side by side. They have the same place then, and `App::hidden`
+    /// says which one shows.
+    pub narrow: bool,
 }
 
 pub struct App {
@@ -2120,6 +2124,19 @@ impl App {
             Some(pane_of(self.focus))
         };
         self.zoomed && zoomed != Some(pane_of(pane))
+    }
+
+    /// Whether `pane` is off the screen because another one is zoomed, or
+    /// because the window is too narrow for the history and the detail
+    /// pane side by side. The one that takes the keys shows then, and the
+    /// history while that's the sidebar.
+    pub fn hidden(&self, pane: Focus) -> bool {
+        if self.zoomed || !self.areas.narrow || pane == Focus::Sidebar {
+            return self.hidden_by_zoom(pane);
+        }
+        let in_detail = |f| matches!(f, Focus::Detail | Focus::Message);
+        let detail = in_detail(self.focus) || self.edit.is_some() || self.split.is_some();
+        in_detail(pane) != detail
     }
 
     /// Read what's in progress in the repository. An edit that stopped a

@@ -433,6 +433,16 @@ than the window's width can put the focus on a hidden sidebar: ending a
 zoom does, and so does the message editor when it closes and gives the
 focus back to the pane that had it.
 
+The history and the detail pane are at least 22 columns wide. When that
+leaves the detail pane with nothing inside its border, the two share the
+place (`Areas::narrow`), and the one that takes the keys shows, as if it
+were zoomed. `App::hidden` covers both cases.
+
+The message box needs more than 8 lines in the detail pane. In a shorter
+one it only shows while it has the focus, and then it takes up to two
+thirds of the pane, like the editor for commit messages. Otherwise the
+user would type into a box that isn't on the screen.
+
 When the width of the detail pane changes, the commit message can wrap
 to more or fewer rows. `layout` then scrolls so that the cursor's row
 stays at the same place on the screen.
@@ -579,6 +589,8 @@ above:
 - `a_sidebar_that_a_narrow_window_hides_loses_the_focus`,
   `a_zoomed_sidebar_keeps_the_focus_in_a_narrow_window` and
   `closing_the_message_editor_gives_no_focus_to_a_hidden_sidebar`.
+- `the_message_box_shows_while_it_has_the_focus` and
+  `a_narrow_window_shows_the_pane_with_the_focus`.
 - `zooming_a_pane_hides_the_others`,
   `zooming_the_planner_hides_the_sidebar`,
   `zooming_keeps_the_cursor_in_place` and

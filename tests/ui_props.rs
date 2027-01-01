@@ -855,6 +855,11 @@ fn check_state(ui: &Ui) -> Result<(), TestCaseError> {
             "the message box has focus but isn't shown\n{}",
             screen()
         );
+        prop_assert!(
+            a.areas.message.height > 0 || a.areas.detail.height == 0 || a.planner.is_some(),
+            "the message box has focus but no room\n{}",
+            screen()
+        );
     }
     Ok(())
 }

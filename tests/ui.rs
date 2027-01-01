@@ -3037,6 +3037,67 @@ fn a_text_box_keeps_its_cursor_in_a_short_window() {
     }
 }
 
+/// What is typed has to show somewhere.
+#[test]
+fn the_message_box_shows_while_it_has_the_focus() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.git('c');
+    for i in 0..10 {
+        ui.type_text(&format!("line {i}"));
+        ui.key(KeyCode::Enter);
+    }
+    ui.type_text("end");
+    for w in [100, 30, 23, 12] {
+        for h in 5..=20 {
+            resize_and_draw(&mut ui, w, h);
+            let screen = ui.screen();
+            assert!(screen.contains("end"), "{w}x{h}\n{screen}");
+            let m = ui.app.areas.message;
+            let at = ui.term.get_cursor_position().expect("cursor");
+            assert!(m.contains(at), "{at} isn't in {m}\n{screen}");
+        }
+    }
+    // Without the focus, a short pane is all changes.
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.focus, Focus::Detail);
+    resize_and_draw(&mut ui, 100, 12);
+    assert_eq!(ui.app.areas.message.height, 0, "{}", ui.screen());
+    resize_and_draw(&mut ui, 100, 13);
+    assert!(ui.app.areas.message.height > 0, "{}", ui.screen());
+}
+
+/// Without room for both, the history and the detail pane take turns.
+#[test]
+fn a_narrow_window_shows_the_pane_with_the_focus() {
+    let s = repo_with_change();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    for w in [10, 22, 24, 25] {
+        resize_and_draw(&mut ui, w, 30);
+        let areas = |ui: &Ui| (ui.app.areas.history_frame, ui.app.areas.detail_frame);
+        ui.key(KeyCode::Char('2'));
+        ui.draw();
+        let (history, detail) = areas(&ui);
+        assert!(history.width > 2, "{}", ui.screen());
+        assert_eq!(detail.width > 2, w == 25, "{}", ui.screen());
+        ui.key(KeyCode::Char('3'));
+        ui.draw();
+        let (history, detail) = areas(&ui);
+        assert!(detail.width > 2, "{}", ui.screen());
+        assert_eq!(history.width > 2, w == 25, "{}", ui.screen());
+    }
+    // The editor for a message is in the detail pane.
+    resize_and_draw(&mut ui, 20, 30);
+    ui.select_commit(1);
+    ui.key(KeyCode::Char('2'));
+    ui.dot('r');
+    ui.wait("the editor", |u| u.app.edit.is_some());
+    ui.draw();
+    assert!(ui.screen().contains("Reword commit"), "{}", ui.screen());
+}
+
 /// Turn the wheel by `lines`, down or, if it's negative, up. The frame is
 /// drawn after each step.
 fn wheel(ui: &mut Ui, lines: isize) {
