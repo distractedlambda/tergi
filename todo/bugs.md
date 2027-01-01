@@ -165,3 +165,12 @@ The cause is in `src/git/cli.rs`. `Git::exec` uses `wait_with_output`,
 and `Git::run_streaming` reads to the end of the output too. Both wait
 until every process that holds the pipes has closed them, not until git
 exits.
+
+## New tags without a message fail with `tag.gpgSign`
+
+With `tag.gpgSign` set to `true`, "New tag here…" always fails with
+"git tag failed: fatal: no tag message?".
+
+Git then makes a signed tag, which has to have a message, and opens an
+editor for it. `create_tag` in `src/git/ops.rs` gives git no message,
+and the editor that tergi sets for git leaves it empty.
