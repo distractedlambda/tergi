@@ -174,3 +174,16 @@ With `tag.gpgSign` set to `true`, "New tag here…" always fails with
 Git then makes a signed tag, which has to have a message, and opens an
 editor for it. `create_tag` in `src/git/ops.rs` gives git no message,
 and the editor that tergi sets for git leaves it empty.
+
+## Unstaging all before the first commit fails if nothing is staged
+
+In a repository without commits and with nothing staged, "Unstage all"
+shows the error "git rm failed: fatal: pathspec '.' did not match any
+files". Once there is a commit, the same command does nothing and says
+nothing.
+
+To see it, run `git init` in an empty folder, open tergi, and press `,`
+and `u`.
+
+The cause is `unstage_all` in `src/git/ops.rs`. Without a HEAD it runs
+`git rm --cached -r -f -q .`, which fails if the index is empty.
