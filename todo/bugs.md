@@ -229,3 +229,15 @@ from the message box, go back to it and type.
 `on_op_done` in `src/app/mod.rs` handles `After::ClearMessage` by
 clearing the box, without checking that it still holds the message that
 was committed.
+
+## The selected row of the planner can be just below the last one shown
+
+In a plan with more rows than fit, moving down with `j` puts the
+selected row one below the last row on the screen. It only shows after
+moving back up.
+
+To see it, open the planner with `i` on a commit that is 60 commits back
+and hold `j`.
+
+`layout` in `src/ui/draw.rs` scrolls as if the planner showed
+`height - 4` rows, but `draw_planner` only draws `height - 5`.
