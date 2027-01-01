@@ -43,6 +43,8 @@ commands do, and fetches missing objects in a partial clone.
 - `-c i18n.logOutputEncoding=UTF-8`, so commit messages and stash
   names come out as UTF-8 whatever encoding the user asks git to print
   them in.
+- `-c log.showSignature=false`, so `git log` and `git stash list` don't
+  print the result of checking a signature before the commit.
 
 It also removes `GIT_ICASE_PATHSPECS` from the environment. With it,
 a path like `foo` would also match `Foo`, and git has no way to turn
@@ -349,6 +351,9 @@ works. The app suspends while it runs (see `background-work.md`).
   `tests/ui.rs` does the same from the sidebar.
 - `editor_setting_keeps_its_bytes` in `tests/ops.rs` checks that an
   editor setting that isn't UTF-8 comes back as it is.
+- `signature_checks_stay_out_of_what_tergi_reads` in `tests/ops.rs`
+  signs commits and a stash with a fake gpg, and checks that
+  `log.showSignature` adds nothing to messages, names and stash ids.
 - The property tests that use the real git, such as
   `tests/patch_props.rs` and `tests/rebase_props.rs`, write a random set
   of settings to each scratch repository's config. The list is in

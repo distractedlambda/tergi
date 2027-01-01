@@ -110,7 +110,6 @@ async fn read(
             "--topo-order",
             "-z",
             "--date=raw",
-            "--no-show-signature",
             "--no-notes",
             "--no-color",
             FORMAT,

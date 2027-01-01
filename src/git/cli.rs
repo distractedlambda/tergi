@@ -97,6 +97,10 @@ impl Git {
             // We read commit messages and stash names as UTF-8, and git
             // would otherwise convert them to the user's log encoding.
             .args(["-c", "i18n.logOutputEncoding=UTF-8"])
+            // With this set, `git log` and `git stash list` print what gpg
+            // says about a signature before the commit, where we expect the
+            // commit itself.
+            .args(["-c", "log.showSignature=false"])
             .stdin(Stdio::null());
         // With this set, `foo` would also match `Foo`, and no pathspec
         // magic can turn that off for one path. The other settings of this

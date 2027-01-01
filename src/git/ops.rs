@@ -877,7 +877,7 @@ async fn stash_commits(
         .await
         .unwrap_or_else(|| "(no branch)".into());
     let head_line = git
-        .read(&["log", "-1", "--no-show-signature", "--format=%h %s", "HEAD"])
+        .read(&["log", "-1", "--format=%h %s", "HEAD"])
         .await?
         .stdout;
     let on = |what: &str| {

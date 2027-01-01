@@ -4,6 +4,7 @@ use crate::common;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 
 use bstr::BString;
 use common::Scratch;
@@ -42,6 +43,74 @@ async fn messages_with_another_log_encoding() {
     s.sh(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
     let msg = ops::commit_message(&s.git, "HEAD").await.expect("message");
     assert_eq!(msg, "café");
+}
+
+/// With `log.showSignature`, `git log` and `git stash list` print what gpg
+/// says about a signature before the commit. None of that may end up in a
+/// message, a name or a stash's id. A fake gpg stands in for the real one,
+/// so that the test needs no key.
+#[tokio::test]
+async fn signature_checks_stay_out_of_what_tergi_reads() {
+    let s = Scratch::new();
+    let gpg = s.file(".git/fake-gpg");
+    std::fs::write(
+        &gpg,
+        r#"#!/bin/sh
+case "$*" in
+*--verify*)
+    echo "gpg: Good signature from Ann" >&2
+    echo "[GNUPG:] GOODSIG 0123456789ABCDEF Ann"
+    ;;
+*)
+    cat >/dev/null
+    printf '\n[GNUPG:] SIG_CREATED ' >&2
+    echo "-----BEGIN PGP SIGNATURE-----"
+    echo "-----END PGP SIGNATURE-----"
+    ;;
+esac
+"#,
+    )
+    .expect("write");
+    std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    s.sh(&["config", "gpg.program", gpg.to_str().expect("UTF-8")]);
+    s.sh(&["config", "commit.gpgSign", "true"]);
+    s.sh(&["config", "log.showSignature", "true"]);
+    s.write("f.txt", "one\n");
+    s.commit_all("one");
+    s.write("f.txt", "two\n");
+    let two = s.commit_all("two");
+    assert!(
+        s.sh(&["log", "-1", "--format=%s"])
+            .contains("Good signature"),
+        "git shows the signature"
+    );
+
+    let message = ops::commit_message(&s.git, "HEAD").await.expect("message");
+    assert_eq!(message, "two");
+
+    // Git doesn't sign the stashes it makes, but `git stash store` takes
+    // any merge commit, signed or not.
+    let tree = ["commit-tree", "-S", "-p", "HEAD", "-p", "HEAD~"];
+    let stash = s.sh(&[&tree[..], &["-m", "wip", "HEAD^{tree}"]].concat());
+    s.sh(&["stash", "store", "-m", "wip", stash.trim()]);
+    let refs = Refs::load(&s.git).await.expect("refs");
+    let stashes: Vec<String> = refs.stashes.iter().map(|x| x.id.to_string()).collect();
+    assert_eq!(stashes, [stash.trim()]);
+    ops::stash_drop(&s.git, refs.stashes[0].id)
+        .await
+        .expect("drop the stash");
+
+    let two = ObjectId::from_hex(two.as_bytes()).expect("id");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_terkit"));
+    let (editing, message) = rebase::edit_contents(&s.git, exe, two)
+        .await
+        .expect("edit contents");
+    assert_eq!(message, "two");
+    rebase::commit_edited(&s.git, &message, &editing)
+        .await
+        .expect("commit");
+    let all = ["log", "--no-show-signature", "--format=%an: %s"];
+    assert_eq!(s.sh(&all), "Test User: two\nTest User: one\n");
 }
 
 #[tokio::test]
@@ -90,7 +159,6 @@ async fn paths_that_look_like_patterns() {
 #[cfg(unix)]
 #[tokio::test]
 async fn untracked_executable_and_symlink() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Scratch::new();
     s.write("base", "x\n");
     s.commit_all("init");

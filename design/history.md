@@ -141,8 +141,8 @@ that isn't blank, without the spaces around it. That differs from git's
 `%s`, which joins the lines of the first paragraph. Asking for the whole
 message rather than `%s` costs no measurable time.
 
-The walk turns off settings that would add other text to the output,
-such as `log.showSignature`. `Git::base_command` already asks for
+The walk turns off notes, which would add other text to the output.
+`Git::base_command` already turns off `log.showSignature`, and asks for
 messages in UTF-8.
 
 Commits go back to the app in `Batch`es over the event channel. The
