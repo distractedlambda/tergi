@@ -51,8 +51,10 @@ pub struct Tree {
 pub struct Row {
     pub path: PathBuf,
     /// Its name. A folder with nothing but another folder in it shares a
-    /// row with that one, as in `a/b`.
+    /// row with that one, as in `a/b`, and they fold and open as one.
     pub label: String,
+    /// The outermost folder on the row, or `path` if it's the only one.
+    top: PathBuf,
     /// How many folders it's in, by rows.
     pub depth: usize,
     pub kind: Kind,
@@ -62,6 +64,15 @@ pub struct Row {
 pub enum Kind {
     File,
     Folder { open: bool },
+}
+
+impl Row {
+    /// The files and folders on this row, from the innermost out.
+    fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.path
+            .ancestors()
+            .take_while(|p| p.starts_with(&self.top))
+    }
 }
 
 /// Shows only the files whose paths have some text in them.
@@ -287,12 +298,17 @@ impl Tree {
             let row = s
                 .ancestors()
                 .take_while(|p| !p.as_os_str().is_empty())
-                .find_map(|p| self.rows.iter().position(|r| r.path == p));
+                .find_map(|p| self.row_of(p));
             self.cursor = row.unwrap_or(old);
         }
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         self.scroll = (self.scroll + self.cursor).saturating_sub(old);
         self.clamp();
+    }
+
+    /// The row that the file or folder at `path` is on.
+    fn row_of(&self, path: &Path) -> Option<usize> {
+        self.rows.iter().position(|r| r.paths().any(|p| p == path))
     }
 
     /// Get ready to draw `height` rows.
@@ -351,8 +367,7 @@ impl Tree {
             && self.files.contains(p)
         {
             self.unfold(p);
-            self.rebuild();
-            if let Some(i) = self.rows.iter().position(|r| r.path == p) {
+            if let Some(i) = self.row_of(p) {
                 self.go(i);
             }
         }
@@ -366,18 +381,32 @@ impl Tree {
         }
     }
 
-    /// Open the folders that `path` is in.
+    /// Open the folders that `path` is in, until it has a row.
     fn unfold(&mut self, path: &Path) {
-        for dir in path.ancestors().skip(1) {
-            self.folds().remove(dir);
+        while self.row_of(path).is_none() {
+            let folded = path
+                .ancestors()
+                .find_map(|p| self.row_of(p))
+                .map(|i| self.rows[i].clone())
+                .filter(|r| r.kind == Kind::Folder { open: false });
+            let Some(row) = folded else {
+                return;
+            };
+            self.set_open(&row, true);
         }
     }
 
-    fn set_open(&mut self, path: PathBuf, open: bool) {
-        if open {
-            self.folds().remove(&path);
-        } else {
-            self.folds().insert(path);
+    /// Fold the folder on `row`, or open it. If several folders share the
+    /// row, this goes for each of them. So when files come and the row is
+    /// split up, the folders that it's split into are as it was.
+    fn set_open(&mut self, row: &Row, open: bool) {
+        let folds = self.folds();
+        for dir in row.paths() {
+            if open {
+                folds.remove(dir);
+            } else {
+                folds.insert(dir.to_path_buf());
+            }
         }
         self.rebuild();
     }
@@ -408,7 +437,7 @@ impl Tree {
         self.go(row);
         match r.kind {
             Kind::File => return Act::Open(self.full(&r.path)),
-            Kind::Folder { open } => self.set_open(r.path, !open),
+            Kind::Folder { open } => self.set_open(&r, !open),
         }
         Act::Nothing
     }
@@ -472,7 +501,7 @@ impl Tree {
             KeyCode::Char('h') | KeyCode::Left => match row {
                 Some(r) if r.kind == (Kind::Folder { open: true }) => {
                     self.go(self.cursor);
-                    self.set_open(r.path, false);
+                    self.set_open(&r, false);
                 }
                 // Out to the folder it's in.
                 Some(r) => {
@@ -586,11 +615,14 @@ impl Tree {
     /// Bring what's selected on screen, opening the folders it's in, or
     /// go to the top if nothing is.
     fn show_selected(&mut self) {
-        match self.selected.clone() {
-            Some(s) => self.unfold(&s),
-            None => self.cursor = 0,
+        if self.selected.is_none() {
+            self.cursor = 0;
         }
+        // What's selected may have a row already.
         self.rebuild();
+        if let Some(s) = self.selected.clone() {
+            self.unfold(&s);
+        }
         self.reveal();
     }
 
@@ -637,6 +669,7 @@ fn push_rows(
     for (_, name, f) in files {
         rows.push(Row {
             path: f.to_path_buf(),
+            top: f.to_path_buf(),
             label: name.to_string_lossy().into_owned(),
             depth,
             kind: Kind::File,
@@ -645,21 +678,25 @@ fn push_rows(
     let mut folders: Vec<(&OsString, &Folder)> = folder.folders.iter().collect();
     folders.sort_by(|a, b| by_name(a.0, b.0));
     for (name, mut inside) in folders {
-        let mut path = path.join(name);
+        let top = path.join(name);
+        let mut path = top.clone();
         let mut label = name.to_string_lossy().into_owned();
+        // The row is folded if any of its folders is. They may have had
+        // rows of their own before.
+        let mut open = !folded.contains(&path);
         while inside.files.is_empty()
-            && !folded.contains(&path)
             && let Some((name, only)) = inside.folders.iter().next()
             && inside.folders.len() == 1
         {
             path.push(name);
             label.push('/');
             label.push_str(&name.to_string_lossy());
+            open &= !folded.contains(&path);
             inside = only;
         }
-        let open = !folded.contains(&path);
         rows.push(Row {
             path: path.clone(),
+            top,
             label,
             depth,
             kind: Kind::Folder { open },
@@ -798,6 +835,88 @@ mod tests {
         keys(&mut t, "Z");
         assert_eq!(t.rows().len(), 5);
         assert_eq!(key(&mut t, KeyCode::Esc), Act::Quit);
+    }
+
+    #[test]
+    fn a_chain_of_folders_folds_as_one() {
+        let all = [">- a/b/c", "   x.md"];
+        let mut t = tree(&["a/b/c/x.md"]);
+        for (close, open) in [("Z", "l"), ("Z", "Z"), ("h", "l"), ("h", "Z")] {
+            keys(&mut t, close);
+            assert_eq!(rows(&t), [">+ a/b/c"]);
+            keys(&mut t, open);
+            assert_eq!(rows(&t), all);
+        }
+        for _ in 0..3 {
+            assert_eq!(key(&mut t, KeyCode::Enter), Act::Nothing);
+            assert_eq!(rows(&t), [">+ a/b/c"]);
+            // A click.
+            assert_eq!(t.activate(0), Act::Nothing);
+            assert_eq!(rows(&t), all);
+        }
+        // Going to a file opens all of it too.
+        keys(&mut t, "Z");
+        t.select(Path::new("docs/a/b/c/x.md"));
+        assert_eq!(rows(&t), [" - a/b/c", ">  x.md"]);
+
+        // The filter has folds of its own.
+        keys(&mut t, "Z/x");
+        key(&mut t, KeyCode::Up);
+        key(&mut t, KeyCode::Enter);
+        assert_eq!(rows(&t), [">+ a/b/c"]);
+        key(&mut t, KeyCode::Enter);
+        assert_eq!(rows(&t), all);
+        // The folder that's selected is shown, but not opened.
+        key(&mut t, KeyCode::Esc);
+        assert_eq!(rows(&t), [">+ a/b/c"]);
+        keys(&mut t, "l");
+        assert_eq!(rows(&t), all);
+    }
+
+    #[test]
+    fn a_chain_of_folders_changes_with_its_files() {
+        let (chain, split) = (["a/b/c/x.md"], ["a/y.md", "a/b/c/x.md"]);
+        let mut t = tree(&chain);
+        keys(&mut t, "g");
+        // An open one stays open.
+        list(&mut t, &split, &[]);
+        assert_eq!(rows(&t), [" - a", "   y.md", ">  - b/c", "     x.md"]);
+        list(&mut t, &chain, &[]);
+        assert_eq!(rows(&t), [">- a/b/c", "   x.md"]);
+        // A folded one still takes up one row.
+        keys(&mut t, "gh");
+        list(&mut t, &split, &[]);
+        assert_eq!(rows(&t), [">+ a"]);
+        // The rows it became open one by one.
+        keys(&mut t, "l");
+        assert_eq!(rows(&t), [">- a", "   y.md", "   + b/c"]);
+        // Folders that become one row are folded if any of them was, and
+        // it opens at once. What was selected is part of it.
+        list(&mut t, &chain, &[]);
+        assert_eq!(rows(&t), [">+ a/b/c"]);
+        // That only changes their folds once the reader opens it.
+        list(&mut t, &split, &[]);
+        assert_eq!(rows(&t), [">- a", "   y.md", "   + b/c"]);
+        list(&mut t, &chain, &[]);
+        keys(&mut t, "l");
+        assert_eq!(rows(&t), [">- a/b/c", "   x.md"]);
+        list(&mut t, &split, &[]);
+        assert_eq!(t.rows().len(), 4);
+
+        // A file's folder is selected without it, whatever row it's on.
+        keys(&mut t, "gl");
+        assert_eq!(selected(&t), "y.md");
+        list(&mut t, &["README.md", "a/b/c/x.md"], &[]);
+        assert_eq!(selected(&t), "a/b/c");
+    }
+
+    #[test]
+    fn a_chain_to_a_repository_opens_at_once() {
+        let mut t = tree(&[]);
+        list(&mut t, &["a/repo/docs/x.md"], &["a/repo"]);
+        assert_eq!(rows(&t), [">+ a/repo/docs"]);
+        keys(&mut t, "l");
+        assert_eq!(rows(&t), [">- a/repo/docs", "   x.md"]);
     }
 
     #[test]

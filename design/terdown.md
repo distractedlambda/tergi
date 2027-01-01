@@ -212,8 +212,12 @@ tree, and by `r`, for files in folders that aren't watched.
 (`Tree::rebuild`). A folder's README comes first, then its other files,
 then its folders, so what a folder says about itself isn't below
 everything deeper. A folder with nothing but another folder in it shares
-its row. Folders start open, except for repositories inside the folder,
-since a folder of projects would otherwise be one very long list. The
+its row, and the folders on a row fold and open as one. The row is folded
+if any of them is, and folding or opening it does the same to all of
+them (`Tree::set_open`). So a folded row stays one folded row when a
+file comes that splits it up. Folders start open, except for
+repositories inside the folder, since a folder of projects would
+otherwise be one very long list. The
 selection is a path. When rows come or go, it stays at the same height
 on screen, and when its file is gone, the folder it was in is selected
 instead. Until the reader moves, nothing is selected by path, so the

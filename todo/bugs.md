@@ -215,19 +215,6 @@ To see it, press Ctrl+P in a window with 18 rows.
 The palette in `src/ui/draw.rs` shows up to 16 rows (`list_h`). The
 height of its frame is limited to the window's, but `list_h` isn't.
 
-## A chain of folders takes several presses to open in terdown
-
-The tree shows folders that hold nothing but another folder as one row,
-such as `a/b/c`. After `Z` folds everything, that row only says `a`.
-Opening it shows `a/b`, still closed, then `a/b/c`, still closed, and
-only the third press shows the files.
-
-To see it, open a folder whose only Markdown file is `a/b/c/x.md`, and
-press `Z` and then Enter.
-
-`Z` folds each folder of the chain, and `push_rows` in
-`src/terdown/tree.rs` ends a row at the first folder that is folded.
-
 ## terdown doesn't go to a match that comes while a search is typed
 
 When the file changes while a search is being typed, and the new text
