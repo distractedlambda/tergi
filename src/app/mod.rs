@@ -1910,13 +1910,23 @@ impl App {
         }
     }
 
+    /// Whether an operation can start, which it can't while another one
+    /// runs. In that case, this asks the user to wait. Whatever closes a
+    /// dialog or clears something because an operation starts has to check
+    /// this first. `spawn_op` checks it too, but then it's too late to keep
+    /// what the user wrote.
+    pub(super) fn can_start_op(&mut self) -> bool {
+        let Some(b) = &self.busy else { return true };
+        self.set_status(
+            format!("Please wait: {} is still running", b.label),
+            Level::Warn,
+        );
+        false
+    }
+
     /// Get ready to run an operation, unless one is running already.
     fn start_op(&mut self, label: &str) -> Option<Progress> {
-        if let Some(b) = &self.busy {
-            self.set_status(
-                format!("Please wait: {} is still running", b.label),
-                Level::Warn,
-            );
+        if !self.can_start_op() {
             return None;
         }
         self.busy = Some(Busy {

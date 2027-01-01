@@ -530,6 +530,29 @@ pub enum Purpose {
     TextWidth,
 }
 
+impl Purpose {
+    /// Whether submitting the text runs an operation, perhaps after a
+    /// question.
+    fn starts_op(&self) -> bool {
+        match self {
+            Purpose::NewBranch { .. }
+            | Purpose::RenameBranch(_)
+            | Purpose::NewTag(_)
+            | Purpose::Reword(_)
+            | Purpose::Squash(_)
+            | Purpose::SquashCommits(_)
+            | Purpose::StashPush
+            | Purpose::StashFile(_)
+            | Purpose::SetUpstream(_)
+            | Purpose::Split { .. } => true,
+            Purpose::PlannerMessage(_)
+            | Purpose::ContextLines
+            | Purpose::TabWidth
+            | Purpose::TextWidth => false,
+        }
+    }
+}
+
 pub struct InputBox {
     pub title: String,
     pub hint: Prose,
@@ -2064,6 +2087,26 @@ impl App {
                 other
             }
         };
+        // These end a selection, or the edit of a commit's contents, and
+        // then run an operation. If it can't start, they shouldn't do
+        // either.
+        if matches!(
+            cmd,
+            Cmd::FixupCommits(_)
+                | Cmd::DropCommits(_)
+                | Cmd::CherryPickCommits(_)
+                | Cmd::RevertCommits(_)
+                | Cmd::Stage(_)
+                | Cmd::Unstage(_)
+                | Cmd::Discard(_)
+                | Cmd::RevertChanges { .. }
+                | Cmd::ContinueOp
+                | Cmd::AbortOp
+                | Cmd::SkipOp
+        ) && !self.can_start_op()
+        {
+            return;
+        }
         let exe = self.repo.exe.clone();
         let has_head = self
             .workdir
@@ -3062,6 +3105,10 @@ impl App {
     }
 
     fn start_commit(&mut self, msg: String, amend: bool, all: bool) {
+        // Stay in the message box if the commit has to wait.
+        if !self.can_start_op() {
+            return;
+        }
         self.focus = Focus::Detail;
         if let Some(editing) = self.editing.clone().filter(|_| !amend) {
             let tx = self.tx.clone();
@@ -3255,7 +3302,7 @@ impl App {
     /// Fetch what the fetch dialog chose, and remember the choices for
     /// next time. With no remote chosen, the dialog stays open. The
     /// dialog for one remote only changes the prune choice.
-    pub fn submit_fetch(&mut self, d: FetchDialog) {
+    fn submit_fetch(&mut self, d: FetchDialog) {
         let remotes = d.chosen();
         if remotes.is_empty() {
             self.set_status("Choose a remote to fetch from", Level::Warn);
@@ -3369,7 +3416,16 @@ impl App {
         Some(e.input)
     }
 
+    /// Do what the message editor is for, and close it. If that has to wait
+    /// for another operation, the editor stays open.
     pub fn submit_edit(&mut self) {
+        let starts_op = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.input.purpose.starts_op());
+        if starts_op && !self.can_start_op() {
+            return;
+        }
         if let Some(b) = self.close_edit() {
             self.submit_input(b);
         }
@@ -3381,7 +3437,32 @@ impl App {
         }
     }
 
-    pub fn submit_input(&mut self, b: InputBox) {
+    /// Do what the top dialog is for, and close it. If that has to wait for
+    /// another operation, the dialog stays open as it is, so that nothing
+    /// that was written or chosen in it is lost.
+    pub fn submit_dialog(&mut self) {
+        let starts_op = match self.overlays.last() {
+            Some(Overlay::Input(b)) => b.purpose.starts_op(),
+            Some(Overlay::Fetch(_) | Overlay::Push(_)) => true,
+            // All the questions are about operations, except for this one.
+            Some(Overlay::Confirm { yes, .. }) => {
+                !matches!(yes, Cmd::Confirmed(cmd) if **cmd == Cmd::StopSplit)
+            }
+            _ => return,
+        };
+        if starts_op && !self.can_start_op() {
+            return;
+        }
+        match self.overlays.pop() {
+            Some(Overlay::Input(b)) => self.submit_input(b),
+            Some(Overlay::Fetch(d)) => self.submit_fetch(d),
+            Some(Overlay::Push(d)) => self.run_cmd(d.cmd()),
+            Some(Overlay::Confirm { yes, .. }) => self.run_cmd(yes),
+            _ => {}
+        }
+    }
+
+    fn submit_input(&mut self, b: InputBox) {
         let text = b.text.text();
         let exe = self.repo.exe.clone();
         let name = text.trim().to_string();

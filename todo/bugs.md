@@ -200,22 +200,6 @@ one, and merge the branch `v1` from the sidebar. Nothing is merged.
 these commands from the short names. Full names such as `refs/heads/v1`
 would be exact.
 
-## A rebase plan or a message is lost if another operation is running
-
-Only one operation runs at a time, and starting another only shows
-"Please wait". But the planner and the message editor have closed by
-then. Pressing Enter in the planner during a fetch throws the whole plan
-away, and submitting a reworded message throws the message away. The
-input boxes, such as the one for a new branch, lose their text in the
-same way.
-
-To see it, start a slow fetch, open the planner with `i`, change some
-rows and press Enter.
-
-`planner_start` in `src/app/planner.rs` clears `App::planner` before
-`spawn_op` refuses, and `submit_edit` in `src/app/cmd.rs` closes the
-editor before `submit_input` gets there.
-
 ## Text typed in the message box while a commit runs is lost
 
 The message box keeps its text until the commit is done, and it can be

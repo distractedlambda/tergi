@@ -640,12 +640,8 @@ impl App {
                     self.cancel_menu();
                 }
             }
-            Overlay::Confirm { yes, .. } => match k.code {
-                KeyCode::Enter | KeyCode::Char('y') => {
-                    let cmd = yes.clone();
-                    self.overlays.pop();
-                    self.run_cmd(cmd);
-                }
+            Overlay::Confirm { .. } => match k.code {
+                KeyCode::Enter | KeyCode::Char('y') => self.submit_dialog(),
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
                     self.overlays.pop();
                 }
@@ -661,10 +657,8 @@ impl App {
                     d.selected = (d.selected + 1) % n;
                 } else if k.code == KeyCode::Char(' ') {
                     d.toggle(d.selected);
-                } else if matches!(k.code, KeyCode::Enter | KeyCode::Char('F'))
-                    && let Some(Overlay::Fetch(d)) = self.overlays.pop()
-                {
-                    self.submit_fetch(d);
+                } else if matches!(k.code, KeyCode::Enter | KeyCode::Char('F')) {
+                    self.submit_dialog();
                 }
             }
             Overlay::Push(d) => {
@@ -682,20 +676,14 @@ impl App {
                     if k.code == KeyCode::Enter && d.selected < d.list_len() {
                         d.target = d.selected;
                     }
-                    if let Some(Overlay::Push(d)) = self.overlays.pop() {
-                        self.run_cmd(d.cmd());
-                    }
+                    self.submit_dialog();
                 }
             }
             Overlay::Input(b) => match b
                 .text
                 .handle_key_with(k, self.cfg.vim_keys.then_some(&mut self.register))
             {
-                Outcome::Submit => {
-                    if let Some(Overlay::Input(b)) = self.overlays.pop() {
-                        self.submit_input(b);
-                    }
-                }
+                Outcome::Submit => self.submit_dialog(),
                 Outcome::Cancel => {
                     if let Some(Overlay::Input(b)) = self.overlays.pop() {
                         self.cancel_input(&b);
@@ -1052,18 +1040,12 @@ impl App {
                     self.cancel_input(&b);
                 }
             }
-            Target::Button(Cmd::SubmitInput) => match self.overlays.pop() {
-                Some(Overlay::Input(b)) => self.submit_input(b),
-                Some(Overlay::Fetch(d)) => self.submit_fetch(d),
-                Some(Overlay::Push(d)) => self.run_cmd(d.cmd()),
-                _ => {}
-            },
-            Target::Button(cmd) => {
-                if let Some(Overlay::Confirm { .. }) = self.overlays.last() {
-                    self.overlays.pop();
-                }
-                self.run_cmd(cmd);
+            Target::Button(Cmd::SubmitInput) => self.submit_dialog(),
+            // The only other button of a question is the one that says yes.
+            Target::Button(_) if matches!(self.overlays.last(), Some(Overlay::Confirm { .. })) => {
+                self.submit_dialog();
             }
+            Target::Button(cmd) => self.run_cmd(cmd),
             Target::Message => {
                 if self.detail.source != Source::Workdir {
                     self.select_workdir();

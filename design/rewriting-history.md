@@ -445,7 +445,7 @@ It also runs `check`, so the planner refuses everything that
 `build_todo` would refuse, and stays open to show why.
 
 Enter runs the plan with `rebase::run` through `spawn_op`, and the
-planner closes.
+planner closes. While another operation runs, it stays open instead.
 
 ## Tests
 

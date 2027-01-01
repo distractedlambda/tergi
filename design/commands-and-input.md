@@ -353,6 +353,13 @@ misses it, but lands on a menu that it is a submenu of, closes the
 submenus above that one and chooses the item under the click there
 (`click_outside_menu`). A click outside all of them closes them all.
 
+`submit_dialog` does what the top dialog is for and closes it, for its
+key and its button alike. If that starts an operation while another one
+runs, the dialog stays open as it is, with "Please wait" in the status
+bar. `submit_edit` does the same for the message editor, and
+`planner_start` for the planner. `Purpose::starts_op` says which input
+boxes run an operation.
+
 An input box always ends with `submit_input` or `cancel_input`.
 Cancelling the message for a reword or squash in the planner turns the
 row back into a pick.
@@ -530,6 +537,9 @@ above:
   `zooming_and_folding_in_a_split`.
 - `fetch_asks_which_remotes_and_remembers_the_choices`, which also
   opens the app again to see that the choices are kept.
+- `dialogs_stay_open_while_another_operation_runs`, with the same for
+  the planner, the message editor, the editor of a split and selections
+  in the tests beside it, and `settings_can_change_while_an_operation_runs`.
 
 `tests/ui_props.rs` runs random sessions. It sends random keys, clicks
 and right clicks on random entries in `App::hits`, drags, scrolls,

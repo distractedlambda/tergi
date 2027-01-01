@@ -255,6 +255,9 @@ impl App {
                 return;
             }
         };
+        if !self.can_start_op() {
+            return;
+        }
         let exe = self.repo.exe.clone();
         self.planner = None;
         self.spawn_op("Rebase", super::After::Nothing, move |r, _| async move {

@@ -2774,6 +2774,298 @@ fn a_reword_without_its_dialog_goes_back_to_pick() {
     assert!(matches!(ui.app.overlays.as_slice(), [Overlay::Log { .. }]));
 }
 
+/// Start an operation that runs until the returned sender is used.
+fn start_slow_op(ui: &mut Ui) -> tokio::sync::oneshot::Sender<()> {
+    let (done, wait) = tokio::sync::oneshot::channel::<()>();
+    ui.app
+        .spawn_op("Slow fetch", After::Nothing, |_, _| async move {
+            let _ = wait.await;
+            Ok(String::new())
+        });
+    done
+}
+
+/// Check that the app just refused to start an operation, and let the one
+/// that is running finish.
+fn refused_then_done(ui: &mut Ui, done: tokio::sync::oneshot::Sender<()>) {
+    let status = ui.app.status.as_ref().map(|(s, ..)| s.as_str());
+    assert_eq!(
+        status,
+        Some("Please wait: Slow fetch is still running"),
+        "{}",
+        ui.screen()
+    );
+    done.send(()).expect("the operation is running");
+    ui.settle();
+}
+
+#[test]
+fn the_planner_stays_open_while_another_operation_runs() {
+    let s = repo_with_change();
+    let mut ui = open_planner(&s);
+    let done = start_slow_op(&mut ui);
+    ui.key(KeyCode::Char('d'));
+    ui.key(KeyCode::Enter);
+    let rows = &ui.app.planner.as_ref().expect("the planner").rows;
+    assert_eq!(rows[0].action, PlanAction::Drop);
+    refused_then_done(&mut ui, done);
+
+    ui.key(KeyCode::Enter);
+    assert!(ui.app.planner.is_none());
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(s.log(), ["Add a fourth note", "Add notes"]);
+}
+
+#[test]
+fn the_message_editor_stays_open_while_another_operation_runs() {
+    let s = repo_with_change();
+    s.sh(&["reset", "-q", "--hard"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.select_commit(1);
+    ui.dot('r');
+    ui.wait("the message editor", |u| u.app.edit.is_some());
+    ui.type_text("!");
+    let done = start_slow_op(&mut ui);
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(edit_text(&ui), "Add a fourth note!");
+    refused_then_done(&mut ui, done);
+
+    // The button does the same as the key. The status bar has to clear
+    // before the button is back.
+    let done = start_slow_op(&mut ui);
+    ui.app.status = None;
+    ui.draw();
+    let save = ui.find_hit(|t| *t == Target::Button(Cmd::SubmitInput));
+    ui.click(MouseButton::Left, save);
+    assert_eq!(edit_text(&ui), "Add a fourth note!");
+    refused_then_done(&mut ui, done);
+
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert!(ui.app.edit.is_none());
+    ui.settle();
+    assert_eq!(s.log(), ["Add a fourth note!", "Add notes"]);
+}
+
+/// The editor of a split has the keys too, so it stays open rather than
+/// going back to the picks.
+#[test]
+fn the_split_editor_stays_open_while_another_operation_runs() {
+    let s = repo_to_split("Change things");
+    let mut ui = start_split(&s);
+    ui.app.detail_move_to(file_row(&ui, "b.txt"), false);
+    ui.key(KeyCode::Char(' '));
+    ui.key(KeyCode::Char('b'));
+    ui.type_text("Add b");
+    let done = start_slow_op(&mut ui);
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(edit_text(&ui), "Add b");
+    refused_then_done(&mut ui, done);
+
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the split to finish", |u| {
+        u.app.split.is_none() && u.app.busy.is_none()
+    });
+    assert_eq!(s.log(), ["Later", "Change things", "Add b", "Base"]);
+}
+
+#[test]
+fn dialogs_stay_open_while_another_operation_runs() {
+    let s = Scratch::new();
+    s.write("a.txt", "a\n");
+    s.commit_all("Add a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = bare_remotes(&s, &dir, &["lima", "origin"]);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(1);
+    let submit = |ui: &mut Ui| {
+        let r = ui.find_hit(|t| *t == Target::Button(Cmd::SubmitInput));
+        ui.click(MouseButton::Left, r);
+    };
+
+    // An input box, with the key and with the button.
+    for by_mouse in [false, true] {
+        let name = if by_mouse { "topic2" } else { "topic1" };
+        ui.run_cmd(Cmd::NewBranch("HEAD".into()));
+        ui.type_text(name);
+        let enter = |ui: &mut Ui| {
+            if by_mouse {
+                submit(ui);
+            } else {
+                ui.key(KeyCode::Enter);
+            }
+        };
+        let done = start_slow_op(&mut ui);
+        enter(&mut ui);
+        match ui.app.overlays.last() {
+            Some(Overlay::Input(b)) => assert_eq!(b.text.text(), name),
+            _ => panic!("no input\n{}", ui.screen()),
+        }
+        refused_then_done(&mut ui, done);
+        enter(&mut ui);
+        assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+        ui.settle();
+        assert_eq!(s.sh(&["branch", "--show-current"]).trim(), name);
+    }
+
+    // The push dialog.
+    s.sh(&["checkout", "-q", "main"]);
+    ui.wait("main", |u| {
+        u.app
+            .refs
+            .current_branch()
+            .is_some_and(|b| b.name == "main")
+    });
+    open_push_dialog(&mut ui);
+    ui.key(KeyCode::Up);
+    ui.key(KeyCode::Up);
+    ui.key(KeyCode::Up);
+    ui.key(KeyCode::Char(' '));
+    let chosen = push_dialog(&ui);
+    let done = start_slow_op(&mut ui);
+    ui.key(KeyCode::Char('P'));
+    assert_eq!(push_dialog(&ui), chosen);
+    submit(&mut ui);
+    assert_eq!(push_dialog(&ui), chosen);
+    refused_then_done(&mut ui, done);
+    ui.key(KeyCode::Char('P'));
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.settle();
+    let pushed: Vec<String> = paths.iter().map(|p| heads_of(&s, p)).collect();
+    assert_eq!(pushed.concat(), "main\n", "{}", ui.screen());
+
+    // The fetch dialog.
+    ui.git('F');
+    ui.key(KeyCode::Char(' '));
+    let chosen = fetch_dialog(&ui);
+    let done = start_slow_op(&mut ui);
+    ui.key(KeyCode::Enter);
+    assert_eq!(fetch_dialog(&ui), chosen);
+    submit(&mut ui);
+    assert_eq!(fetch_dialog(&ui), chosen);
+    refused_then_done(&mut ui, done);
+    ui.key(KeyCode::Enter);
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.settle();
+
+    // A question, which here comes from a name that was typed.
+    ui.run_cmd(Cmd::SetUpstream("topic1".into()));
+    match ui.app.overlays.last_mut() {
+        Some(Overlay::Input(b)) => b.text.set_text("origin/new"),
+        _ => panic!("no input\n{}", ui.screen()),
+    }
+    ui.key(KeyCode::Enter);
+    let asks = |ui: &Ui| matches!(ui.app.overlays.last(), Some(Overlay::Confirm { .. }));
+    assert!(asks(&ui), "{}", ui.screen());
+    let done = start_slow_op(&mut ui);
+    ui.key(KeyCode::Enter);
+    assert!(asks(&ui), "{}", ui.screen());
+    let yes = ui.find_hit(|t| matches!(t, Target::Button(Cmd::PushTo { .. })));
+    ui.click(MouseButton::Left, yes);
+    assert!(asks(&ui), "{}", ui.screen());
+    refused_then_done(&mut ui, done);
+    ui.click(MouseButton::Left, yes);
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.settle();
+    assert!(heads_of(&s, &paths[1]).contains("new\n"), "{}", ui.screen());
+}
+
+/// Dialogs that don't start an operation don't have to wait for one.
+#[test]
+fn settings_can_change_while_an_operation_runs() {
+    let s = repo_with_change();
+    let mut ui = open_planner(&s);
+    let done = start_slow_op(&mut ui);
+    ui.key(KeyCode::Char('r'));
+    ui.wait("the message dialog", |u| {
+        matches!(u.app.overlays.last(), Some(Overlay::Input(_)))
+    });
+    ui.type_text("!");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    ui.key(KeyCode::Esc);
+
+    ui.run_cmd(Cmd::ChooseTabWidth);
+    match ui.app.overlays.last_mut() {
+        Some(Overlay::Input(b)) => b.text.set_text("7"),
+        _ => panic!("no input\n{}", ui.screen()),
+    }
+    ui.key(KeyCode::Enter);
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+    assert_eq!(ui.app.cfg.tab_width, 7);
+    done.send(()).expect("the operation is running");
+    ui.settle();
+}
+
+/// A command that can't start keeps the selection it was for, and the
+/// edit that it would have ended.
+#[test]
+fn selections_stay_while_another_operation_runs() {
+    let s = four_commits();
+    s.write("one.txt", "1\n2\n");
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    ui.app.select_history(2);
+    ui.key(KeyCode::Char('v'));
+    ui.key(KeyCode::Char('j'));
+    let done = start_slow_op(&mut ui);
+    ui.dot('f');
+    assert_eq!(ui.app.history.marked_rows(), [2, 3], "{}", ui.screen());
+    refused_then_done(&mut ui, done);
+    ui.key(KeyCode::Esc);
+
+    // Lines of a diff.
+    ui.app.select_history(0);
+    ui.wait("the changes", |u| {
+        u.app
+            .detail
+            .rows
+            .iter()
+            .any(|r| matches!(r, Row::Line { .. }))
+    });
+    ui.key(KeyCode::Char('3'));
+    let at = ui
+        .app
+        .detail
+        .rows
+        .iter()
+        .position(|r| matches!(r, Row::Line { .. }))
+        .expect("a line");
+    ui.app.detail_move_to(at, false);
+    ui.key(KeyCode::Char('v'));
+    let anchor = ui.app.detail.anchor;
+    assert!(anchor.is_some());
+    let done = start_slow_op(&mut ui);
+    ui.dot(' ');
+    assert_eq!(ui.app.detail.anchor, anchor, "{}", ui.screen());
+    refused_then_done(&mut ui, done);
+}
+
+/// Continuing ends the edit of a commit's contents, but not if it can't
+/// start. The next commit would lose the old one's author.
+#[test]
+fn an_edit_goes_on_while_another_operation_runs() {
+    let s = four_commits();
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(4);
+    ui.select_commit(2);
+    ui.dot('E');
+    ui.settle();
+    ui.wait("the edit", |u| u.app.editing.is_some());
+    // The message box keeps the focus too.
+    let done = start_slow_op(&mut ui);
+    ui.app.status = None;
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the refusal", |u| u.app.status.is_some());
+    assert_eq!(ui.app.focus, Focus::Message);
+    ui.run_cmd(Cmd::ContinueOp);
+    assert!(ui.app.editing.is_some());
+    ui.run_cmd(Cmd::SkipOp);
+    assert!(ui.app.editing.is_some());
+    refused_then_done(&mut ui, done);
+}
+
 #[test]
 fn stages_selected_lines_and_discards_a_file() {
     let s = Scratch::new();
