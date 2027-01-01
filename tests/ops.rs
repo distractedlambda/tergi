@@ -1288,6 +1288,20 @@ async fn tags_with_tag_gpg_sign() {
     assert_eq!(s.sh(&["cat-file", "-t", "v1"]).trim(), "commit");
 }
 
+/// With nothing staged, unstaging everything does nothing, with and
+/// without a commit.
+#[tokio::test]
+async fn unstage_all_with_nothing_staged() {
+    let s = Scratch::new();
+    ops::unstage_all(&s.git, false).await.expect("no commit");
+    s.write("a.txt", "a\n");
+    s.sh(&["add", "-A"]);
+    ops::unstage_all(&s.git, false).await.expect("one file");
+    assert_eq!(s.sh(&["status", "--porcelain"]), "?? a.txt\n");
+    s.commit_all("one");
+    ops::unstage_all(&s.git, true).await.expect("a commit");
+}
+
 /// A process that a hook leaves in the background holds git's output
 /// open. The command is done when git is, with all of git's own output,
 /// and the process can go on writing.

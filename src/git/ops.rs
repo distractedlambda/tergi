@@ -222,7 +222,9 @@ pub async fn unstage_all(git: &Git, has_head: bool) -> Result<()> {
     if has_head {
         git.run(&["reset", "-q"]).await?;
     } else {
-        git.run(&["rm", "--cached", "-r", "-f", "-q", "."]).await?;
+        // Without `--ignore-unmatch`, this fails if nothing is staged.
+        let args = ["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "."];
+        git.run(&args).await?;
     }
     Ok(())
 }
