@@ -218,7 +218,10 @@ impl std::error::Error for Refused {}
 pub enum After {
     #[default]
     Nothing,
-    ClearMessage,
+    /// Stop amending, and empty the message box if it still holds this
+    /// message, which was committed. If the user typed in it while the
+    /// commit ran, it keeps what's there.
+    ClearMessage(String),
     OpenPlannerDone,
     /// Stop splitting the commit, which the operation split.
     EndSplit,
@@ -1995,8 +1998,10 @@ impl App {
                 };
                 self.set_status(msg, Level::Ok);
                 match r.after {
-                    After::ClearMessage => {
-                        self.message.clear();
+                    After::ClearMessage(committed) => {
+                        if self.message.text() == committed {
+                            self.message.clear();
+                        }
                         self.amend = false;
                         self.message_before_amend = None;
                     }

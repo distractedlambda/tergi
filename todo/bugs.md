@@ -200,20 +200,6 @@ one, and merge the branch `v1` from the sidebar. Nothing is merged.
 these commands from the short names. Full names such as `refs/heads/v1`
 would be exact.
 
-## Text typed in the message box while a commit runs is lost
-
-The message box keeps its text until the commit is done, and it can be
-edited in the meantime. When the commit finishes, the box is emptied,
-including whatever was typed since. With a slow `pre-commit` hook that
-can be a good part of the next message.
-
-To see it, add a `pre-commit` hook that sleeps for a few seconds, commit
-from the message box, go back to it and type.
-
-`on_op_done` in `src/app/mod.rs` handles `After::ClearMessage` by
-clearing the box, without checking that it still holds the message that
-was committed.
-
 ## The selected row of the planner can be just below the last one shown
 
 In a plan with more rows than fit, moving down with `j` puts the

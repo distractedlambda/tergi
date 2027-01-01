@@ -124,7 +124,8 @@ modeless `TextArea::handle_key`, so typing works the same either way.
 A box starts in insert mode. The dialogs and the reword editor make a
 new `TextArea` each time they open. The message box lives on, so
 `handle_input` puts it back in insert mode once it loses the focus, and
-`TextArea::clear` after a commit starts it over with nothing to undo.
+`TextArea::clear` after a commit starts it over with nothing to undo,
+unless the text was changed while the commit ran (`background-work.md`).
 Normal mode answers Esc, `ZQ` and `:q` with `Outcome::Cancel`, and
 `ZZ`, `:wq` and `:x` with `Outcome::Submit`, so the callers handle them
 as they handle Esc and Ctrl+Enter. In insert mode, Esc only changes the

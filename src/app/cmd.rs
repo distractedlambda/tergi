@@ -3110,9 +3110,10 @@ impl App {
             return;
         }
         self.focus = Focus::Detail;
+        let after = After::ClearMessage(msg.clone());
         if let Some(editing) = self.editing.clone().filter(|_| !amend) {
             let tx = self.tx.clone();
-            self.spawn_op("Commit", After::ClearMessage, move |r, _| async move {
+            self.spawn_op("Commit", after, move |r, _| async move {
                 if all {
                     ops::stage_all(&r.git).await?;
                 }
@@ -3137,7 +3138,7 @@ impl App {
         }
         self.spawn_op(
             if amend { "Amend" } else { "Commit" },
-            After::ClearMessage,
+            after,
             move |r, _| async move {
                 if all {
                     ops::stage_all(&r.git).await?;

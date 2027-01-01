@@ -1715,6 +1715,85 @@ fn commits_and_amends_from_the_message_box() {
     assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
 }
 
+/// Install a `pre-commit` hook that waits until `release_commit` makes it
+/// go on.
+fn hold_commits(s: &Scratch) {
+    use std::os::unix::fs::PermissionsExt;
+    s.write(
+        ".git/hooks/pre-commit",
+        "#!/bin/sh\ni=0\nwhile [ ! -e .git/go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done\n",
+    );
+    let hook = s.file(".git/hooks/pre-commit");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// Let the commit that the hook of `hold_commits` holds up finish.
+fn release_commit(s: &Scratch, ui: &mut Ui) {
+    assert!(ui.app.busy.is_some(), "{}", ui.screen());
+    s.write(".git/go", "");
+    ui.settle();
+    assert!(ui.app.overlays.is_empty(), "{}", ui.screen());
+}
+
+#[test]
+fn text_typed_while_a_commit_runs_stays() {
+    let s = repo_with_change();
+    hold_commits(&s);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.app.cfg.vim_keys = true;
+    ui.git('a');
+    ui.settle();
+    ui.git('c');
+    ui.type_text("Use a digit");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the commit", |u| u.app.busy.is_some());
+
+    // Write the next message in place of this one.
+    ui.git('c');
+    ui.key(KeyCode::Esc);
+    ui.type_text("ccAnd then");
+    release_commit(&s, &mut ui);
+    assert_eq!(s.log()[0], "Use a digit");
+    assert_eq!(ui.app.message.text(), "And then");
+    // The box goes on as if nothing had happened, in the same mode and
+    // with the same changes to undo.
+    assert_eq!(ui.app.focus, Focus::Message);
+    assert_eq!(ui.app.vim_mode(), Some(Mode::Insert));
+    ui.type_text(" some");
+    ui.key(KeyCode::Esc);
+    assert_eq!(ui.app.message.text(), "And then some");
+    ui.key(KeyCode::Char('u'));
+    assert_eq!(ui.app.message.text(), "Use a digit");
+}
+
+/// Text added while an amend runs stays too, but the amend is over, so
+/// the next commit is a new one.
+#[test]
+fn an_amend_ends_when_text_was_typed_while_it_ran() {
+    let s = repo_with_change();
+    hold_commits(&s);
+    let mut ui = Ui::open(&s);
+    ui.wait_loaded(2);
+    ui.git('A');
+    ui.wait("HEAD's message", |u| !u.app.message.is_empty());
+    ui.git('c');
+    ui.type_text("!");
+    ui.key_with(KeyCode::Enter, KeyModifiers::CONTROL);
+    ui.wait("the amend", |u| u.app.busy.is_some());
+    ui.git('c');
+    ui.type_text("?");
+    release_commit(&s, &mut ui);
+    assert_eq!(s.log(), ["Add a fourth note!", "Add notes"]);
+    assert_eq!(ui.app.message.text(), "Add a fourth note!?");
+    assert!(!ui.app.amend);
+
+    // Turning amend on and off again leaves the text alone.
+    ui.key_with(KeyCode::Char('a'), KeyModifiers::ALT);
+    ui.key_with(KeyCode::Char('a'), KeyModifiers::ALT);
+    assert_eq!(ui.app.message.text(), "Add a fourth note!?");
+}
+
 #[test]
 fn vim_keys_edit_and_commit_the_message() {
     let s = repo_with_change();

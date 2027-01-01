@@ -115,8 +115,10 @@ clears a selection, because an operation starts has to check
 `App::can_start_op` first. Then nothing the user wrote is lost, and they
 can try again once the other operation is done. An operation can report
 progress lines, which the top bar shows. When it finishes, `on_op_done` shows the result,
-applies its `After` action, such as clearing the commit message, and
-refreshes everything. An operation that git refused, but would do if
+applies its `After` action, and refreshes everything. After a commit,
+that empties the message box, but only if it still holds the message
+that was committed, so text typed while the commit ran stays. Amending
+ends either way, so the next commit is a new one. An operation that git refused, but would do if
 forced, fails with a `Refused` error, and then `on_op_done` asks
 whether to force it instead of showing an error (see
 `commands-and-input.md`).
